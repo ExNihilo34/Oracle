@@ -18,6 +18,7 @@ import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from '
 import { toast } from './toasts.js';
 import { refreshModels, unloadModel, reloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
 import { remindersSettings } from './reminders.js';
+import { programsSettings } from './programs.js';
 import { ownSupported } from './ownstate.js';
 import { liveSettings } from './live.js';
 import { googleSettings } from './google.js';
@@ -1755,10 +1756,10 @@ const OWN_T = Object.freeze({
   time: ['Date and time', 'Each message tells the model the date and time on the PC, so it knows what “today” and “tomorrow” mean.'],
   search: ['Search earlier chats', 'The model can look through your earlier chats when you mention something from one. Everything stays on the PC.'],
   reminders: ['Reminders', 'Ask in any chat to be reminded of something. Oracle shows the reminder in that chat and as a Windows notification.'],
-  code: ['Run programs', 'The model can write a short Python program and run it on the PC, for exact sums, dates and working through data. You see the program and are asked before every run.'],
-  codeAsk: 'Let models run programs on this PC?',
+  code: ['Run programs and commands', 'The model can run Python programs and terminal commands on the PC, and start a server and keep it running. You see each one and are asked before every run. Auto only allows plain calculations.'],
+  codeAsk: 'Let models run programs and commands on this PC?',
   codeYes: 'Switch on',
-  codeNote: 'A program runs as you do: it can read and change your files and use the internet. That is why Oracle shows it and asks every time, and why only this PC can switch this on.',
+  codeNote: 'Programs and commands run as you do: they can read and change your files and use the internet. That is why Oracle shows each one and asks every time, and why only this PC can switch this on.',
 });
 
 /** The "Run programs" switch: switching it on asks once more, in plain words. */
@@ -1787,7 +1788,7 @@ function ownToolsSettings(ctx) {
       if (sw) sw.setAttribute('aria-checked', String(now[key] === true));
     }
   });
-  return [own, ...remindersSettings(ctx, { row })];
+  return [own, ...programsSettings(ctx, { row }), ...remindersSettings(ctx, { row })];
 }
 
 // ---- Voice ----------------------------------------------------------------------------------

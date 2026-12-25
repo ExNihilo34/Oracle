@@ -35,9 +35,11 @@ struct WorkRowView: View {
                 }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: StepMerge.rowSymbol(message.steps))
-                        .font(.footnote.weight(Theme.iconWeight))
-                        .foregroundStyle(Theme.textTertiary)
+                    if !label.live {
+                        Image(systemName: StepMerge.rowSymbol(message.steps))
+                            .font(.footnote.weight(Theme.iconWeight))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
                     labelView(label)
                         .font(.subheadline)
                         .multilineTextAlignment(.leading)
@@ -64,8 +66,9 @@ struct WorkRowView: View {
     @ViewBuilder
     private func labelView(_ label: StepMerge.WorkLabel) -> some View {
         if label.live {
-            ShimmerText(text: label.text, active: true)
-                .foregroundStyle(Theme.textSecondary)
+            ThinkingReadout(id: message.id, created: message.createdAt, label: label.thinking ? "" : label.text,
+                            waiting: label.waiting)
+                .foregroundStyle(label.waiting ? Theme.warning : Theme.textSecondary)
         } else {
             WorkRowView.summary(label.text)
         }
@@ -207,6 +210,20 @@ private struct StepLine: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 26)
             }
+            let why = AutoMode.asking(step)
+            if !why.isEmpty {
+                Text(verbatim: why)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 26)
+            }
+            if step.auto {
+                Label(AutoMode.allowed, systemImage: "checkmark.shield")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.accent)
+                    .padding(.leading, 26)
+            }
             if status == "waiting" && step.kind == "screen" {
                 Text(verbatim: StepMerge.screenWaiting)
                     .font(.footnote)
@@ -241,17 +258,19 @@ private struct StepLine: View {
         let problem = step.problem.trimmingCharacters(in: .whitespacesAndNewlines)
         if status == "waiting" {
             if !code.isEmpty {
-                CodeTextView(text: step.code, label: "The program")
+                CodeTextView(text: step.code, label: step.codeName)
                     .padding(.leading, 26)
             }
-            Text(verbatim: StepMerge.codeCaution)
-                .font(.footnote)
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 26)
+            if step.tool != "running_programs" {
+                Text(verbatim: StepMerge.codeCaution)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 26)
+            }
         } else {
             if !code.isEmpty {
-                codeFold("The program", step.code)
+                codeFold(step.codeName, step.code)
             }
             if !output.isEmpty {
                 codeFold("What it printed", step.output)

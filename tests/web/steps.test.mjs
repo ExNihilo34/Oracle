@@ -78,10 +78,10 @@ test('the summary says what the PC says, and a failed search in its own words', 
 
 test('the work row shows one live label at a time, then the summary', () => {
   const running = search({ status: 'running', title: 'Searching the web' });
-  assert.deepEqual(workLabel({}, { live: true, steps: [running], writing: false }), { text: 'Searching the web…', live: true });
+  assert.deepEqual(workLabel({}, { live: true, steps: [running], writing: false }), { text: 'Searching the web…', live: true, waiting: false });
   assert.equal(activeLabel(page({ status: 'running', title: 'Reading example.org' })), 'Reading example.org…');
   assert.equal(activeLabel({ id: 'x', status: 'waiting', title: 'Click' }), 'Waiting for your answer on the bar…');
-  assert.deepEqual(workLabel({}, { live: true, steps: [search()], writing: false }), { text: 'Thinking…', live: true });
+  assert.deepEqual(workLabel({}, { live: true, steps: [search()], writing: false }), { text: 'Thinking…', live: true, thinking: true });
   // Answer text after the last step: the row is quiet (the text itself is what is happening).
   assert.equal(workLabel({}, { live: true, steps: [search()], writing: true }).live, false);
   const done = workLabel({ stepsSummary: 'Thought for 2 s · Searched the web' }, { live: false, steps: [search()], writing: true });
@@ -168,6 +168,14 @@ test('folder steps get the folder icon and their own summary phrases', async () 
   assert.equal(summaryText(steps), 'Looked in your folders · Changed 2 files · Deleted a file');
   assert.deepEqual(folderPhrases([{ id: 's1', kind: 'folder', tool: 'move_file', status: 'done', change: 'd1b2c3d4e5f6' }]), ['Moved a file']);
   assert.deepEqual(folderPhrases([]), []);
+});
+
+test('what Auto allowed is counted in the summary (Oracle 3.7)', async () => {
+  const { summaryText } = await import('../../oracle/web/assets/ui/steps.js');
+  const step = (id, over) => ({ id, kind: 'code', tool: 'run_python', status: 'done', ...over });
+  assert.equal(summaryText([step('s1', { auto: true })]), 'Auto allowed 1 action · Ran a program');
+  assert.equal(summaryText([step('s1', { auto: true }), step('s2', { auto: true, status: 'error' }), step('s3', { auto: 'yes' })]),
+    'Auto allowed 2 actions · Ran a program');
 });
 
 test('a waiting folder step says it waits for an OK', async () => {

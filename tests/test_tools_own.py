@@ -256,9 +256,13 @@ async def test_run_python_never_runs_without_a_yes() -> None:
     denied, _ = await _run_code(tool, {"code": "print(1)"}, asks, "deny")
     assert not denied.ok and denied.refused and denied.text == own.MSG_CODE_DENIED
     assert denied.error == own.STEP_CODE_DENIED and denied.step == {"code": "print(1)"}
-    quick = wf.Asks(seconds=0.02)
-    silent, _ = await _run_code(RunPythonTool(OwnKit(run_code=runner, asks=quick)), {"code": "print(1)"}, quick, None)
-    assert not silent.ok and silent.refused and silent.text == own.MSG_CODE_NO_ANSWER
+    silent = asyncio.ensure_future(_run_code(tool, {"code": "print(1)"}, asks, None))  # (nobody answers: it waits)
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(asyncio.shield(silent), 0.1)
+    assert asks.waiting("c0ffee00") == ["s1"]
+    silent.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await silent
     assert runner.ran == []
 
 

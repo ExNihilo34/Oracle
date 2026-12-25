@@ -5,3 +5,5 @@ Build Oracle as a standalone Windows application in C# and WPF. All app pages an
 Never embed a browser, render a hosted application, wrap a previous Oracle interface, or forward a Windows feature to another version's UI. This includes WebView2, WebBrowser, Chromium, Electron and similar approaches. User-initiated links to references may open in the user's external browser.
 
 Keep the browser exclusion in the build and packaging checks. Do not disable it to ship a new feature. Preserve prior histories in place and protect unsent drafts. Keep versioned release backups compressed and separate from source.
+
+Read docs/dev/CORE_FEATURES.md in the repository root first: six features every version keeps, on Windows, macOS and iOS.

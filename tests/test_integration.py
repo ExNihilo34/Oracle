@@ -17,6 +17,7 @@ import aiohttp
 import pytest
 
 from oracle import persona
+from oracle.tools.prompt import NO_RUN_NOTE
 from oracle.config import Paths
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -707,7 +708,7 @@ async def test_a_project_in_each_mode(oracle_app, monkeypatch):
         last = (await _mock_stats(app))["last_request"]
         # (no project block: the system message is only the personality, Oracle 2.8)
         assert "sources" not in final and [m for m in last["messages"] if m["role"] == "system"] == [
-            {"role": "system", "content": persona.text(app.config.get()["settings"])}]
+            {"role": "system", "content": persona.text(app.config.get()["settings"]) + "\n\n" + NO_RUN_NOTE}]
 
 
 # -- Oracle 2.1: artifacts, memory, the project chat and its threads --------------------------------

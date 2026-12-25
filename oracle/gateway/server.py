@@ -153,6 +153,7 @@ PC_ONLY_SETTINGS = {
     # Oracle 3.3: what this machine lets the person's other machines use.
     "shareFolders": "Letting your other machines use this machine's folders",
     "shareScreen": "Letting your other machines use this machine's screen",
+    "shareCommands": "Letting your other machines run commands on this machine",
     # Oracle 3.5: which machine writes a reply when this one is busy, and the shared folder here.
     "shareWork": "Sharing the work between your machines",
     "sharedFolder": "The shared folder",
@@ -167,7 +168,7 @@ PC_ONLY_SETTINGS = {
     # Folders (Oracle 2.4): when Oracle asks before the model changes a file on the PC.
     "folderAsk": "What Oracle asks about before changing files",
     # Running programs (Oracle 2.6): what may act on the PC.
-    "codeRun": "“Run programs”",
+    "codeRun": "“Run programs and commands”",
     # Live information (Oracle 3.4): what is asked on the internet, and where the user is.
     "liveInfo": "Live information",
     "location": "Your location",
@@ -2286,6 +2287,13 @@ class _Api:
         await self.backend.answer_step(chat_id, step_id, answer, ask_id)
         return _ok()
 
+    async def set_approvals(self, request: web.Request) -> web.Response:
+        """Ask or Auto (Oracle 3.7). Any paired device may choose, as any may answer the questions."""
+        mode = (await read_json_object(request, MAX_JSON_BODY)).get("mode")
+        if mode not in ("ask", "auto"):
+            raise UserError("“mode” must be “ask” or “auto”.", 400)
+        return json_response(await self.backend.set_approvals(mode))
+
     async def undo_change(self, request: web.Request) -> web.Response:
         change_id = request.match_info.get("change", "")
         if not _CHANGE_ID_RE.match(change_id):
@@ -2326,6 +2334,17 @@ class _Api:
         if len(query) > MAX_SEARCH_QUERY or _CONTROL_RE.search(query):
             raise UserError(f"“q” must be at most {MAX_SEARCH_QUERY} characters of plain text.", 400)
         return json_response(await self.backend.search_chats(query.strip()) if query.strip() else [])
+
+    # -- Oracle 3.7: programs a model started and left running ---------------------------------
+
+    async def programs(self, request: web.Request) -> web.Response:
+        return json_response(await self.backend.programs())
+
+    async def stop_program(self, request: web.Request) -> web.Response:
+        program = request.match_info.get("program", "")
+        if not re.fullmatch(r"p[0-9]{1,6}", program):
+            raise UserError("That program isn't running any more.", 404)
+        return json_response(await self.backend.stop_program(program))
 
     async def reminders(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.reminders())
@@ -2488,6 +2507,9 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/reach/folders/{folder}", api.remove_own_folder)
     r.add_post("/api/chats/{id}/screen-machine", api.screen_machine)
     r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step)
+    r.add_put("/api/approvals", api.set_approvals)
+    r.add_get("/api/programs", api.programs)
+    r.add_post("/api/programs/{program}/stop", api.stop_program)
     r.add_get("/api/reminders", api.reminders)
     r.add_delete("/api/reminders/{reminder}", api.delete_reminder)
     r.add_post("/api/reminders/{reminder}/seen", api.reminder_seen)

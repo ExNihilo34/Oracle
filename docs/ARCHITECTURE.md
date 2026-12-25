@@ -390,6 +390,14 @@ asking.
   `tzdata` for time zones). It is **not a sandbox**: the program can do what the person can,
   which is exactly why it is shown first and why the setting can only be switched on at the PC.
 
+* **Running a command** (3.7, the same setting, `oracle/commands.py`, `oracle/tools/shell.py`).
+  `run_command` runs in the computer's own shell (PowerShell, zsh or bash), hidden, for ten minutes at
+  most; stopping the reply ends it with everything it started. With `keep_running` it stays, for a
+  server; `running_programs` and Settings → Tools list and stop those, and they end with Oracle. The
+  question shows the whole command, the computer and the folder, every time: no "Allow all", no Auto.
+  For another machine see docs/dev/REACH.md. A reply that can run nothing is told so
+  (`tools/prompt.py` `NO_RUN_NOTE`), because a model may otherwise write that it did.
+
 ## Google (3.6)
 
 Optional, and off until the owner sets it up (docs/GOOGLE.md). There is no server of Oracle's and

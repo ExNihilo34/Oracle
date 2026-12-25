@@ -404,10 +404,30 @@ def _sysfs_card(root: Path, name: str, vendor: str, device: str, cls: str = "0x0
         (dev / "mem_info_vram_total").write_text(f"{vram}\n")
     card = root / "drm" / name
     card.mkdir(parents=True)
-    (card / "device").symlink_to(dev)
+    link = card / "device"
+    try:
+        link.symlink_to(dev, target_is_directory=True)
+    except OSError as error:
+        if sys.platform != "win32" or getattr(error, "winerror", None) != 1314:
+            raise
+        # A normal Windows account can create a local directory junction
+        # even when symbolic links require developer privileges.
+        import _winapi
+
+        _winapi.CreateJunction(str(dev), str(link))
+    assert link.samefile(dev) and link.resolve() == dev.resolve()
 
 
-def test_linux_drm_gpus(tmp_path):
+def test_linux_drm_gpus(tmp_path, request):
+    if sys.platform == "win32":
+        def clear_links():
+            for path in (tmp_path / "drm").glob("card*/device"):
+                if path.is_symlink():
+                    path.unlink()
+                elif path.resolve() != path and path.samefile(tmp_path / "devices" / path.parent.name):
+                    path.rmdir()  # Remove just the junction created by this test.
+        request.addfinalizer(clear_links)
+
     _sysfs_card(tmp_path, "card0", "0x8086", "0x4680")
     _sysfs_card(tmp_path, "card1", "0x1002", "0x744c", vram=24 * GiB)
     _sysfs_card(tmp_path, "card2", "0x1af4", "0x1050")  # virtio: ignored

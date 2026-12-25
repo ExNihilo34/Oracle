@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ownSupported, searchable, searchPlan, whenText, remindersOf, unseenOf, noticeText, reminderLine, remindersMark,
-  MAX_NOTICES,
+  MAX_NOTICES, runningPrograms,
 } from '../../oracle/web/assets/ui/ownstate.js';
 import { summaryText, activeLabel, stepIcon, asksOnStep, CODE_ANSWERS, FOLDER_ANSWERS, FOLDER_WAITING } from '../../oracle/web/assets/ui/steps.js';
 import { actionsFor } from '../../oracle/web/assets/ui/msgstate.js';
@@ -141,4 +141,10 @@ test('a reminder is not a reply: no retry and no thumbs, but it can be copied an
   const reply = actionsFor(chat, { id: 'm1', role: 'assistant', content: 'Hello' }, { newest: true });
   assert.equal(reply.retry, true);
   assert.equal(reply.react, true);
+});
+
+test('only programs that run now are listed, and a damaged answer lists none', () => {
+  const p = { id: 'p2', command: 'python -m http.server', folder: '/tmp', started: 1, running: true };
+  assert.deepEqual(runningPrograms({ programs: [p, { ...p, id: 'p1', running: false }, { id: 3 }, null] }), [p]);
+  for (const bad of [null, {}, { programs: 'x' }]) assert.deepEqual(runningPrograms(bad), []);
 });

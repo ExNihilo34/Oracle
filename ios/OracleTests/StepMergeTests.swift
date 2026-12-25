@@ -157,7 +157,9 @@ final class StepMergeTests: XCTestCase {
                        StepMerge.WorkLabel(text: "Searching the web…", live: true))
         let done = [step("a", title: "Searched the web")]
         XCTAssertEqual(StepMerge.workLabel(stepsSummary: "", live: true, steps: done, writing: false, thinkingMs: 0),
-                       StepMerge.WorkLabel(text: "Thinking…", live: true))
+                       StepMerge.WorkLabel(text: "Thinking…", live: true, thinking: true))
+        let asking = [step("a", kind: "folder", status: "waiting")]
+        XCTAssertTrue(StepMerge.workLabel(stepsSummary: "", live: true, steps: asking, writing: false, thinkingMs: 0).waiting)
         // While the answer is written after the steps, the row says what was done.
         XCTAssertEqual(StepMerge.workLabel(stepsSummary: "", live: true, steps: done, writing: true, thinkingMs: 0),
                        StepMerge.WorkLabel(text: "Searched the web", live: false))
@@ -265,6 +267,17 @@ final class StepMergeTests: XCTestCase {
     }
 
     // MARK: Oracle's own tools (Oracle 2.6)
+
+    func testACommandNamesItsComputerAndFolderAndIsCalledACommand() throws {
+        let json = #"""
+        {"id": "s1", "kind": "code", "tool": "run_command", "status": "waiting", "title": "Running a command",
+         "ask": "Run this command on Mac mini, in /Users/alex/Notes?", "askOnce": true, "askId": "0123456789abcdef", "code": "ls"}
+        """#
+        let step = try JSONDecoder().decode(ToolStep.self, from: Data(json.utf8))
+        XCTAssertEqual(step.codeName, "The command")
+        XCTAssertEqual(step.ask, "Run this command on Mac mini, in /Users/alex/Notes?")
+        XCTAssertEqual(StepMerge.answers(for: step).map(\.answer), ["allow", "deny"])
+    }
 
     func testACodeStepAsksWithTwoButtonsAndKeepsItsProgram() throws {
         let json = #"""

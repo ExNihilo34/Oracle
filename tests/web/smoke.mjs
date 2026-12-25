@@ -6297,7 +6297,7 @@ async function ownPart(browser, base, P) {
       for (const label of ['Date and time', 'Search earlier chats', 'Reminders']) {
         assert(await ownGroup().locator(`.switch[aria-label="${label}"]`).getAttribute('aria-checked') === 'true', `“${label}” is not on`);
       }
-      const run = ownGroup().locator('.switch[aria-label="Run programs"]');
+      const run = ownGroup().locator('.switch[aria-label="Run programs and commands"]');
       assert(await run.getAttribute('aria-checked') === 'false', '“Run programs” is on before anyone switched it on');
       await ownGroup().scrollIntoViewIfNeeded();
       await shot(page, S, '1-settings');
@@ -6317,7 +6317,7 @@ async function ownPart(browser, base, P) {
   } else {
     await step(page, P, 'own: a paired device sees “Run programs” in words and can\'t switch it on', async () => {
       await toTools();
-      assert(!(await ownGroup().locator('.switch[aria-label="Run programs"]').count()), 'a paired device has the “Run programs” switch');
+      assert(!(await ownGroup().locator('.switch[aria-label="Run programs and commands"]').count()), 'a paired device has the “Run programs” switch');
       assert(await ownGroup().locator('.switch[aria-label="Reminders"]').count() === 1, 'a paired device has no “Reminders” switch');
       await ownGroup().scrollIntoViewIfNeeded();
       await shot(page, S, '1-settings-device');
@@ -6368,6 +6368,52 @@ async function ownPart(browser, base, P) {
     await tap(ask.getByRole('button', { name: 'Don’t run' }));
     await lastAssistant(page).locator('.step.is-refused').waitFor({ timeout: 15000 });
     await waitReplyDone(page);
+  });
+
+  await step(page, P, 'own: Auto is switched on in the "+" menu after it says what it does, and shows as a pill', async () => {
+    await tap(page.locator('.composer .attach-btn'));
+    const autoRow = page.locator('.tools-menu .tool-row', { hasText: 'Low-risk actions without asking' });
+    await autoRow.waitFor();
+    assert(await autoRow.getAttribute('aria-checked') === 'false', 'Auto is on before anyone switched it on');
+    await shot(page, S, '4b-auto-row');
+    await tap(autoRow);
+    const dialog = page.locator('.dialog[role="alertdialog"]');
+    await dialog.waitFor();
+    assert((await dialog.innerText()).includes('trading or money'), 'the question does not say what is always asked');
+    await shot(page, S, '4c-auto-ask');
+    await tap(dialog.getByRole('button', { name: 'Turn on Auto' }));
+    await until(async () => (await api('GET', '/api/status')).approvals?.mode === 'auto', 'the PC to switch to Auto');
+    await page.locator(`.tool-pills .tool-pill.${phone ? 'only-phone' : 'only-desktop'}:has(svg)`).first().waitFor();
+  });
+
+  await step(page, P, 'own: Auto runs a plain calculation without a question and says so', async () => {
+    const seen = page.evaluate(() => new Promise((resolve) => {
+      let asked = false;
+      const look = setInterval(() => {
+        const last = [...document.querySelectorAll('.msg-assistant')].at(-1);
+        if (last?.querySelector('.step-actions button')) asked = true;
+        if (last?.querySelector('.msg-actions:not([hidden])') && last.innerText.includes('Auto allowed')) { clearInterval(look); resolve(asked); }
+      }, 30);
+    }));
+    await sendMessage(page, 'Please calculate the days again');
+    assert(await seen === false, 'Auto asked about a plain calculation');
+    await waitReplyDone(page);
+    await openWorkRow(page);
+    assert((await lastAssistant(page).locator('.step-auto').innerText()).trim() === 'Allowed by Auto', 'the step does not say that Auto allowed it');
+    await shot(page, S, '4d-auto-ran');
+  });
+
+  await step(page, P, 'own: what the person says counts more: Auto asks and says why; the pill switches it off', async () => {
+    await sendMessage(page, 'Calculate it once more, but ask me before you run anything');
+    const why = lastAssistant(page).locator('.step-why');
+    await why.waitFor({ timeout: 15000 });
+    assert((await why.innerText()) === 'Auto is asking because a message in this chat sets a limit on changes.', `the reason reads “${await why.innerText()}”`);
+    await shot(page, S, '4e-auto-why');
+    await tap(lastAssistant(page).locator('.step-actions').getByRole('button', { name: 'Don’t run' }));
+    await waitReplyDone(page);
+    await tap(page.getByRole('button', { name: phone ? 'Auto is on. Turn off' : 'Turn off Auto' }));
+    await until(async () => (await api('GET', '/api/status')).approvals?.mode === 'ask', 'the PC to ask again');
+    await page.waitForFunction(() => !document.querySelector('.tool-pills .tool-pill'));
   });
 
   await step(page, P, 'own: a reminder is set, comes due in the chat and in a notice that stays, and is closed', async () => {

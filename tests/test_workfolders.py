@@ -315,9 +315,30 @@ async def test_questions_and_their_answers():
     await asyncio.sleep(0)
     asks.answer("c0ffee00", "s1", "deny")
     assert await task == "deny"
-    quick = wf.Asks(seconds=0.01)
-    assert await quick.ask("c0ffee00", "s1", "run3") == "timeout"
-    assert quick.waiting("c0ffee00") == []
+
+
+async def test_a_question_waits_for_as_long_as_it_takes(monkeypatch):
+    """The owner's standing requirement 6: a permission that is asked for never times out."""
+    asks = wf.Asks()
+    task = asyncio.ensure_future(asks.ask("c0ffee00", "s1", "run1"))
+    await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    monkeypatch.setattr(loop, "time", lambda: now() + 7 * 24 * 3600)  # (a week passes: every timer is due)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not task.done() and asks.waiting("c0ffee00") == ["s1"]
+    assert asks.answer("c0ffee00", "s1", "allow") and await task == "allow"
+
+
+async def test_a_stopped_reply_ends_its_question():
+    asks = wf.Asks()
+    task = asyncio.ensure_future(asks.ask("c0ffee00", "s1", "run1"))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert asks.waiting("c0ffee00") == [] and not asks.answer("c0ffee00", "s1", "allow")
 
 
 async def test_an_answer_for_another_question_answers_nothing():
@@ -435,6 +456,17 @@ async def test_changing_a_file_asks_first(place: Path, tmp_path: Path):
     assert (place / "todo.txt").read_text(encoding="utf-8") == "milk\nbread\neggs\n"
 
 
+async def test_a_question_names_the_whole_place_when_the_model_left_the_folder_out(place: Path, tmp_path: Path):
+    (place / "old").mkdir()
+    for name, args, shown in (
+            ("edit_file", {"path": "todo.txt", "old_text": "milk", "new_text": "oat milk"}, "Notes/todo.txt"),
+            ("move_file", {"path": "todo.txt", "to": "old/todo.txt"}, "Notes/todo.txt → Notes/old/todo.txt"),
+            ("delete_file", {"path": "todo.txt"}, "Notes/todo.txt")):
+        ctx = _answering(kit := _kit(place, tmp_path), "deny")
+        assert (await _tools(kit)[name].run(args, ctx)).refused
+        assert ctx.steps[0]["status"] == "waiting" and ctx.steps[0]["detail"] == shown
+
+
 async def test_edit_file_says_what_went_wrong(place: Path, tmp_path: Path):
     (place / "list.txt").write_text("a\na\n", encoding="utf-8")
     edit = _tools(_kit(place, tmp_path))["edit_file"]
@@ -489,13 +521,36 @@ async def test_nothing_is_put_on_top_of_a_file_and_roots_stay(place: Path, tmp_p
     assert not gone.ok and "whole shared folder" in gone.text
 
 
-async def test_no_answer_is_no(place: Path, tmp_path: Path):
+@pytest.mark.parametrize("tool, args", [("delete_file", {"path": "Notes/todo.txt"}),
+                                        ("move_file", {"path": "Notes/todo.txt", "to": "Notes/new.txt"})])
+async def test_a_late_yes_does_not_reach_what_changed_meanwhile(place: Path, tmp_path: Path, tool: str, args: dict):
     kit = _kit(place, tmp_path)
-    kit.asks.seconds = 0.01
     ctx = tool_context()
     ctx.step_id = "s1"
-    result = await _tools(kit)["delete_file"].run({"path": "Notes/todo.txt"}, ctx)
-    assert result.refused and "within 10 minutes" in result.text
+    task = asyncio.ensure_future(_tools(kit)[tool].run(args, ctx))
+    for _ in range(400):
+        if kit.asks.waiting(ctx.chat_id):
+            break
+        await asyncio.sleep(0.005)
+    changed = place / ("todo.txt" if tool == "delete_file" else "new.txt")
+    changed.write_text("written while the question waited", encoding="utf-8")
+    assert kit.asks.answer(ctx.chat_id, "s1", "allow", kit.asks._waiting[(ctx.chat_id, "s1")].ask_id)
+    result = await task
+    assert not result.ok and (place / "todo.txt").exists()
+    assert changed.read_text(encoding="utf-8") == "written while the question waited"
+
+
+async def test_nothing_is_deleted_while_nobody_answers(place: Path, tmp_path: Path):
+    kit = _kit(place, tmp_path)
+    ctx = tool_context()
+    ctx.step_id = "s1"
+    task = asyncio.ensure_future(_tools(kit)["delete_file"].run({"path": "Notes/todo.txt"}, ctx))
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(asyncio.shield(task), 0.2)
+    assert (place / "todo.txt").exists() and kit.asks.waiting(ctx.chat_id) == ["s1"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
     assert (place / "todo.txt").exists()
 
 

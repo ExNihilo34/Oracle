@@ -33,6 +33,7 @@ import json
 import linecache
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -204,6 +205,16 @@ def _so_far(capture: _Capture, error: str = "") -> dict:
     return {"output": capture.text(), "error": error, "truncated": capture.dropped > 0}
 
 
+def own_python() -> str:
+    """The Python installed on this computer ("" when there is none). The python.exe that Windows
+    puts in WindowsApps only opens the Store, so it doesn't count."""
+    for name in ("python3", "python") if sys.platform != "win32" else ("python", "py"):
+        found = shutil.which(name)
+        if found and "windowsapps" not in found.lower():
+            return found
+    return ""
+
+
 def execute(code: str, workdir: str, capture: _Capture | None = None) -> dict:
     """Run ``code`` in this process, in ``workdir``, and return ``{"output", "error", "truncated"}``.
     Only ever called in the child process."""
@@ -212,6 +223,10 @@ def execute(code: str, workdir: str, capture: _Capture | None = None) -> dict:
     old_out, old_err, old_argv = sys.stdout, sys.stderr, sys.argv
     sys.stdout = sys.stderr = capture  # type: ignore[assignment]
     sys.argv = [PROGRAM_NAME]
+    if getattr(sys, "frozen", False):
+        # (Oracle 3.7: here sys.executable is Oracle itself, so a program that starts another Python
+        # with it opened Oracle. Give it the computer's own Python, or nothing.)
+        sys.executable = own_python()
     try:
         os.chdir(workdir)
         if workdir not in sys.path:

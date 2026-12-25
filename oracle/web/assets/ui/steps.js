@@ -46,7 +46,7 @@ export const ONCE_ANSWERS = Object.freeze([
 ]);
 /** What the person reads above those buttons. */
 // ("the PC", not "this PC": the question is also answered from a phone)
-export const CODE_CAUTION = 'A program can read, change and delete files on the PC and use the internet. Run it only if you trust what this reply is doing.';
+export const CODE_CAUTION = 'A program or a command can read, change and delete files on the computer it runs on and use the internet. Run it only if you trust what this reply is doing.';
 const GOOGLE_KINDS = ['mail', 'calendar', 'drive'];
 /** Does this step ask with buttons on the step itself (a folder change, a program to run)? */
 export const asksOnStep = (step) => step?.kind === 'folder' || step?.kind === 'code';
@@ -140,6 +140,7 @@ const WORK_PHRASES = [
   ['search_chats', 'Searched earlier chats'],
   ['recall', 'Looked in memory'],
   ['run_python', 'Ran a program'],
+  ['run_command', 'Ran a command'],
   ['set_reminder', 'Set a reminder'],
   ['cancel_reminder', 'Cancelled a reminder'],
   // The live tools (Oracle 3.4)
@@ -200,6 +201,8 @@ export function summaryText(steps, thinkingMs = 0) {
   parts.push(...folderPhrases(list));
   const actions = list.filter((s) => s.kind === 'screen' && s.acted === true).length;
   if (actions) parts.push(actions === 1 ? '1 screen action' : `${actions} screen actions`);
+  const allowed = list.filter((s) => s.auto === true).length;
+  if (allowed) parts.push(allowed === 1 ? 'Auto allowed 1 action' : `Auto allowed ${allowed} actions`);
   const used = (tool) => list.filter((s) => s.tool === tool && statusOf(s) === 'done').length;
   const started = used('start_thread');
   if (started) parts.push(started === 1 ? 'Started a thread' : `Started ${started} threads`);
@@ -268,12 +271,13 @@ export function activeLabel(step) {
 /**
  * What the work row says. live: the reply is still being written (or typed out). steps: the steps
  * on screen. writing: answer text has come after the last of them. Returns {text, live, failed}:
- * live labels shimmer; a finished reply has the PC's summary.
+ * live labels shimmer; a finished reply has the PC's summary. thinking: no step is running, so the
+ * changing words of ui/thinkingline.js may stand here; waiting: Oracle waits for the person.
  */
 export function workLabel(m, { live, steps, writing, thinkingMs = 0 }) {
   const last = steps[steps.length - 1];
-  if (live && last && isActive(last)) return { text: activeLabel(last), live: true };
-  if (live && !writing) return { text: 'Thinking…', live: true };
+  if (live && last && isActive(last)) return { text: activeLabel(last), live: true, waiting: last.status === 'waiting' };
+  if (live && !writing) return { text: 'Thinking…', live: true, thinking: true };
   const summary = (!live && str(m?.stepsSummary).trim()) || summaryText(steps, thinkingMs);
   if (summary) return { text: summary, live: false };
   return { text: str(last?.title).trim() || 'Used a tool', live: false };
@@ -550,13 +554,14 @@ function codeBlock(text, label) {
 function codeParts(step, status) {
   const code = str(step.code);
   const out = [];
+  const name = step.tool === 'run_command' ? 'The command' : 'The program';
   if (status === 'waiting') {
-    if (code.trim()) out.push(codeBlock(code, 'The program'));
-    out.push(el('div', { class: 'step-caution' }, CODE_CAUTION));
+    if (code.trim()) out.push(codeBlock(code, name));
+    if (step.tool !== 'running_programs') out.push(el('div', { class: 'step-caution' }, CODE_CAUTION));
     out.push(folderAsk(step, CODE_ANSWERS));
     return out;
   }
-  if (code.trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The program'), codeBlock(code, 'The program')));
+  if (code.trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, name), codeBlock(code, name)));
   if (str(step.output).trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'What it printed'), codeBlock(step.output, 'What the program printed')));
   if (str(step.problem).trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The error'), codeBlock(step.problem, 'The error the program ended with')));
   return out;
@@ -590,9 +595,12 @@ export function stepLine(step) {
     result ? el('span', { class: 'step-result' }, result) : null,
     step.kind === 'screen' && step.shot ? shotThumb(step) : null);
   const kids = [head];
+  // (Oracle 3.7: nobody was asked about this one, or why Auto left it to the person.)
+  if (step.auto === true) kids.push(el('div', { class: 'step-auto' }, svg('shieldCheck', 14), el('span', {}, 'Allowed by Auto')));
   if (failed && str(step.error).trim()) kids.push(el('div', { class: 'step-error' }, step.error));
   // (Another device gets the same words for the detail and the question of a typing step: once is enough.)
   if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
+  if (status === 'waiting' && str(step.autoWhy).trim()) kids.push(el('div', { class: 'step-ask step-why' }, `Auto is asking because ${step.autoWhy.trim()}.`));
   if (status === 'waiting' && step.kind === 'screen') {
     // On another machine's screen (Oracle 3.3) the person answers here, in the chat; the bar on
     // that machine's own screen works too.

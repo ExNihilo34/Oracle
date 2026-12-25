@@ -445,13 +445,15 @@ private struct PhoneReply: View {
             }
             if message.pending {
                 HStack(spacing: Theme.Space.xs) {
-                    PulsingDot(color: Theme.accent, size: 8)
+                    if phone.isLoadingModel || !message.content.isEmpty {
+                        PulsingDot(color: Theme.accent, size: 8)
+                    }
                     if phone.isLoadingModel && message.content.isEmpty {
                         Text(PhoneRules.Words.loading(message.modelName))
                             .font(.footnote)
                             .foregroundStyle(Theme.textTertiary)
-                    } else if message.content.isEmpty && !message.reasoning.isEmpty {
-                        ShimmerText(text: "Thinking…", active: true)
+                    } else if message.content.isEmpty {
+                        ThinkingReadout(id: String(describing: message.id), created: message.createdAt)
                             .font(.footnote)
                             .foregroundStyle(Theme.textTertiary)
                     }

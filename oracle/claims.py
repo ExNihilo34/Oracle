@@ -114,7 +114,7 @@ THREAD_MESSAGE = Claim(
 _FILE = (r"(?:\b(?:files?|folders?|director(?:y|ies))\b|\b[\w-]+\.(?:py|txt|md|json|js|ts|html?|css|csv|ya?ml|toml|"
          r"ini|cfg|xml|docx?|xlsx?|pdf|sh|bat|ps1|c|cpp|h|java|kt|swift|rs|go|log)\b)")
 FILE_CHANGE = Claim(
-    key="file-change", tools=("write_file", "edit_file", "move_file", "delete_file"), needs=(),
+    key="file-change", tools=("write_file", "edit_file", "move_file", "delete_file", "run_command", "run_python"), needs=(),
     patterns=_rx(
         _I + _GAP + r"{0,30}?\b(?:saved|written|wrote|created|updated|edited|modified|changed|overwritten|"
         r"renamed|moved|deleted|removed|fixed|patched)\b" + _GAP + r"{0,60}?" + _FILE,
@@ -124,7 +124,8 @@ FILE_CHANGE = Claim(
 
 FILE_LOOK = Claim(
     key="file-look", tools=("list_folder", "find_in_folder", "open_file", "search_files", "read_file",
-                            "write_file", "edit_file", "move_file", "delete_file"), needs=(),
+                            "write_file", "edit_file", "move_file", "delete_file", "run_command", "run_python"),
+    needs=(),
     patterns=_rx(
         _I + _GAP + r"{0,30}?\b(?:opened|read|looked\s+(?:at|in|into|through)|checked|scanned|listed|"
         r"went\s+through|searched|inspected|examined|reviewed)\b" + _GAP + r"{0,50}?" + _FILE),
@@ -148,13 +149,28 @@ WEB = Claim(
             "and may be out of date."))
 
 PROGRAM = Claim(
-    key="program", tools=("run_python",), needs=("ran", "run", "execut", "tested"),
+    key="program", tools=("run_python", "run_command"), needs=("ran", "run", "execut", "tested"),
     patterns=_rx(
         _I + _GAP + r"{0,30}?\b(?:ran|run|executed|tested)\b" + _GAP + r"{0,30}?\b(?:code|script|program|python|"
         r"snippet|function|tests|calculation)\b",
         r"\bi\s+(?:ran|executed)\s+(?:it|this|that)\b",
         r"\bwhen\s+i\s+(?:ran|executed)\b"),
     notice="No program was run for this reply, although it says so. The result it gives is the model's own guess.")
+
+SERVER = Claim(
+    key="server", tools=("run_command", "running_programs", "run_python"), needs=("server", "launch", "app", "service"),
+    patterns=_rx(
+        _I + _GAP + r"{0,20}?\b(?:started|launched|restarted|deployed|stopped)\b" + _GAP
+        + r"{0,40}?\b(?:server|service|app|application)\b",
+        r"\b(?:the|your)\s+(?:\w+\s+){0,2}(?:server|service)\s+is\s+(?:now\s+)?(?:up\s+and\s+)?running\b"),
+    notice="Nothing was started or stopped for this reply, although it says so.")
+
+BACKUP = Claim(
+    key="backup", tools=("run_command", "run_python", "write_file", "move_file", "save_to_drive"), needs=("backup", "back"),
+    patterns=_rx(
+        _I + _GAP + r"{0,20}?\b(?:created|made|saved|zipped)\b" + _GAP + r"{0,40}?\bbackups?\b",
+        _I + _GAP + r"{0,20}?\bbacked\s+up\b"),
+    notice="No backup was made for this reply, although it says so.")
 
 SCREEN = Claim(
     key="screen", tools=("computer",), needs=("click", "typed", "pressed", "scrolled", "screenshot", "mouse"),
@@ -172,12 +188,13 @@ ARTIFACT = Claim(
         r"built|updated|prepared)\b"),
     notice="No artifact was made, although the reply says so. Ask again.")
 
-ALL = (REMINDER, REMINDER_CANCEL, MEMORY, THREAD_MESSAGE, FILE_CHANGE, FILE_LOOK, WEB, PROGRAM, SCREEN, ARTIFACT)
+ALL = (REMINDER, REMINDER_CANCEL, MEMORY, THREAD_MESSAGE, FILE_CHANGE, FILE_LOOK, WEB, PROGRAM, SERVER, BACKUP,
+       SCREEN, ARTIFACT)
 BY_KEY = {claim.key: claim for claim in ALL}
 
 # One sentence for the system message of a reply with tools.
-HONESTY = ("Only say that you did something (searched, read a file, ran a program, saved or changed a file, set a "
-           "reminder, saved to memory) when you called the tool for it in this reply. When you can't do it, say so.")
+HONESTY = ("Only say that you did something (searched, read a file, ran a program or a command, started a server, saved "
+           "or changed a file, set a reminder, saved to memory) when you called the tool for it in this reply. When you can't do it, say so.")
 
 
 def sentences(text: Any) -> list[str]:
@@ -243,4 +260,6 @@ def unmet(text: Any, steps: Any, *, watch: Collection[str], recent: Collection[s
             continue
         if says(claim, text):
             out.append(claim)
+    if BACKUP in out and FILE_CHANGE in out and says(BACKUP, text) == says(FILE_CHANGE, text):
+        out.remove(FILE_CHANGE)  # (one sentence, one notice)
     return out

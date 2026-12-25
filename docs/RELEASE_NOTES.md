@@ -1,4 +1,65 @@
-# Oracle v3.6.3
+# Oracle v3.7.0
+
+**Let Oracle do small things without asking, see that it is working, and read replies that write
+themselves out letter by letter. The Mac, the iPhone and the new Windows app (4.5.0) now do all of it
+the same way.**
+
+## Ask or Auto
+
+* **Auto lets Oracle do low-risk actions without asking.** Those are small changes in folders you
+  shared, and programs that only calculate. Turn it on in the "+" menu. It is off until you do.
+* **Everything else still asks:** deleting, sending, controlling the screen, other programs, and
+  anything that looks like trading or money. Then Oracle says why it asks.
+* **What Auto allowed is marked** "Allowed by Auto" in the steps of the reply. You can undo folder
+  changes for 7 days.
+* **One switch for all your devices.** Turn it on or off on any of them.
+
+## Questions wait for you
+
+* **A permission question no longer runs out.** It used to count as "no" after 10 minutes, or after one
+  to three minutes for screen control. Now it stays until you answer it, on any device, or stop the
+  reply.
+* **A late "yes" is checked.** If the file, folder or window changed while the question waited, Oracle
+  does nothing and looks again.
+
+## Oracle can run commands and servers
+
+* **Commands in the terminal.** Switch on "Run programs and commands" under Settings → Tools, on the
+  computer itself. A model can then make a backup, run a script or start a server for you.
+* **You are asked every time.** You see the whole command, the computer and the folder first. Auto never
+  answers for you here, and there is no "Allow all".
+* **Servers keep running** until you stop them under Settings → Tools or Oracle closes. A command may
+  take ten minutes.
+* **On your other machines too,** if you switch on "Run commands here" on that machine.
+* **No more pretending.** A model without these tools is told that it can't run anything, and a reply
+  that says it started a server or made a backup when nobody did gets a notice.
+* **A Python program that starts another one** no longer opens a second Oracle.
+
+## The cable between two machines is used
+
+* **Oracle moves to a quicker connection by itself.** With a Thunderbolt cable between two Macs, Oracle
+  used to stay on Wi-Fi when it had found that first.
+
+## You see that it is working
+
+* **A small ring blinks and the words change** while Oracle works, with the time so far. When it uses a
+  tool, the line says which. When it waits for you, it stands still.
+* **Replies write themselves out letter by letter,** at an even pace, and never hold back a finished
+  reply.
+
+## Honest limits
+
+* **A command runs as you.** It can change or delete anything you can, and Oracle can't undo it. Read it
+  before you allow it.
+* **Auto can misjudge an action.** Its rules are careful, but they are rules. Keep "Ask" for folders
+  where a wrong change would hurt.
+* **A question is lost if Oracle closes** on the computer that writes the reply. Ask again then.
+* **While a question waits, Oracle doesn't update itself.** It does so once the reply is finished.
+* **The two questions the computer itself shows** (a Yes/No window before a protected setting changes
+  while screen control is on) still close after a minute and count as "no".
+* **The iPhone app doesn't update itself.** Build it again in Xcode to get this version.
+
+# What came in 3.6.3
 
 **Places and directions that are what you meant: "the airport" and "the nearest gas station" work,
 "Santa Fe" is the one in your own country, and a route ends where you can walk in.**
@@ -611,20 +672,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.6.3.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.7.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.6.3-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.7.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.6.3-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.7.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.6.3-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.7.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

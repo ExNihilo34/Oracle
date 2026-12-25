@@ -1,0 +1,353 @@
+"""Oracle 3.7: commands in the computer's terminal (oracle.commands), the tools for them
+(oracle.tools.shell), and running them on another of the person's machines (oracle.reach)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+
+from oracle import claims, coderun
+from oracle import commands as cm
+from oracle import reach as reach_mod
+from oracle import workfolders as wf
+from oracle.autopilot import WHY_COMMAND, Autopilot
+from oracle.tools import prompt as texts
+from oracle.tools import shell
+from oracle.tools.shell import RunCommandTool, RunningProgramsTool, ShellKit, make_shell_tools
+from tests.fakes_tools import tool_context
+from tests.test_reach import Two
+from tests.test_workfolders import tmp_path  # noqa: F401 (tmp_path: folders outside system folders)
+
+WINDOWS = sys.platform == "win32"
+
+
+def py(code: str) -> str:
+    """A command that runs a line of Python in the shell of this computer."""
+    return f"& '{sys.executable}' -c '{code}'" if WINDOWS else f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+
+
+def same(a: Any, b: Any) -> bool:
+    return os.path.samefile(a, b)
+
+
+@pytest.fixture
+async def commands(tmp_path: Path):  # noqa: F811
+    c = cm.Commands(tmp_path / "code", first_look=1.0)
+    yield c
+    await c.close()
+
+
+# -- running ------------------------------------------------------------------------------------
+
+
+async def test_a_command_gives_what_it_printed_and_its_exit_code(commands, tmp_path) -> None:  # noqa: F811
+    got = await commands.run(py("import os; print(os.getcwd()); print(7*6)"))
+    assert got.ok and got.code == 0 and got.output.endswith("42")
+    assert same(got.output.splitlines()[0], tmp_path / "code")
+    bad = await commands.run(py("import sys; print(1); sys.exit(3)"))
+    assert not bad.ok and bad.code == 3 and bad.output == "1"
+    assert (await commands.run("echo hi", str(tmp_path / "nowhere"))).failed == cm.MSG_NO_FOLDER
+
+
+async def test_a_command_that_takes_too_long_is_stopped_with_all_it_started(tmp_path) -> None:  # noqa: F811
+    c = cm.Commands(tmp_path / "code", seconds=8.0)
+    mark = tmp_path / "late.txt"
+    child = f"import time; time.sleep(12); open({str(mark)!r}, chr(119)).close()".replace("'", '"' if not WINDOWS else "''")
+    command = py(child) + (" & sleep 60" if not WINDOWS else "")
+    got = await c.run("echo begin\n" + command)
+    assert got.timed_out and got.code is None and "begin" in got.output
+    await asyncio.sleep(5)
+    assert not mark.exists()
+
+
+async def test_stopping_the_reply_stops_its_command(tmp_path) -> None:  # noqa: F811
+    c = cm.Commands(tmp_path / "code")
+    task = asyncio.ensure_future(c.run(py("import time; time.sleep(60)")))
+    await asyncio.sleep(1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 12)
+
+
+async def test_a_program_keeps_running_until_it_is_stopped(commands) -> None:
+    p = await commands.start(py("import time; print(123, flush=True); time.sleep(90)"), chat_id="c0ffee00")
+    assert isinstance(p, cm.Program) and p.running and p.view()["running"] is True
+    for _ in range(100):
+        if p.output.text():
+            break
+        await asyncio.sleep(0.1)
+    assert p.output.text() == "123"
+    assert commands.get(p.id) is p and commands.get(p.id, owner="other") is None
+    await commands.stop(p.id)
+    assert not p.running and p.stopped and commands.programs() == [p]
+    assert await commands.stop("p99") is None
+
+
+async def test_a_program_that_fails_at_once_is_told_as_ended(commands) -> None:
+    commands._first_look = 20.0
+    p = await commands.start(py("import sys; print(9); sys.exit(4)"))
+    assert not p.running and p.code == 4 and not p.stopped and p.output.text() == "9"
+
+
+async def test_only_so_many_programs_run_and_closing_ends_them(tmp_path, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(cm, "MAX_RUNNING", 2)
+    c = cm.Commands(tmp_path / "code", first_look=0.05)
+    started = [await c.start(py("import time; time.sleep(90)")) for _ in range(3)]
+    assert started[2] == cm.MSG_TOO_MANY
+    await c.close()
+    assert not any(p.running for p in started[:2])
+
+
+def test_long_output_keeps_its_beginning_and_end_and_loses_colour_codes() -> None:
+    out = cm.Output(head=10, tail=10)
+    out.add("0123456789" + "x" * 100)
+    out.add("abcdefghij")
+    assert out.text().startswith("0123456789") and out.text().endswith("abcdefghij") and "100 characters" in out.text()
+    plain = cm.Output()
+    plain.add("\x1b[32mgreen\x1b[0m\r\nnext\x07")
+    assert plain.text() == "green\nnext"
+
+
+def test_a_command_gets_none_of_oracles_own_settings(monkeypatch) -> None:
+    monkeypatch.setenv("ORACLE_GITHUB_TOKEN", "x")
+    monkeypatch.setenv("PYTHONPATH", "/nowhere")
+    monkeypatch.setenv("MY_OWN", "kept")
+    env = cm.child_env()
+    assert "ORACLE_GITHUB_TOKEN" not in env and "PYTHONPATH" not in env and env["MY_OWN"] == "kept"
+
+
+def test_the_shell_gets_exactly_the_command() -> None:
+    command = "Write-Output 'a \"b\"'"
+    args = cm.shell_args(command, "win32")
+    assert args[0].endswith("powershell.exe") and args[-1].split("\n")[1] == command and "-ExecutionPolicy" not in args
+    assert cm.shell_args("ls ~", "darwin") == ["/bin/zsh", "-l", "-c", "ls ~"]
+
+
+# -- the tools ----------------------------------------------------------------------------------
+
+
+class Person:
+    """A ToolContext whose questions are answered at once."""
+
+    def __init__(self, asks: wf.Asks, answer: str) -> None:
+        self.asked: list[dict[str, Any]] = []
+
+        def update(**fields: Any) -> None:
+            if fields.get("status") == "waiting":
+                self.asked.append(fields)
+                asyncio.get_running_loop().call_soon(asks.answer, self.ctx.chat_id, "s1", answer, fields["askId"])
+
+        self.ctx = tool_context(update_step=lambda **f: update(**f))
+        self.ctx.step_id = "s1"
+
+
+def kit_of(commands: cm.Commands, **more: Any) -> ShellKit:
+    return ShellKit(**{"name": "my-pc", "commands": commands, "asks": wf.Asks(), "shell": "bash", **more})
+
+
+async def test_every_command_is_shown_and_asked_about_even_with_auto(commands) -> None:
+    kit = kit_of(commands, auto=Autopilot(lambda: "auto"))
+    me = Person(kit.asks, "allow-all")
+    for _ in range(2):  # ("Allow all" holds for this one only)
+        got = await RunCommandTool(kit).run({"command": py("print(17*23)")}, me.ctx)
+        assert got.ok and "391" in got.text and got.step["output"] == "391"
+    assert len(me.asked) == 2
+    ask = me.asked[0]
+    assert ask["ask"] == f"Run this command on my-pc, in {commands.folder}?" and ask["code"] == py("print(17*23)")
+    assert ask["askOnce"] is True and ask["autoWhy"] == WHY_COMMAND
+
+
+async def test_a_no_runs_nothing(commands) -> None:
+    kit = kit_of(commands)
+    me = Person(kit.asks, "deny")
+    got = await RunCommandTool(kit).run({"command": py("open(chr(120), chr(119))")}, me.ctx)
+    assert got.refused and not got.ok and got.error == shell.STEP_DENIED
+    assert not commands.folder.exists()
+
+
+async def test_switched_off_while_the_question_waited_runs_nothing(commands) -> None:
+    allowed = [True, False]
+    kit = kit_of(commands, allowed=lambda: allowed.pop(0))
+    got = await RunCommandTool(kit).run({"command": "echo no"}, Person(kit.asks, "allow").ctx)
+    assert not got.ok and got.text == shell.MSG_OFF and not commands.folder.exists()
+
+
+async def test_what_the_person_could_not_read_in_full_is_never_asked(commands) -> None:
+    kit = kit_of(commands)
+    me = Person(kit.asks, "allow")
+    for command in ("", "echo a\u202eb", "x" * (cm.MAX_COMMAND_CHARS + 1), "a\n" * cm.MAX_COMMAND_LINES + "b"):
+        assert (await RunCommandTool(kit).run({"command": command}, me.ctx)).invalid
+    for folder in ("/a/../b", "relative/x", "\\\\server\\share", "/" + "x" * 200):
+        assert (await RunCommandTool(kit).run({"command": "echo", "folder": folder}, me.ctx)).invalid, folder
+    assert me.asked == []
+
+
+async def test_a_shared_folder_is_known_by_its_name(commands, tmp_path) -> None:  # noqa: F811
+    (tmp_path / "Notes" / "2026").mkdir(parents=True)
+    kit = kit_of(commands, folders=lambda: [{"name": "Notes", "path": str(tmp_path / "Notes"), "access": "edit"},
+                                            {"name": "Old", "path": str(tmp_path), "access": "read"}])
+    me = Person(kit.asks, "allow")
+    got = await RunCommandTool(kit).run({"command": py("import os; print(os.getcwd())"), "folder": "notes/2026"}, me.ctx)
+    assert got.step["output"].endswith("2026") and me.asked[0]["ask"].endswith("2026?")
+    assert "reading only" in (await RunCommandTool(kit).run({"command": "echo", "folder": "Old"}, me.ctx)).text
+
+
+async def test_a_server_is_started_looked_at_and_stopped(commands) -> None:
+    kit = kit_of(commands)
+    run, look = make_shell_tools(kit)
+    me = Person(kit.asks, "allow")
+    started = await run.run({"command": py("import time; print(5, flush=True); time.sleep(90)"), "keep_running": True}, me.ctx)
+    assert started.ok and started.summary == "Running (p1)" and "does not prove" in started.text
+    listed = await look.run({}, me.ctx)
+    assert listed.summary == "1 running" and "p1:" in listed.text and len(me.asked) == 1
+    no = Person(kit.asks, "deny")
+    assert (await look.run({"id": "p1", "stop": True}, no.ctx)).refused and commands.get("p1").running
+    stopped = await look.run({"id": "p1", "stop": True}, me.ctx)
+    assert stopped.ok and "stopped" in stopped.text and me.asked[-1]["ask"].startswith("Stop this program on my-pc, in ")
+    assert (await look.run({"id": "p7"}, me.ctx)).invalid
+
+
+async def test_machines_are_chosen_by_name_and_a_closed_one_says_how_to_open_it(commands) -> None:
+    calls = []
+
+    async def remote(machine: str, tool: str, args: dict, ctx: Any) -> Any:
+        calls.append((machine, tool, args))
+        return shell.ToolResult("ok")
+
+    kit = kit_of(commands, machines={"Mac mini": "a" * 32}, closed=["Laptop"], remote=remote)
+    tool = RunCommandTool(kit)
+    assert tool.spec.parameters["properties"]["machine"]["enum"] == ["my-pc", "Mac mini"]
+    assert "machine" not in RunCommandTool(kit_of(commands)).spec.parameters["properties"]
+    me = Person(kit.asks, "allow")
+    await tool.run({"command": "echo", "machine": "mac mini"}, me.ctx)
+    assert calls == [("a" * 32, "run_command", {"command": "echo"})] and me.asked == []
+    assert "Run commands here" in (await tool.run({"command": "echo", "machine": "Laptop"}, me.ctx)).text
+    assert (await tool.run({"command": "echo", "machine": "Fridge"}, me.ctx)).invalid
+    assert tool.describe({"command": "echo a", "machine": "Mac mini"}, True) == ("Ran a command on Mac mini", "echo a")
+
+
+# -- on another machine -------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def two(tmp_path: Path):  # noqa: F811
+    t = Two(tmp_path)
+    t.commands = cm.Commands(tmp_path / "pc-data" / "code")
+    t.settings["shareCommands"] = True
+    t.gate._commands_on = lambda: t.settings["shareCommands"]
+    t.gate._shell_kit = lambda user: ShellKit(name="Gaming PC", commands=t.commands, asks=t.pc_asks, owner=user,
+                                              folders=t.pc_store.list, allowed=lambda: t.settings["shareCommands"])
+    yield t
+    await t.reach.close()
+    await t.gate.stop()
+    await t.commands.close()
+
+
+async def test_a_command_runs_on_the_other_machine_after_a_yes_in_the_chat(two, monkeypatch) -> None:
+    link = await two.start()
+    link.reach = {**link.reach, "commands": two.gate.offer(two.user)["commands"]}
+    assert two.reach.command_machines("Mac mini") == ({"Gaming PC": link.helper.id}, [])
+    two.reach.auto = Autopilot(lambda: "auto")
+    ctx = two.answering("allow-all")
+    args = {"command": py("import os; print(os.getcwd())"), "folder": "Notes on Gaming PC/2026"}
+    got = await two.reach.run_command_tool(link.helper.id, "run_command", args, ctx)
+    assert got.ok and same(got.step["output"], two.notes / "2026")
+    ask = next(s for s in ctx.steps if s.get("status") == "waiting")
+    assert ask["code"] == args["command"] and ask["ask"].startswith("Run this command on Gaming PC, in ")
+    assert ask["askOnce"] is True and ask["autoWhy"] == WHY_COMMAND
+    assert not two.mac_asks.allowed_all(ctx.run_id) and not two.pc_asks.allowed_all(ctx.run_id)
+    # An "allow all" given for folders in the same reply never covers a command.
+    monkeypatch.setattr(two.mac_asks, "allowed_all", lambda run_id: True)
+    no = two.answering("deny")
+    refused = await two.reach.run_command_tool(link.helper.id, "run_command", {"command": "echo x"}, no)
+    assert refused.refused
+
+
+async def test_a_machine_that_does_not_allow_commands_runs_none(two) -> None:
+    link = await two.start()
+    two.settings["shareCommands"] = False
+    assert two.gate.offer(two.user)["commands"] is False
+    assert two.reach.command_machines() == ({}, ["Gaming PC"])
+    ctx = two.answering("allow")
+    got = await two.reach.run_command_tool(link.helper.id, "run_command", {"command": "echo x"}, ctx)
+    assert not got.ok and "Run commands here" in got.text and ctx.steps == []
+
+
+async def test_the_gate_takes_only_the_two_tools_from_a_machine_it_knows(two) -> None:
+    link = await two.start()
+    body = {"tool": "run_command", "args": {"command": "echo x"}, "chat": "c0ffee00", "step": "s1", "run": "0123456789ab"}
+    url = f"http://127.0.0.1:{two.gate.port}/commands/run"
+    mine = {"Authorization": f"Bearer {link.reach_token}"}
+    async with aiohttp.ClientSession() as s:
+        async with s.post(url, json=body) as r:
+            assert r.status == 401
+        for bad in ({**body, "tool": "run_python"}, {**body, "args": "echo"}, {**body, "chat": "../x"}):
+            async with s.post(url, json=bad, headers=mine) as r:
+                assert r.status == 400
+        async with s.post(url, json=body, headers=mine) as r:  # (known: it asks, and runs nothing yet)
+            job = (await r.json())["job"]
+        async with s.get(f"http://127.0.0.1:{two.gate.port}/jobs/{job}", headers=mine) as r:
+            assert json.loads(await r.text())["events"][0]["step"]["status"] == "waiting"
+        assert not two.commands.folder.exists()
+
+
+def test_a_command_too_long_to_show_is_never_asked_about_in_part() -> None:
+    step = {"status": "waiting", "ask": "Run?", "askId": "ab", "code": "x" * (cm.MAX_COMMAND_CHARS + 1)}
+    assert reach_mod.step_in(step) == {}
+    assert reach_mod.step_in({**step, "code": "echo"})["code"] == "echo"
+
+
+# -- what a model says --------------------------------------------------------------------------
+
+
+def test_a_server_or_a_backup_that_nobody_made_gets_a_notice() -> None:
+    watch = {claim.key for claim in claims.ALL}
+    unmet = lambda text, steps=(): {x.key for x in claims.unmet(text, steps, watch=watch)}  # noqa: E731
+    assert unmet("The server is now running on port 8765.") == {"server"}
+    assert unmet("I started the Reverie server for you.") == {"server"}
+    assert unmet("I created a zipped backup of the folder.") == {"backup"}
+    done = [{"tool": "run_command", "status": "done"}]
+    assert unmet("I started the server. I created a backup.", done) == set()
+    for fine in ("You can start the server with this command.", "Is the server running?", "The server isn't running.",
+                 "Would you like me to make a backup?"):
+        assert unmet(fine) == set(), fine
+
+
+def test_the_model_is_told_what_it_can_and_can_not_run() -> None:
+    from datetime import date
+    told = texts.tools_section(today=date(2026, 12, 25), web=False, screen=False, own=["run_python", "run_command"])
+    assert "run_command really runs a command" in told
+    assert "can't run programs or commands" in texts.NO_RUN_NOTE and "Run programs and commands" in texts.NO_RUN_NOTE
+
+
+def test_a_program_in_the_packaged_app_does_not_find_oracle_as_its_python(monkeypatch, tmp_path) -> None:  # noqa: F811
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    before = sys.executable
+    monkeypatch.setattr(coderun, "own_python", lambda: "/usr/bin/python-of-mine")
+    here = os.getcwd()
+    try:
+        assert coderun.execute("import sys; print(sys.executable)", str(tmp_path))["output"].strip() == "/usr/bin/python-of-mine"
+    finally:
+        sys.executable = before
+        os.chdir(here)
+        with contextlib.suppress(ValueError):
+            sys.path.remove(str(tmp_path))
+
+
+def test_the_program_that_only_opens_the_store_is_no_python(monkeypatch) -> None:
+    monkeypatch.setattr(coderun.shutil, "which", lambda name: rf"C:\Users\x\AppData\Local\Microsoft\WindowsApps\{name}.exe")
+    assert coderun.own_python() == ""
+
+
+def test_the_running_programs_tool_reads_only_its_owners(commands) -> None:
+    assert RunningProgramsTool(kit_of(commands, owner="b" * 32)).describe({"stop": True, "id": "p1"}, False) == \
+        ("Stopping a program", "p1")

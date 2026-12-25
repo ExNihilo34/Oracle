@@ -70,6 +70,51 @@ struct ShimmerText: View {
     }
 }
 
+/// Oracle is working: a blinking ring, the words of `ThinkingLine` (or `label`, what it does right
+/// now) and the time so far. Still and without a time while it waits for the person. Under Reduce
+/// Motion nothing blinks and the word stays.
+struct ThinkingReadout: View {
+    let id: String
+    let created: Date?
+    /// What Oracle does right now; "" for the changing words.
+    var label = ""
+    var waiting = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var seen = Date()
+
+    var body: some View {
+        let still = reduceMotion || waiting
+        let began = ThinkingLine.start(created: created, now: seen)
+        let seed = ThinkingLine.seed(id)
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 30.0, paused: waiting)) { timeline in
+            let ms = max(0, timeline.date.timeIntervalSince(began) * 1000)
+            let time = waiting ? "" : ThinkingLine.time(ms: ms)
+            HStack(spacing: Theme.Space.xs) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(waiting ? Theme.warning : Theme.accent, lineWidth: 1.5)
+                        .opacity(still ? 1 : 1.35 - PulsingDot.opacity(at: timeline.date, reduceMotion: false))
+                    Circle()
+                        .fill(waiting ? Theme.warning : Theme.accent)
+                        .frame(width: 5, height: 5)
+                        .opacity(PulsingDot.opacity(at: timeline.date, reduceMotion: still))
+                }
+                .frame(width: 13, height: 13)
+                Text(verbatim: label.isEmpty ? ThinkingLine.shown(seed: seed, ms: ms, still: reduceMotion) : label)
+                    .multilineTextAlignment(.leading)
+                if !time.isEmpty {
+                    Text(verbatim: time)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: label.isEmpty ? "Thinking" : label))
+    }
+}
+
 /// A slim 2 pt progress bar.
 struct ProgressLine: View {
     var value: Double

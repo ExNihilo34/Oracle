@@ -1,0 +1,121 @@
+# Oracle for Windows (desktop/): the C# app's own build, tests and packaging.
+# Runs on a real Windows machine because the interface tests need WPF. The finished ZIP, its
+# checksum and the separate source backup are attached to the run. A push to main whose version has
+# no release yet publishes "oracle-windows-v" + the version once every step has passed: the app
+# looks for exactly these releases to update itself (windows/src/WindowsUpdates.cs).
+name: Windows app
+
+on:
+  push:
+    branches: [main, "windows/**", "claude/**"]
+    paths: ["desktop/**", "oracle/**", ".github/workflows/windows-app.yml"]
+  pull_request:
+    paths: ["desktop/**", "oracle/**", ".github/workflows/windows-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Find the app folder
+        id: app
+        shell: pwsh
+        run: |
+          $folders = @(Get-ChildItem desktop -Directory -Filter 'Oracle-v*')
+          if ($folders.Count -ne 1) { throw "Expected one app folder in desktop, found $($folders.Count)." }
+          "folder=$($folders[0].FullName)" >> $env:GITHUB_OUTPUT
+      - name: Build and test
+        shell: pwsh
+        working-directory: ${{ steps.app.outputs.folder }}/windows
+        run: ./Build.ps1
+      - name: Delphi helper tests
+        shell: pwsh
+        working-directory: ${{ steps.app.outputs.folder }}/windows
+        run: python -I -B tests/test_delphi_host.py
+      - name: Package
+        shell: pwsh
+        working-directory: ${{ steps.app.outputs.folder }}/windows
+        run: ./Package.ps1 -OutputRoot "${{ runner.temp }}\package"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-screens
+          path: desktop/Oracle-v*/windows/.build/qa/*.png
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-package
+          path: |
+            ${{ runner.temp }}/package/releases/**
+            ${{ runner.temp }}/package/backups/**
+          retention-days: 14
+
+  # The Windows app's own service client, a paired phone and the Mac's page in one chat, with real
+  # services from this repository: one machine, and a PC that shows a Mac mini's chats.
+  together:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt -c requirements-lock.txt
+      - run: dotnet build -c Release desktop/Oracle-v*/windows/tests/CoreTests.csproj
+      - run: python -m pytest -p tests.conftest -q desktop/Oracle-v*/windows/tests/test_together.py desktop/Oracle-v*/windows/tests/service_roundtrip.py
+
+  release:
+    needs: [windows, together]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-package
+          path: package
+      - name: Publish a version that has no release yet
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          zip="$(find package -type f -path '*releases*' -name 'Oracle-Windows-v*-x64.zip')"
+          if [ "$(printf '%s\n' "$zip" | grep -c .)" != 1 ]; then echo "::error::Expected one package."; exit 1; fi
+          (cd "$(dirname "$zip")" && tr -d "\r" < "$(basename "$zip").sha256" | sha256sum --check -)
+          name="$(basename "$zip" -x64.zip)"
+          version="${name#Oracle-Windows-v}"
+          tag="oracle-windows-v$version"
+          if gh api "repos/$GH_REPO/releases/tags/$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists: nothing to publish."
+            exit 0
+          fi
+          printf '%s\n' "The Oracle desktop app for Windows x64, version $version. Extract the ZIP, keep the files together and open Oracle-Windows-v$version.exe. It needs the .NET 10 Desktop Runtime and, for shared chats and tools, the Oracle service from the newest \`v3\` release. What changed: desktop/CHANGELOG.md." > notes.md
+          gh release create "$tag" "$zip" "$zip.sha256" --target "$GITHUB_SHA" --title "Oracle for Windows $version" --notes-file notes.md --latest=false

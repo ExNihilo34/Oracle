@@ -978,46 +978,38 @@ async def test_a_skipped_question_does_nothing(tmp_path):
     assert not skipped.images
 
 
+def later(first: Any, seconds: float, answer: str = "allow") -> Any:
+    """On the bar: ``first`` (an answer that doesn't count), and ``answer`` after ``seconds``."""
+    def give(fake: FakeScreen, view: BarView) -> None:
+        fake._give(first, view)
+        at = fake.clock() + seconds
+        fake.answer(answer, False, at=at - 1.0)  # (a key held since before is let go)
+        fake.answer(answer, True, at=at)
+        fake.answer(answer, False, at=at + 1.6)
+    return give
+
+
 @pytest.mark.parametrize("answer", ["early", "injected", "repeat", None])
-async def test_answers_that_do_not_count_time_out_after_a_minute(tmp_path, answer):
-    fake, ctl = setup(tmp_path, [answer])
+async def test_a_question_waits_past_answers_that_do_not_count(tmp_path, answer):
+    fake, ctl = setup(tmp_path, [later(answer, 1800.0)])  # (half an hour; it never runs out by itself)
     started = ctl.clock()
-    (_, skipped), _, _ = await run_steps(ctl, [LOOK, click_at()])
-    assert skipped.refused and not fake.inputs
-    assert ctl.clock() - started >= screen.QUESTION_SECONDS
-
-
-async def test_after_a_timeout_the_run_pauses_and_ends_when_nobody_comes(tmp_path):
-    fake, ctl = setup(tmp_path, [None, None])
-    (_, skipped, ended), notices, _ = await run_steps(ctl, [LOOK, click_at(), click_at()])
-    assert skipped.refused
-    assert ended.end_run == "Screen control stopped: nobody answered on the PC."
-    paused = [v for v in fake.views if v.phase == "paused"]
-    assert paused and paused[0].what == screen.PAUSE_NO_ANSWER and paused[0].buttons == ("continue", "stop")
-    assert not fake.inputs
-
-
-async def test_after_a_timeout_the_person_may_continue(tmp_path):
-    fake, ctl = setup(tmp_path, [None, "allow", "allow"])
-    (_, _, again, done), _, _ = await run_steps(ctl, [LOOK, click_at(), click_at(), click_at()])
-    assert again.text.startswith(screen.LOOK_AGAIN_PAUSED) and not again.acted
+    (_, done), _, _ = await run_steps(ctl, [LOOK, click_at()])
     assert done.acted and len(fake.inputs) == 1
+    assert ctl.clock() - started >= 1800.0
+    assert not [v for v in fake.views if v.phase == "paused"]
 
 
 async def test_a_risky_question_needs_a_hold(tmp_path):
-    # F8 let go after half a second: no answer, so after a minute the question is skipped and
-    # the run pauses (F8 continues it); then a full hold allows.
-    fake, ctl = setup(tmp_path, ["short", "allow", "allow"])
+    # F8 let go after half a second is no answer: the question stays. Then a full hold allows.
+    fake, ctl = setup(tmp_path, [later("short", 90.0)])
     enter = {"action": "key", "text": "enter"}
-    (_, skipped, paused, done), _, _ = await run_steps(ctl, [LOOK, enter, enter, enter])
-    assert skipped.refused and not skipped.acted
-    assert paused.text.startswith(screen.LOOK_AGAIN_PAUSED)
+    (_, done), _, _ = await run_steps(ctl, [LOOK, enter])
     assert done.acted and fake.inputs == [("press", ((0x0D,),))]
     asking = [v for v in fake.views if v.phase == "asking"]
     assert asking[0].risky and asking[0].keys == screen.KEYS_ASK_RISKY
     holds = [v.hold for v in asking if v.hold]
     assert holds and 0 < max(holds) <= 1.0  # the bar showed the hold filling up
-    assert len({v.question for v in asking}) == 2 and asking[-1].risky
+    assert len({v.question for v in asking}) == 1 and asking[-1].risky
 
 
 async def test_the_patch_check_between_question_and_click(tmp_path):

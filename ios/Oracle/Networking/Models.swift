@@ -203,6 +203,11 @@ struct AppUpdateStatus: Decodable, Equatable {
     }
 }
 
+/// `Status.approvals` and the body and answer of `PUT /api/approvals`: "ask" or "auto".
+struct ApprovalsStatus: Codable, Equatable {
+    var mode = "ask"
+}
+
 struct OracleStatus: Decodable, Equatable {
     var app = AppInfo()
     var engine = EngineStatus()
@@ -223,10 +228,12 @@ struct OracleStatus: Decodable, Equatable {
     var speech: SpeechStatus?
     /// Oracle's own updates (absent before Oracle 2.1.1).
     var appUpdate: AppUpdateStatus?
+    /// Ask or Auto (absent before Oracle 3.7).
+    var approvals: ApprovalsStatus?
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech, appUpdate }
+    enum CodingKeys: String, CodingKey { case app, engine, server, model, downloads, remote, hardware, firstRun, features, screen, voice, speech, appUpdate, approvals }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -243,6 +250,7 @@ struct OracleStatus: Decodable, Equatable {
         voice = c.maybe(.voice)
         speech = c.maybe(.speech)
         appUpdate = c.maybe(.appUpdate)
+        approvals = c.maybe(.approvals)
     }
 }
 

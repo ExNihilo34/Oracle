@@ -22,6 +22,7 @@ from oracle import cluster as c
 from oracle import reach as reach_mod
 from oracle import screen as screen_mod
 from oracle import workfolders as wf
+from oracle.autopilot import WHY_DELETE, Autopilot
 from oracle.schema import UserError
 from oracle.tools import ToolResult
 from oracle.tools.folders import MSG_TWO_COMPUTERS, FolderKit, make_folder_tools
@@ -206,7 +207,7 @@ def test_what_a_machine_offers_is_sealed_and_cleaned() -> None:
 async def test_the_other_machines_folders_are_listed_under_a_name_of_their_own(two: Two) -> None:
     link = await two.start()
     assert two.reach.machines() == [{"id": PC_ID, "name": "Gaming PC", "online": True, "shares": True, "folders": 1,
-                                     "screen": False, "screenWhy": ""}]
+                                     "screen": False, "screenWhy": "", "commands": False}]
     (listed,) = two.reach.folders()
     assert listed == {"id": f"{PC_ID}.{two.folder['id']}", "name": "Notes on Gaming PC", "access": "edit",
                       "remote": PC_ID, "machine": "Gaming PC", "there": "Notes", "path": ""}
@@ -238,6 +239,38 @@ async def test_reading_and_finding_in_a_folder_on_another_machine(two: Two) -> N
     # A path that leaves the folder is refused by the PC itself.
     outside = await tools["open_file"].run({"path": "Notes on Gaming PC/../../pc-data/folders.json"}, tool_context())
     assert not outside.ok and "folders.json" not in outside.text.replace("pc-data/folders.json", "")
+
+
+async def test_auto_answers_where_the_chat_is_and_the_other_machine_never_by_itself(two: Two) -> None:
+    await two.start()
+    two.reach.auto = Autopilot(mode=lambda: "auto")
+    edit = {"path": "Notes on Gaming PC/todo.txt", "old_text": "milk", "new_text": "oat milk"}
+    ctx = two.answering(None, user_texts=["Put oat milk on the list"])
+    result = await two.tools()["edit_file"].run(edit, ctx)
+    assert result.ok, result.text
+    assert (two.notes / "todo.txt").read_bytes() == b"oat milk\nbread\neggs\n"
+    assert not [s for s in ctx.steps if s.get("status") == "waiting"]
+    allowed = [s for s in ctx.steps if s.get("auto") is True]
+    assert len(allowed) == 1 and "oat milk" in allowed[0]["diff"]
+    assert await two.reach.undo(result.step["change"])
+
+    ctx = two.answering("deny", user_texts=["Put oat milk on the list"])
+    assert not (await two.tools()["delete_file"].run({"path": "Notes on Gaming PC/todo.txt"}, ctx)).ok
+    assert [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"] == [WHY_DELETE]
+    assert (two.notes / "todo.txt").exists()
+
+    two.reach.auto = Autopilot(mode=lambda: "ask")
+    ctx = two.answering("deny")
+    assert not (await two.tools()["edit_file"].run(edit, ctx)).ok
+    assert "autoWhy" not in [s for s in ctx.steps if s.get("status") == "waiting"][0]
+
+
+def test_auto_only_trusts_paths_the_question_names() -> None:
+    move = {"path": "Notes/a.txt", "to": "Notes/b.txt"}
+    assert reach_mod.paths_asked("move_file", "Move Notes/a.txt to Notes/b.txt?", move) == ["Notes/a.txt", "Notes/b.txt"]
+    assert reach_mod.paths_asked("move_file", "Move Notes/a.txt to Notes/b.txt/a.txt?", move) == []
+    assert reach_mod.paths_asked("edit_file", "Change Notes/a.txt?", {}) == ["Notes/a.txt"]
+    assert reach_mod.paths_asked("edit_file", "Delete Notes/a.txt?", {}) == []
 
 
 async def test_a_change_is_asked_in_the_chat_made_on_the_other_machine_and_can_be_undone(two: Two) -> None:

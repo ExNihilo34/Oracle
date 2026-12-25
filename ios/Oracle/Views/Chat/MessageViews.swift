@@ -326,7 +326,7 @@ struct AssistantMessage: View {
                 MarkdownView(text: message.content, allowed: row.allowedLinks)
             }
             if message.pending {
-                WaitingIndicator(showLoading: message.content.isEmpty && message.reasoning.isEmpty && message.steps.isEmpty)
+                WaitingIndicator(message: message, showLoading: message.content.isEmpty && message.reasoning.isEmpty && message.steps.isEmpty)
             } else {
                 footer
             }
@@ -534,14 +534,23 @@ struct FeedbackAsk: Identifiable {
     let value: String
 }
 
-/// While a reply is coming: a gently pulsing dot (and model loading progress, if any).
+/// While a reply is coming: a gently pulsing dot, the changing words until something else of the
+/// reply is on screen, or the progress of a model that loads.
 private struct WaitingIndicator: View {
     @Environment(AppModel.self) private var app
+    let message: ChatMessage
+    /// Nothing of the reply is on screen yet.
     let showLoading: Bool
 
     var body: some View {
         HStack(spacing: Theme.Space.xs) {
-            PulsingDot(color: Theme.accent, size: 8)
+            if showLoading && !app.isModelLoading && message.council == nil {
+                ThinkingReadout(id: message.id, created: message.createdAt)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+            } else {
+                PulsingDot(color: Theme.accent, size: 8)
+            }
             if showLoading && app.isModelLoading {
                 Text(app.statusSummary.text)
                     .font(.footnote)
@@ -797,9 +806,15 @@ struct ThinkingView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    ShimmerText(text: title, active: isThinking)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textSecondary)
+                    Group {
+                        if isThinking {
+                            ThinkingReadout(id: message.id, created: message.createdAt)
+                        } else {
+                            Text(title)
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(Theme.iconWeight))
                         .foregroundStyle(Theme.textTertiary)

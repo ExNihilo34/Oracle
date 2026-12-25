@@ -1067,6 +1067,40 @@ def test_a_connection_is_called_slow_only_after_a_few_measurements() -> None:
     assert c.link_text("PC", "", 3.0) == "" and c.link_text("PC", "slow", None) == ""
 
 
+async def test_a_cable_is_taken_when_it_is_quicker_than_wifi_and_the_machine_proves_itself(machine, monkeypatch) -> None:
+    mac = await machine("Mac mini", lend=True)
+    pc = await machine("Gaming PC")
+    await pair(pc, mac)
+    link = pc.cluster.links[mac.id]
+    await wait_for(lambda: link._ping_task is None and link.pings)
+    wifi, port = link.helper.address, link.helper.port
+    answers = [{"id": "f" * 32, "candidates": [("169.254.1.9", port)]},
+               {"id": mac.id, "candidates": [(wifi, port), ("169.254.1.2", port), ("127.0.0.2", port), ("169.254.1.3", port)]}]
+    took = {"169.254.1.2": 0.2, "127.0.0.2": 0.3, "169.254.1.3": 5.0}
+    proven = []
+
+    async def fake_discover(*_a: Any, **_k: Any) -> list:
+        return answers
+
+    async def fake_proof(_helper: Any, address: str, _port: int) -> bool:
+        proven.append(address)
+        return address == "127.0.0.2"  # (somebody else answers at 169.254.1.2)
+
+    monkeypatch.setattr(c, "discover", fake_discover)
+    monkeypatch.setattr(c, "connect_ms", lambda address, *_a, **_k: took.get(address, 6.0))
+    monkeypatch.setattr(pc.cluster, "_proven_at", fake_proof)
+    assert not await pc.cluster.take_quicker_way(link.helper, 0.5) and link.helper.address == wifi  # (quick already)
+    link.pings = []
+    for _ in range(c.PING_MIN):
+        await link._ping()
+    assert proven == ["169.254.1.2", "127.0.0.2"] and link.helper.address == "127.0.0.2" and link.pings == []
+    # (It isn't looked for again at once.)
+    link.helper.address = wifi
+    for _ in range(c.PING_MIN):
+        await link._ping()
+    assert len(proven) == 2 and link.helper.address == wifi
+
+
 async def test_the_connection_to_a_machine_is_measured_and_a_slow_one_changes_the_plan(machine, monkeypatch) -> None:
     mac = await machine("Mac mini", lend=True)
     pc = await machine("Gaming PC")

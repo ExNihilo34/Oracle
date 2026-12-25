@@ -349,9 +349,8 @@ async def test_a_mail_is_shown_whole_and_what_was_shown_is_sent(desk: Desk) -> N
     assert desk.steps[-1] == {"status": "running", "kind": "mail"}
 
 
-@pytest.mark.parametrize(("answer", "says"), [("deny", "said no"), ("timeout", "Nobody answered")])
-async def test_without_a_yes_nothing_happens(tmp_path: Path, answer: str, says: str) -> None:
-    desk = Desk(tmp_path, answer)
+async def test_without_a_yes_nothing_happens(tmp_path: Path) -> None:
+    desk = Desk(tmp_path, "deny")
     (name,) = inbox(desk, mail())
     event = desk.kit.refs.name("e", "primary", "ev1")
     desk.web.on("GET", f"{gt.CALENDAR}/calendars/primary/events/ev1", EVENT)
@@ -362,7 +361,7 @@ async def test_without_a_yes_nothing_happens(tmp_path: Path, answer: str, says: 
                        (gt.ChangeEventTool, {"action": "delete", "id": event}),
                        (gt.SaveToDriveTool, {"kind": "text", "name": "a", "content": "b"})):
         result = await desk.run(tool, **args)
-        assert result.refused and not result.ok and says in result.text, tool
+        assert result.refused and not result.ok and "said no" in result.text, tool
     assert desk.asks.count == 6 and not desk.changes()
 
 

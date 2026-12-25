@@ -1,0 +1,36 @@
+# What every Oracle version keeps
+
+The owner asked for these seven things and asked that no later version lets go of them. They hold
+for the Windows app (`desktop/`), the service with its web and Mac app (`oracle/`) and the iPhone
+app (`ios/`). A release that drops one is not finished. When a part moves, update this page.
+
+1. **Auto permissions.** Next to "Ask" there is an "Auto" mode: low-risk actions go ahead without a
+   question, everything else still asks. The rules live in one place, `oracle/autopilot.py`; every
+   app only shows and sets the mode (`Status.approvals`, `PUT /api/approvals`). Deleting, sending,
+   running programs, trading and money always ask. Tests: `tests/test_autopilot.py`.
+2. **A live "thinking" readout.** While Oracle works, a small mark blinks and the words change, with
+   the time so far. The words and the timing are the same in every app:
+   `oracle/web/assets/ui/thinkingline.js`, `ios/Oracle/Support/ThinkingLine.swift`,
+   `desktop/*/windows/src/ThinkingLine.cs`. All three have the same test vectors.
+3. **Replies letter by letter.** Text rolls out evenly, never as whole words or lines at once, and
+   never holds a finished reply back: `typewriter.js`, `Typewriter.swift`, `LetterFlow.cs`.
+4. **One Oracle on every device.** Windows, macOS and iOS get the same features with the same words
+   and work on the same chats. A change to one names what the others need. Test:
+   `desktop/*/windows/tests/test_together.py`, one chat on Windows, a phone and the Mac.
+5. **Any number of machines.** Not one fixed computer: any paired Mac or PC can be shown, used,
+   paused, added and removed (`oracle/cluster.py`, the Machines pages).
+6. **Permission requests wait.** A request for permission never runs out by itself. It stays until
+   somebody answers it, on any device, or stops the reply. A yes that comes late is checked against
+   what it was about: a file, folder or window that changed meanwhile is left alone. In
+   `oracle/workfolders.py` (`Asks`), `oracle/tools/folders.py` and `oracle/screen.py`. Tests:
+   `test_a_question_waits_for_as_long_as_it_takes`, `test_a_late_yes_does_not_reach_what_changed_meanwhile`,
+   `test_a_question_waits_past_answers_that_do_not_count`.
+7. **Oracle really runs things, and says so when it can't.** Programs, terminal commands and servers, on
+   this computer and on the person's other machines, each only after a yes that names the computer, the
+   folder and the whole command. Never "Allow all", never Auto. A reply that can run nothing is told so,
+   and one that claims a deed nobody did gets a notice. In `oracle/commands.py`, `oracle/tools/shell.py`,
+   `oracle/reach.py`, `oracle/claims.py`, `desktop/*/windows/src/Approval.cs`. Tests:
+   `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`.
+
+A lending machine that is joined by a cable (Thunderbolt) is used over the cable: `take_quicker_way` in
+`oracle/cluster.py`, test `test_a_cable_is_taken_when_it_is_quicker_than_wifi_and_the_machine_proves_itself`.

@@ -52,7 +52,7 @@ async def test_the_settings_decide_which_of_oracles_own_tools_a_chat_gets(make_a
     _set(app, codeRun=True)
     assert "run_python" in _names(app._own_tools(chat))
     _set(app, chatSearch=False, memory=False, reminders=False)
-    assert _names(app._own_tools(chat)) == ["run_python"]
+    assert _names(app._own_tools(chat)) == ["run_python", "run_command", "running_programs"]
     _set(app, codeRun=False)
     assert app._own_tools(chat) == []
     assert app.toolkit.own == app._own_tools
@@ -463,6 +463,41 @@ async def test_a_program_runs_only_after_the_person_says_yes(make_app, tmp_path)
         (step,) = done["message"]["steps"]
         assert step["status"] == "refused" and "said no" in step["error"]
         assert not (app.paths.code_dir / "never.txt").exists()
+    finally:
+        await watch.__aexit__(None, None, None)
+
+
+async def test_auto_runs_a_calculation_and_asks_about_the_rest(make_app, tmp_path) -> None:
+    app, _sent, watch = await _ready(make_app, tmp_path, codeRun=True)
+    try:
+        assert app.status()["approvals"] == {"mode": "ask"} and "approvals" in app.status()["features"]
+        with pytest.raises(UserError):
+            await app.set_approvals("always")
+        assert await app.set_approvals("auto") == {"mode": "auto"} == app.status()["approvals"]
+        chat = await app.create_chat()
+        await app.send_message(chat["id"], 'mock:tool run_python {"code": "print(17 * 23)"}')
+        done = await reply_of(app, chat["id"])
+        (step,) = done["message"]["steps"]
+        assert (step["status"], step["output"], step["auto"], step["code"]) == ("done", "391", True, "print(17 * 23)")
+        assert done["message"]["stepsSummary"].endswith("Auto allowed 1 action · Ran a program")
+
+        await app.send_message(chat["id"], 'mock:tool run_python {"code": "open(\'never.txt\', \'w\')"}')
+        for _ in range(400):
+            waiting = [s for s in (await app.get_chat(chat["id"]))["messages"][-1].get("steps") or []
+                       if s.get("status") == "waiting"]
+            if waiting:
+                break
+            await asyncio.sleep(0.02)
+        assert waiting[0]["autoWhy"] == "the program does more than a plain calculation"
+        await app.answer_step(chat["id"], waiting[0]["id"], "deny", waiting[0]["askId"])
+        (step,) = (await reply_of(app, chat["id"]))["message"]["steps"]
+        assert step["status"] == "refused" and "autoWhy" not in step and "auto" not in step
+        assert not (app.paths.code_dir / "never.txt").exists()
+
+        # In a project's own chat and its threads the words are not the person's: they always ask.
+        assert app._auto_for({"id": "a", "kind": "thread"}) is None and app._auto_for(chat) is app.autopilot
+        await app.set_approvals("ask")
+        assert not app.autopilot.on
     finally:
         await watch.__aexit__(None, None, None)
 

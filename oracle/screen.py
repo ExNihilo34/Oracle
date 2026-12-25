@@ -89,8 +89,6 @@ DEFAULT_SCROLL, MAX_SCROLL = 3, 10  # wheel notches
 SETTLE_SECONDS = 0.7  # after an action, before the screenshot
 OPEN_APP_SECONDS = 5.0  # open_app: until the active window changes, at most this long
 ARM_SECONDS = 30 * 60  # a chat's switch turns itself off after 30 idle minutes
-QUESTION_SECONDS = 60.0  # no answer on the bar: Skip, and the run pauses
-REMOTE_QUESTION_SECONDS = 180.0  # Oracle 3.3: ... when the answer comes from a chat on another machine
 ALLOW_AFTER = 0.4  # an Allow counts only this long after the question appeared
 HOLD_SECONDS = 1.0  # a risky question needs F8 held this long
 PAUSE_SECONDS = 120.0  # a pause that lasts this long ends the run
@@ -175,7 +173,6 @@ RULE_TYPED = "Oracle doesn't type that."
 PAUSE_WINDOWS = "Windows needs you. Answer it yourself, then press F8."
 PAUSE_USER = "Paused: you are using the PC."
 PAUSE_PASSWORD = "Type your password yourself, then press F8."
-PAUSE_NO_ANSWER = "Paused: nobody answered for a minute."
 
 # The end of a run, as the notice says it: "Screen control stopped: {reason}."
 NOTICE_ENDED = "Screen control stopped: {reason}."
@@ -185,7 +182,6 @@ STOP_REASONS = {
     "quit": "Oracle was closed", "setting": "screen control was switched off in Settings",
     "user": "you took over", "windows": "Windows needed you", "health": "Oracle's stop key stopped working",
     "circles": "it was going in circles", "refused": "too many actions were refused",
-    "away": "nobody answered on the PC",
 }
 
 KEYS_ASK = "F8 allows · F9 skips · Esc stops"
@@ -2010,7 +2006,6 @@ class ScreenSession:
         self._typed_since_enter = ""
         self._last_same = ""
         self._same = 0
-        self._pending_pause = ""  # a question that timed out: the next step starts paused
         self._names: tuple[str, ...] = ()
         self._ports: tuple[int, ...] = ()
         self._apps: dict[str, str] | None = None
@@ -2234,10 +2229,6 @@ class ScreenSession:
             record["rule"] = "6"
             return ToolResult(action, ok=False, invalid=True, error=action)
         record["action"] = action.kind
-        if self._pending_pause:
-            self._pending_pause = ""
-            await self._pause(PAUSE_NO_ANSWER, "away", ctx)
-            return await self._result(ctx, image_role, LOOK_AGAIN_PAUSED, acted=False)
         if action.kind == "screenshot" or not self._shot:
             text = "Here is the screen." if action.kind == "screenshot" else FIRST_LOOK
             record["rule"] = "19" if action.kind == "screenshot" else "7"
@@ -2296,8 +2287,6 @@ class ScreenSession:
         answer = await self._ask(action, target, foreground, point, verdict.risky, ctx, app_name)
         record["answer"] = answer
         if answer != "allow":
-            if answer == "timeout":
-                self._pending_pause = "away"
             return ToolResult(SKIPPED, ok=False, refused=True, error="Not allowed on the PC.",
                               step=self._step_fields(action, target))
 
@@ -2358,7 +2347,8 @@ class ScreenSession:
 
     async def _ask(self, action: Action, target: WindowInfo, foreground: WindowInfo, point: tuple[int, int] | None,
                    risky: bool, ctx: ToolContext, app_name: str) -> str:
-        """The question on the bar: "allow", "skip" or "timeout"."""
+        """The question on the bar: "allow" or "skip". It waits until it is answered or the run is
+        stopped (Oracle 3.7); what changed on the screen meanwhile is checked after it (rule 18)."""
         backend = self.backend
         assert backend is not None and self._shot is not None
         win = target if point is not None else foreground
@@ -2393,7 +2383,7 @@ class ScreenSession:
         self._open_question(fields, "screen")
         ctx.update_step(**fields)
         try:
-            answer = await self._wait_answer(view, risky, REMOTE_QUESTION_SECONDS if self.remote else QUESTION_SECONDS)
+            answer = await self._wait_answer(view, risky)
         finally:
             self._ask_id = self._chat_answer = ""
             self.ask, self.ask_typed, self.ask_public = "", None, ""
@@ -2418,9 +2408,9 @@ class ScreenSession:
         if self._ask_id:
             fields.update(askId=self._ask_id, askKind=kind)
 
-    async def _wait_answer(self, view: BarView, risky: bool, timeout: float) -> str:
+    async def _wait_answer(self, view: BarView, risky: bool, timeout: float = math.inf) -> str:
         """Show the question (or the pause) and wait for its answer: "allow", "skip" or
-        "timeout". The answers are listened for from before the bar is drawn."""
+        "timeout" (a pause only). The answers are listened for from before the bar is drawn."""
         clock = self.c.clock
         self._answering.open(risky=risky, now=clock())
         await self._show(view)
@@ -2471,7 +2461,7 @@ class ScreenSession:
             self.ask, self.status = "", "running"
             ctx.update_step(status="running")
         if answer != "allow":
-            raise _Ended(STOP_REASONS[why if why in ("windows", "away") else "user"])
+            raise _Ended(STOP_REASONS["windows" if why == "windows" else "user"])
         self._user.clear()
         self._baseline = await self._call(self.backend.cursor)  # type: ignore[union-attr]
 
