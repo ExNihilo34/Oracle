@@ -171,7 +171,10 @@ class RunCommandTool(_ShellTool):
                          f"The user may be asked first. It must end by itself within {minutes} minutes and can't be typed "
                          "into. For a server or another program that keeps going, set keep_running."),
             parameters={"type": "object", "properties": {
-                "command": {"type": "string", "description": "The command, exactly as it would be typed."},
+                "command": {"type": "string", "description": "The command, exactly as it would be typed." + (
+                    # (A model that wraps it in one more PowerShell loses every $variable to the outer one.)
+                    " PowerShell runs it already: don't write powershell -Command around it."
+                    if kit.shell == "PowerShell" else "")},
                 "folder": {"type": "string",
                            "description": "Where to run it: a full path, or a shared folder's name. Leave it out for "
                                           "Oracle's own work folder."},
