@@ -108,7 +108,7 @@ public partial class MainWindow
         ApprovalHint.Text = next == null ? "This request cannot be verified here. Check the host or stop the reply." :
             submitted ? uncertain ? "Check the host before continuing. The request won’t be repeated." :
                 "Waiting for the service to update this step." :
-            next is { CanAllow: true, Why.Length: > 0 } ? AutoWords.Asking(next.Why) + " Choose Review or press Ctrl+Shift+Y." :
+            next is { CanAllow: true, Why.Length: > 0 } ? PermissionChoice.Asking(next.Why) + " Choose Review or press Ctrl+Shift+Y." :
             next.CanAllow ? "Choose Review or press Ctrl+Shift+Y. " + (RequestsWait ? "Oracle waits for your answer." :
                 "Before version 3.7 the service stops asking after 10 minutes.") :
                 "The full action isn’t available. You can review and deny it.";

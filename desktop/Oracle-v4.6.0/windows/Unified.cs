@@ -163,7 +163,7 @@ public partial class MainWindow
         SetStatus(!connected ? "Service offline. Press F5 to reconnect." :
             model == null ? "Open Models & tools to choose a model." :
             current.Folders > 0 ? $"This chat works in {(current.Folders == 1 ? "a shared folder" : current.Folders + " shared folders")}. " +
-                (AutoOn ? "Auto allows small changes and asks about the rest." : "Oracle asks before it changes a file.") :
+                PermissionChoice.InFolders(PermissionMode) :
             model.Remote ? "Paired model   ·   Messages and attachments may go to another machine." :
             "Oracle can share work with paired machines. Choose Local models for PC-only processing.", !connected);
     }
@@ -177,7 +177,7 @@ public partial class MainWindow
         Web.ToolTip = !UsingService ? "Review public search terms before sending. This chat remembers your Web setting."
             : toolsState?.Web == true ? "Review web access before sending. Access ends after this reply."
             : "Enable web search in Models & tools to request a search for this reply.";
-        ShowAutoMode();
+        ShowPermissions();
         ShowWaiting();
         if (!UsingService) return;
         var model = connected ? toolsState?.Current : null;

@@ -875,6 +875,17 @@ Don't allow, 10 minutes). `tools/folders.py`: `FolderKit` (the folders of one re
 made. The toolkit adds them for a chat with folders on (`App._folder_kit`), never with screen
 control or for council seats. The web app's part is `assets/ui/workfolders.js`.
 
+## oracle/risks.py and oracle/autopilot.py  (3.7, three modes since 3.8)
+Who answers a reply's questions. `risks.py` names the highest risk of an action, or "" for an ordinary
+one: `folder` (a change in a shared folder), `command` (a terminal command, with the scripts it starts,
+read up to `MAX_FILES`), `program` (a program for `run_python`), `screen` (one action with the mouse or
+the keyboard); Google's tools pass their risk themselves. `WHY` has the words for the question,
+`ALWAYS` the two risks that are asked about in every mode (`money`, `listed`), `UNKNOWN` what a code
+nobody knows means. `autopilot.py`: `Autopilot.judge(risk, said)` answers with the person's mode
+(`approvalMode`: ask, auto, bypass), `sets_limit` finds a limit in what the person wrote, `status()` is
+`Status.approvals`. The tools ask it before they ask the person; for another machine's action see
+docs/dev/REACH.md. It only reads text and files on local disks: nothing is run to find out what it does.
+
 ## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
 Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
 `tools/own.py` holds the seven tools and `OwnKit`, the bundle of callables one reply's tools use

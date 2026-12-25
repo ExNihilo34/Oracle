@@ -453,11 +453,11 @@
                             </Button>
                             <CheckBox x:Name="Web" Content="Web" FontSize="13" IsChecked="True" VerticalAlignment="Center" Margin="8,0,12,0"
                                       ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
-                            <Button x:Name="AutoButton" Click="SwitchAuto" Style="{StaticResource Quiet}" Height="38" Padding="9,0" Margin="0,0,8,0" Visibility="Collapsed"
+                            <Button x:Name="PermissionButton" Click="ChoosePermissions" Style="{StaticResource Quiet}" Height="38" Padding="9,0" Margin="0,0,8,0" Visibility="Collapsed"
                                     ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="Permissions: Ask">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock x:Name="AutoGlyph" Style="{StaticResource Glyph}" Text="&#xEA18;" Margin="0"/>
-                                    <TextBlock x:Name="AutoLabel" Text="Ask" Margin="7,0,0,0" VerticalAlignment="Center" FontSize="13"/>
+                                    <TextBlock x:Name="PermissionGlyph" Style="{StaticResource Glyph}" Text="&#xEA18;" Margin="0"/>
+                                    <TextBlock x:Name="PermissionLabel" Text="Ask" Margin="7,0,0,0" VerticalAlignment="Center" FontSize="13"/>
                                 </StackPanel>
                             </Button>
                             <!-- Both connection types share the same visible readout. The actual service button

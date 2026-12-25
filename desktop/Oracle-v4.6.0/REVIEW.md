@@ -3,7 +3,7 @@
 The 4.6.0 checks run on a Windows machine at GitHub for every change (`.github/workflows/windows-app.yml`): the core suite, the interface tests, the Delphi helper tests, the published program's offline start and the package. New in this version:
 
 - `LiveReplyChecks` runs a reply in a window that is never shown: the words change and are typed, the clock counts, uneven pieces of text become an even flow of letters, and a finished reply is complete within a second. With Windows animations off, everything appears at once.
-- The Ask or Auto button fits at 478 and 1,280 pixels, says what an older service needs and never shows Auto while the service can't be reached.
+- The Ask, Auto or Bypass button fits at 478 and 1,280 pixels, says what an older service needs and never shows Auto or Bypass while the service can't be reached. The permission choices are checked with a current and an older service.
 - The Machines page is checked with a Mac, a second Mac, a PC, no machine at all and at compact width. Adding a machine never stores or logs its code.
 - `test_together.py` runs the Windows app's own client, a paired phone and the Mac's page against real temporary services, on one machine and on a PC linked to a Mac mini. One chat shows the same on all three. A permission request waits and any device can answer it. A message waits its turn. Folders, Undo, thinking levels and a new answer work from Windows. The model is a stand-in.
 - The folder, folder access and thinking windows are rendered and checked offscreen.

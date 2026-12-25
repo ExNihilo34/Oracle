@@ -954,7 +954,7 @@ program in a code box (monospace, long lines wrap, scrolls down inside 320 px: n
 program may sit off to the side, because the person allows exactly what they see), a caution
 line in quiet text, and two buttons: **Run it** (primary) and **Don’t run** (36 px high with a
 44 px touch area on touch screens, as are the folder answers). The answer carries the step's
-`askId`. There is no "Allow all": every run is asked. Afterwards the step keeps three folded boxes: **The program**, **What it printed**, **The
+`askId`. There is no "Allow all". (Whether a run is asked about at all: **Permissions**, `ui/approvals.js`.) Afterwards the step keeps three folded boxes: **The program**, **What it printed**, **The
 error** (each only when there is something in it). Other new kinds have their icon only:
 `chats` (speech bubble), `memory` (bookmark), `reminder` (clock).
 

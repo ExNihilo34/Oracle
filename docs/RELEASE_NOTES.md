@@ -1,6 +1,37 @@
 # Oracle v3.8.0
 
-**Three small repairs, found while 3.7.0 was installed on real machines.**
+**Far fewer permission questions, and a way to switch them off.**
+
+## Permissions: Ask, Auto or Bypass
+
+Open the "+" menu and choose **Permissions**. In the Windows app it is the button below the message box.
+
+* **Ask** asks before every change, program and command. This is how Oracle starts, and an update keeps
+  your choice.
+* **Auto now asks only about the riskiest actions.** It used to ask before every command and most
+  programs. Now it goes ahead with ordinary work and stops only before it deletes for good, sends
+  something out, touches passwords or keys, changes the computer or Oracle itself, stops a program, runs
+  code straight from the internet, or does something that looks like trading or money. It says why.
+* **Bypass is new.** Oracle does everything without asking, except trading and money and what is on your
+  own list. The message box shows "Bypass" for as long as it is on. One click turns it off.
+* **"Always ask about" is new.** Write the names of programs, folders or words there. Oracle asks before it
+  touches them, in every mode. Put the programs that handle your money on it.
+* **One choice for all your devices,** also for commands, folders and screens on your other machines.
+* **Steps nobody was asked about say so:** "Went ahead without asking".
+
+## Know this before you use Bypass
+
+* **Bypass can do real damage.** A model makes mistakes, and a web page or an email can contain text that
+  misleads it. In Bypass nothing stops it from deleting files for good or sending an email.
+* **Oracle recognizes trading and money by names and words.** It can miss a program with an unusual name.
+  That is what the list is for.
+* **Auto goes by rules too** and can misjudge an action. A message such as "ask me first" in a chat makes
+  Auto ask in that chat. Bypass doesn't stop for it.
+* **Switches stay switches.** No mode turns on programs and commands, a folder or screen control for you, and
+  the windows Oracle never touches stay untouched.
+* **An older iPhone or Windows app** shows Bypass as "Auto".
+
+## Three repairs
 
 * **Mac: ending Oracle from outside no longer leaves its engine running.** When another program or a
   `kill` in the Terminal ended Oracle, llama.cpp stayed behind with the model still in memory, and the

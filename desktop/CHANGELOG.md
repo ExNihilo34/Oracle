@@ -144,3 +144,9 @@
 - After a lost connection Oracle keeps checking by itself instead of asking you to press F5. When a reply fails, it shows the service's own reason.
 - Retry works for Oracle chats and keeps the earlier reply: ‹ 1 / 2 › below a message switches between versions. Also, each chat has its own thinking level.
 - Every photo of a message from a phone or Mac is shown. The last letters of live text no longer wait for the next update, and clearing web or screen access has time to reach another machine.
+
+## 4.6.0
+
+- Permissions: Ask, Auto or Bypass. The button below the message box and Ctrl+Shift+A open the choices, each with what it means. Auto now asks only about the riskiest actions. Bypass asks about nothing except trading and money and your own list. The button is orange while Bypass is on. Bypass needs service 3.8.
+- Always ask about: a list of programs, folders and words that Oracle asks about in every mode. Passwords and keys are refused there.
+- Steps nobody was asked about say "Went ahead without asking".

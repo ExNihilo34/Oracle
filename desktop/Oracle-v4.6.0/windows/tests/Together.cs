@@ -41,8 +41,10 @@ static partial class Tests
                 case "again": await chats.Regenerate(id, (await tools.Load(token)).Current?.Id, null, token); return true;
                 case "mode":
                     var state = await tools.Load(token);
-                    return new { state.Approvals, Model = state.Current?.Id ?? "", state.Linked };
-                case "auto": return await tools.SetApprovals(id == "on", token);
+                    return new { state.Approvals, state.AlwaysAsk, Model = state.Current?.Id ?? "", state.Linked };
+                case "permissions": // a mode, a list, or both ("" keeps what is there)
+                    var (chosen, listed) = await tools.SetApprovals(id == "" ? null : id, line.Length > 2 ? line[2] : null, token);
+                    return new { Mode = chosen, AlwaysAsk = listed };
                 case "send":
                     previews.Clear();
                     var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

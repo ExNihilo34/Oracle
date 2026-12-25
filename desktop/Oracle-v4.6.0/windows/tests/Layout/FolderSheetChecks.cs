@@ -68,6 +68,23 @@ internal static class FolderSheetChecks
         Check(levels.Length == 3 && levels[0].IsChecked == true && think.Level == "auto", "the level in use");
         levels[2].IsChecked = true;
         Check(think.Level == "high" && levels[0].IsChecked == false, "one level at a time");
+
+        // Permissions: nothing is chosen by opening it, and Bypass says what it risks before the button.
+        var permissions = new PermissionsSheet(owner, "ask", "Broker bot");
+        root = Render(permissions, 580, 640, "permissions", output);
+        var modes = Children<RadioButton>(root).ToArray();
+        string Shown() => string.Join(" ", Children<TextBlock>(root).Where(t => t.Visibility == Visibility.Visible).Select(t => t.Text));
+        string Button() => (string)Children<Button>(root).Last().Content;
+        Check(modes.Length == 3 && modes[0].IsChecked == true && permissions is { Mode: "ask", AlwaysAsk: "Broker bot" } && Button() == "Save", "the mode in use");
+        modes[1].IsChecked = true;
+        Check(permissions.Mode == "auto" && Button() == "Turn on Auto" && Shown().Contains("trading or money"), "Auto explains itself");
+        modes[2].IsChecked = true;
+        Check(permissions.Mode == "bypass" && Button() == "Bypass permissions" && Shown().Contains("without asking") && Shown().Contains("trading and money"), "Bypass warns");
+        root = Render(permissions, 580, 640, "permissions-bypass", output);
+        Check(Children<TextBox>(root).Single() is { Text: "Broker bot" } words && AutomationProperties.GetName(words) == "Always ask about", "the person's own list");
+        var older = new PermissionsSheet(owner, "auto", null);
+        root = Render(older, 580, 460, "permissions-older", output);
+        Check(Children<RadioButton>(root).Count() == 2 && !Children<TextBox>(root).Any() && older is { Mode: "auto", AlwaysAsk: null }, "a service before 3.8 has neither Bypass nor the list");
         Console.WriteLine("Folder sheets passed.");
     }
 }

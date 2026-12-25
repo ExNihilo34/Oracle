@@ -1069,24 +1069,33 @@ somebody answers it or the reply is stopped (since 3.7; before, 10 minutes witho
 `stepsSummary` adds `Looked in your folders`, `Changed 2 files`, `Moved a file`, `Deleted a file`.
 A folder is never used while screen control is on in the chat, or by council seats.
 
-## Ask or Auto
+## Permissions: Ask, Auto or Bypass
 
-Listed in `Status.features` as `"approvals"` (3.7). Who answers when a reply asks before a folder
-change or a program: the person every time, or Oracle where little can go wrong.
+Listed in `Status.features` as `"approvals"` (3.7). Who answers when a reply asks before it does
+something: the person every time ("ask"), Oracle except where the risk is highest ("auto"), or
+Oracle except where only the person may decide ("bypass", 3.8).
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
-| PUT | `/api/approvals` | `{"mode": "ask" \| "auto"}` | `{"mode"}`, the mode that holds now; `400` for another value |
+| PUT | `/api/approvals` | `{"mode": "ask" \| "auto" \| "bypass"}`, `{"alwaysAsk": "..."}` or both | the same as `Status.approvals`, as it holds now; `400` for another value |
 
-* `Status.approvals`: `{"mode"}`. The mode belongs to the machine that keeps the chats and holds for
-  every device, so every device shows the same one. Any paired device may change it, as any may
-  answer the questions themselves: Auto never allows more than a person on that device could.
-* The rules are in one place, `oracle/autopilot.py`; a client never decides by itself. Auto allows
-  small changes in folders shared for editing and programs that only calculate. Deleting, sending,
-  screen control, other programs, and what looks like trading or money always ask.
-* `Step.auto` is `true` on a step that Auto allowed ("Allowed by Auto"). `Step.autoWhy` is on a
-  waiting step that Auto left to the person: show "Auto is asking because {autoWhy}.". Both are
-  absent otherwise. `stepsSummary` adds `Auto allowed 1 action` or `Auto allowed 3 actions`.
+* `Status.approvals`: `{"mode", "bypass", "alwaysAsk"}`. In bypass `mode` is `"auto"` and `bypass` is
+  `true`, so an app from before 3.8 shows Auto. A PC without the key `bypass` has neither the third mode
+  nor the list: offer the first two choices only. A mode an app doesn't know counts as "ask".
+* `alwaysAsk`: programs, folders or words with commas between, at most 1,000 characters. An action that
+  touches one of them is asked about in every mode. It is meant for the programs that trade or pay: Oracle
+  can't know them by name.
+* The mode and the list belong to the machine that keeps the chats, so every device shows the same ones.
+  Any paired device may change them, as any may answer the questions themselves.
+* The rules are in one place, `oracle/risks.py` (what is risky) and `oracle/autopilot.py` (who answers); a
+  client never decides by itself. Auto asks about deleting for good, sending something out, passwords and
+  keys, changes to the computer or to Oracle, stopping programs, code straight from the internet, other
+  computers, sensitive windows, anything that looks like trading or money, and whatever Oracle can't read. A
+  message of the person that sets a limit ("ask me first") counts more than Auto. Bypass asks only about
+  trading and money, and the list.
+* `Step.auto` is `true` on a step nobody was asked about ("Went ahead without asking"). `Step.autoWhy` is on
+  a waiting step in Auto and Bypass: show "Oracle is asking because {autoWhy}.". Both are absent
+  otherwise. `stepsSummary` adds `1 action without asking` or `3 actions without asking`.
 * A question waits until somebody answers it or the reply is stopped. It never runs out by itself.
 
 ## Oracle's own tools (2.6)
@@ -1100,7 +1109,7 @@ tokens of context gets these tools without any switch in the chat. Each group ha
 | `chatSearch` | `true` | `search_chats` | Looks for words in the person's earlier chats. A chat outside a project searches the chats outside projects; a chat in a project searches that project's chats. |
 | `memory` (2.1) | `true` | `remember`, `recall` | Saves a lasting line in Oracle's memory the moment the person asks, and looks up what is saved. In a project chat `remember` can save to the project's memory. |
 | `reminders` | `true` | `set_reminder`, `list_reminders`, `cancel_reminder` | See Reminders below. |
-| `codeRun` | `false`, PC only | `run_python`, `run_command`, `running_programs` | Runs a short Python program on the PC (standard library only, 2 minutes at most) and returns what it printed. Since 3.7 also a command in its terminal (10 minutes at most), or a program that keeps running, such as a server. The person is asked before **every** run, and before a program is stopped. |
+| `codeRun` | `false`, PC only | `run_python`, `run_command`, `running_programs` | Runs a short Python program on the PC (standard library only, 2 minutes at most) and returns what it printed. Since 3.7 also a command in its terminal (10 minutes at most), or a program that keeps running, such as a server. Whether the person is asked first depends on the mode under Permissions. |
 | `tellTime` | `true` | none | Each message of the user in the request to the model begins with a line like `[Thursday, 10 December 2026, 9:23 PM]` (the PC's local time). The chat itself is stored and returned without it. |
 
 A reply that only has these tools is an ordinary reply: no `notices`, the model's own sampling,
@@ -1109,7 +1118,8 @@ the whole context. Its steps have `kind` `"chats"`, `"memory"`, `"code"` or `"re
 **Commands (3.7).** `features` has `"commands"`. A `run_command` step is a code step too: `code` is the
 command (at most 6,000 characters and 150 lines) and `ask` names the computer and the folder: `Run this
 command on <name>, in <folder>?`, `Start this program on <name>, in <folder>, and keep it running?`; for
-`running_programs`: `Stop this program on <name>, in <folder>?`. Auto never answers them.
+`running_programs`: `Stop this program on <name>, in <folder>?`. Since 3.8 Auto answers them when nothing in
+the command, or in a script it starts, is risky.
 
 | Method | Path | Notes |
 |---|---|---|

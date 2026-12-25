@@ -77,7 +77,7 @@ internal sealed class ToolReviewSheet : Sheet
         if (!sensitive && !string.IsNullOrWhiteSpace(request.Detail) &&
             !(request.Kind == "folder" && request.Question.Contains(request.Detail, StringComparison.Ordinal)))
             header.Children.Add(Note(request.Detail));
-        if (!sensitive && request.Why != "" && !Privacy.Secret(request.Why)) header.Children.Add(Note(MainWindow.AutoWords.Asking(request.Why), 14, "Mint"));
+        if (!sensitive && request.Why != "" && !Privacy.Secret(request.Why)) header.Children.Add(Note(PermissionChoice.Asking(request.Why), 14, "Mint"));
         var requestCard = new Border
         {
             Child = header, Background = ColorOf("InputSurface"), BorderBrush = ColorOf("InputEdge"),

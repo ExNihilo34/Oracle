@@ -44,8 +44,8 @@ public partial class MainWindow
                 if (question == PendingApproval) ReviewWaiting(null, null);
                 else SetStatus("This request changed. Check the latest reply.", true);
             }, Key.Y, true);
-        if (AutoAvailable && !changingMode)
-            Add(AutoOn ? "Turn off Auto" : "Turn on Auto…", "\uEA18", "permission approve automatically ask mode low-risk", () => SwitchAuto(null, null), Key.A, true);
+        if (PermissionsAvailable && !changingMode)
+            Add($"Permissions: {PermissionChoice.Name(PermissionMode)}…", "\uEA18", "permission approve automatically ask auto bypass mode always", () => ChoosePermissions(null, null), Key.A, true);
         if (CanChooseFolders && toolsState?.Levels is { Length: > 0 })
             Add("Thinking level…", "\uE945", "effort reasoning think harder faster off low medium high", ChooseThinking);
         if (CanChooseFolders)

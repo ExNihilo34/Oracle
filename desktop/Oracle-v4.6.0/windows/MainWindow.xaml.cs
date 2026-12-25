@@ -217,7 +217,7 @@ public partial class MainWindow : Window
         }
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.A && UsingService)
         {
-            if (!e.IsRepeat) SwitchAuto(null, null);
+            if (!e.IsRepeat) ChoosePermissions(null, null);
             e.Handled = true;
             return;
         }

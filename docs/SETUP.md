@@ -438,7 +438,7 @@ and how to switch it off.
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting
 in a dialog, fill in a short form. It is off until you switch it on, and it asks before every
-single action.
+single action unless you chose Auto or Bypass under **+ → Permissions**.
 
 1. Load a large model that can see pictures (Oracle says which ones can).
 2. Open **Settings → Tools → Screen control** on the PC. Click **Check this PC** (it checks the

@@ -34,8 +34,10 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     bool Web, bool ScreenEnabled, bool Active, bool Checked, string Verdict, bool Available, bool Linked)
 {
     internal int SkippedModels { get; init; }
-    // "ask", "auto", or "" for a service before 3.7, which always asks.
+    // "ask", "auto", "bypass", or "" for a service before 3.7, which always asks.
     internal string Approvals { get; init; } = "";
+    // What is asked about in every mode. null: a service before 3.8, without the list and Bypass.
+    internal string? AlwaysAsk { get; init; }
     // null: a service without thinking levels. Empty: the model can't think.
     internal string[]? Levels { get; init; }
     public bool CanTest => !Active && !Linked && Current is { Loaded: true, Usable: true, Vision: true, Tools: true };
@@ -201,22 +203,23 @@ internal sealed class ServiceToolsApi : IDisposable
             linked || model == null || verdict is not ("pass" or "fail") ? "" : verdict, available, linked)
         {
             SkippedModels = items.GetArrayLength() - models.Count,
-            Approvals = Mode(Field(status, "approvals")),
+            Approvals = PermissionChoice.Mode(Field(status, "approvals")),
+            AlwaysAsk = PermissionChoice.AlwaysAsk(Field(status, "approvals")),
             Levels = Field(status, "features") is { ValueKind: JsonValueKind.Array } features && features.EnumerateArray()
                 .Any(f => f.ValueKind == JsonValueKind.String && f.ValueEquals("effort")) ? ThinkingLevels.Offered(selected) : null
         };
     }
 
-    // An unknown mode is shown as asking. It never reads as Auto.
-    static string Mode(JsonElement approvals) => approvals.ValueKind != JsonValueKind.Object ? "" :
-        Field(approvals, "mode") is { ValueKind: JsonValueKind.String } mode && mode.ValueEquals("auto") ? "auto" : "ask";
-
-    internal async Task<string> SetApprovals(bool auto, CancellationToken token)
+    // The mode, the list, or both. null keeps what the service has.
+    internal async Task<(string Mode, string? AlwaysAsk)> SetApprovals(string? mode, string? alwaysAsk, CancellationToken token)
     {
-        using var result = await Request("api/approvals", token, new { mode = auto ? "auto" : "ask" }).ConfigureAwait(false);
-        string mode = Mode(result.RootElement);
-        if (mode != (auto ? "auto" : "ask")) throw new Notice("Oracle kept the previous permission mode.");
-        return mode;
+        var change = new Dictionary<string, string>();
+        if (mode != null) change["mode"] = mode;
+        if (alwaysAsk != null) change["alwaysAsk"] = alwaysAsk;
+        using var result = await Request("api/approvals", token, change).ConfigureAwait(false);
+        string now = PermissionChoice.Mode(result.RootElement);
+        if (mode != null && now != mode) throw new Notice("Oracle kept the previous permission mode.");
+        return (now, PermissionChoice.AlwaysAsk(result.RootElement));
     }
 
     static ServiceModel ParseEntry(JsonElement entry, string id, JsonElement live, bool linked, JsonElement sync)

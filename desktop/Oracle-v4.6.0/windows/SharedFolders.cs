@@ -27,7 +27,7 @@ internal sealed class ChatFoldersSheet : Sheet
         this.chats = chats; this.links = links; this.project = project; this.linked = linked;
         chosen = [.. on];
         Apply.IsEnabled = false;
-        Body.Children.Add(Note("Oracle can work with the files in the folders you switch on here. It asks before it changes, moves or deletes a file. With Auto on, small changes don’t ask.", 14, "Ink"));
+        Body.Children.Add(Note("Oracle can work with the files in the folders you switch on here. Permissions decide whether it asks before it changes, moves or deletes a file.", 14, "Ink"));
         AutomationProperties.SetLiveSetting(list, AutomationLiveSetting.Polite);
         list.Margin = new Thickness(0, 8, 0, 6);
         list.Children.Add(Note("Loading your folders…"));
@@ -193,7 +193,7 @@ internal sealed class FolderAccessSheet : Sheet
             return option;
         }
         Option("Read only", "Oracle can look at the files but never change them.", true);
-        edit = Option("Read and edit", "Oracle can also make, change, move and delete files, and asks first. Earlier versions are kept for 7 days.", false);
+        edit = Option("Read and edit", "Oracle can also make, change, move and delete files. Permissions decide whether it asks first. Earlier versions are kept for 7 days.", false);
         if (share)
             Body.Children.Add(Note("Your chats live on another machine. Adding this folder also lets your paired machines work in the folders you add on this PC.", 14, "Warn"));
     }
@@ -243,7 +243,7 @@ public partial class MainWindow
         if (chat == current && !exiting)
             SetStatus(folders.Length == 0 ? "This chat uses no shared folders." :
                 (folders.Length == 1 ? "This chat can use 1 folder. " : $"This chat can use {folders.Length} folders. ") +
-                (AutoOn ? "Auto allows small changes and asks about the rest." : "Oracle asks before it changes a file."));
+                PermissionChoice.InFolders(PermissionMode));
     }
 
     async void ChooseThinking()

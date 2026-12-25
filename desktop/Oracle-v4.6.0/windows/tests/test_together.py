@@ -164,18 +164,26 @@ async def test_a_question_waits_on_every_device_and_any_of_them_answers(make_app
         step = await waiting_step(phone, chat)
         await phone("POST", f"/api/chats/{chat}/steps/{step['id']}/answer", {"answer": "deny", "askId": step["askId"]})
         assert not (await windows("wait", chat))["NeedsApproval"] and (notes / "a.txt").exists()
-        # Auto, switched on from Windows, holds for everyone: a small change needs nobody, a deletion still asks.
-        assert await windows("auto", "on") == "auto"
-        assert (await phone("GET", "/api/status"))["approvals"]["mode"] == "auto"
+        # Auto, switched on from Windows, holds for everyone: a change needs nobody. What is on the
+        # person's own list is asked about in every mode, also with Bypass.
+        assert await windows("permissions", "auto") == {"Mode": "auto", "AlwaysAsk": ""}
+        assert (await phone("GET", "/api/status"))["approvals"] == {"mode": "auto", "bypass": False, "alwaysAsk": ""}
         back = "mock:tool edit_file " + json.dumps({"path": "a.txt", "old_text": "spring", "new_text": "summer"})
         await phone("POST", f"/api/chats/{chat}/send", {"content": back})
         assert not (await windows("wait", chat))["NeedsApproval"]
         assert (notes / "a.txt").read_text(encoding="utf-8") == "summer" and (await windows("read", chat))["Auto"] == 1
+        await phone("PUT", "/api/approvals", {"mode": "bypass", "alwaysAsk": "Broker bot, a.txt"})
+        for _ in range(200):  # (the PC hears of it from the Mac mini a moment later)
+            now = await windows("mode")
+            if now["Approvals"] == "bypass":
+                break
+            await asyncio.sleep(0.05)
+        assert (now["Approvals"], now["AlwaysAsk"], now["Linked"]) == ("bypass", "Broker bot, a.txt", linked)
         await page("POST", f"/api/chats/{chat}/send", {"content": 'mock:tool delete_file {"path": "a.txt"}'})
         asked = await windows("wait", chat)
-        assert asked["NeedsApproval"] and asked["Why"]
+        assert asked["NeedsApproval"] and "“Always ask about” list" in asked["Why"]
         await windows("stop", chat)
-        assert await windows("auto", "off") == "ask"
+        assert await windows("permissions", "ask", "") == {"Mode": "ask", "AlwaysAsk": ""}
         assert (notes / "a.txt").exists()
 
 
@@ -183,16 +191,30 @@ async def test_a_question_waits_on_every_device_and_any_of_them_answers(make_app
 async def test_a_command_is_read_and_allowed_on_windows(make_app, tmp_path, linked):
     async with everything(make_app, tmp_path, linked=linked) as (mac, _pc, windows, _page, phone):
         chat = await windows("create")
-        assert await windows("auto", "on") == "auto"  # (Auto never answers for a command)
         for answer in ("deny", "allow"):
             await phone("POST", f"/api/chats/{chat}/send", {"content": 'mock:tool run_command {"command": "echo 42"}'})
             asked = await windows("wait", chat)
-            assert asked["Can"] and not asked["All"] and asked["Why"], asked
+            assert asked["Can"] and not asked["All"] and not asked["Why"], asked
             assert asked["Question"] == f"Run this command on {mac.cluster.name()}, in {mac.commands.folder}?"
             assert await windows("answer", chat, answer)
             assert not (await windows("wait", chat))["NeedsApproval"]
             step = (await last_message(phone, chat))["steps"][0]
             assert (step["status"], step.get("output")) == (("done", "42") if answer == "allow" else ("refused", None))
+        # Auto: an ordinary command just runs, one that stops programs is asked about. Bypass runs that too.
+        await windows("permissions", "auto")
+        await phone("POST", f"/api/chats/{chat}/send", {"content": 'mock:tool run_command {"command": "echo 42"}'})
+        assert not (await windows("wait", chat))["NeedsApproval"]
+        assert (await last_message(phone, chat))["steps"][0]["output"] == "42" and (await windows("read", chat))["Auto"] == 1
+        stops = 'mock:tool run_command {"command": "pkill -f no-such-program-here || echo none"}'
+        await phone("POST", f"/api/chats/{chat}/send", {"content": stops})
+        asked = await windows("wait", chat)
+        assert asked["NeedsApproval"] and asked["Why"] == "it stops a program"
+        assert await windows("answer", chat, "deny")
+        await windows("wait", chat)
+        await windows("permissions", "bypass")
+        await phone("POST", f"/api/chats/{chat}/send", {"content": 'mock:tool run_command {"command": "echo still here"}'})
+        assert not (await windows("wait", chat))["NeedsApproval"]
+        await windows("permissions", "ask")
         # A server stays, is listed on every device, and ends when the person stops it.
         serve = "mock:tool run_command " + json.dumps({"command": "sleep 90", "keep_running": True})
         await phone("POST", f"/api/chats/{chat}/send", {"content": serve})

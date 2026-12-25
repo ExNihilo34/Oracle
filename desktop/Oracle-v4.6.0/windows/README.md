@@ -81,11 +81,17 @@ While a direct model works, Oracle shows thinking progress without saving its pr
 - **Local models** or **Ctrl+M** starts an installed model on this PC. **New local chat** in the menu uses the direct connection in Settings. Verify the selected endpoint before sending sensitive information.
 - Press **Enter** to send, **Shift+Enter** for another line and **Esc** to stop. **Ctrl+F** finds a message, **F11** enters focus mode and **Ctrl+Shift+P** opens quick actions. The welcome ring gently breathes while you are on Home. It pauses out of view and stays still when Windows animations are off or high contrast is on.
 
-## Ask or Auto
+## Ask, Auto or Bypass
 
-The **Ask** button below the message box says who answers when a reply wants to change a file or run a program. **Ask** asks you every time. **Auto** lets Oracle do low-risk things by itself: small changes in folders you shared for editing and programs that only calculate. It still asks before it deletes, sends or runs anything else, and about anything that looks like trading or money. Then it says why. Press **Ctrl+Shift+A** to switch.
+The button below the message box shows how often Oracle asks for permission. Choose it, or press **Ctrl+Shift+A**, to change that:
 
-The mode holds for all your devices and lives in the Oracle service, version 3.7 or later. Steps that nobody was asked about say **Allowed by Auto**. Auto can misjudge an action. You can undo a folder change for 7 days: expand the steps below the reply and choose **Undo**.
+- **Ask** asks before every change, program and command.
+- **Auto** asks only about the riskiest actions: deleting for good, sending something out, passwords, changes to the computer, stopping programs, and anything that looks like trading or money. Then it says why.
+- **Bypass** never asks, except about trading and money and what is on your list. A model can make mistakes, and a web page or an email can mislead it, so files can be deleted for good or emails sent without a question. The button stays orange while Bypass is on.
+
+**Always ask about** is your own list of programs, folders or words. Oracle asks before it touches them, in every mode. Put the programs that handle your money on it, because Oracle can only recognize money by names and words.
+
+The choice holds for all your devices and lives in the Oracle service. Auto needs version 3.7, Bypass and the list need 3.8. Steps that nobody was asked about say **Went ahead without asking**. You can undo a folder change for 7 days: expand the steps below the reply and choose **Undo**.
 
 ## Folders, thinking and your next message
 

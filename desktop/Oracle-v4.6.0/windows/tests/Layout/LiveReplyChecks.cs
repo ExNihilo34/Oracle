@@ -10,7 +10,7 @@ using System.Windows.Threading;
 namespace OracleWindows;
 
 // A reply while it is written: the changing words and the clock, letters at an even pace, and the
-// switch between Ask and Auto. The moving part runs in a window that is never shown.
+// choice between Ask, Auto and Bypass. The moving part runs in a window that is never shown.
 internal static class LiveReplyChecks
 {
     const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -140,11 +140,11 @@ internal static class LiveReplyChecks
 
     static void Auto(MainWindow w, Action<string, object?> set, string? output)
     {
-        void Show() => typeof(MainWindow).GetMethod("ShowAutoMode", Private)!.Invoke(w, []);
+        void Show() => typeof(MainWindow).GetMethod("ShowPermissions", Private)!.Invoke(w, []);
         ServiceModel model = new("fixture", "Fixture", "This PC", "loaded", true, true, 32768, 32768, true, false, "Q4");
         var state = new ServiceToolsState(model, [model], false, false, false, false, "", true, false);
         Show();
-        Check(w.AutoButton.Visibility == Visibility.Collapsed, "a direct chat has no permission mode");
+        Check(w.PermissionButton.Visibility == Visibility.Collapsed, "a direct chat has no permission mode");
         var chat = new Conversation { Title = "Tidy my notes", ServiceId = "c0ffee00" };
         chat.Turns.Add(new("user", "Sort the notes in my shared folder."));
         chat.Turns.Add(new("assistant", "Done. The notes are in one folder for each month."));
@@ -152,28 +152,28 @@ internal static class LiveReplyChecks
         set("connected", true);
         set("toolsState", state);
         Show();
-        Check(w.AutoButton.Visibility == Visibility.Visible && !w.AutoButton.IsEnabled &&
-            w.AutoButton.ToolTip is string old && old.Contains("3.7"), "an older service says what it needs");
-        foreach (var (mode, label) in new[] { ("ask", "Ask"), ("auto", "Auto") })
+        Check(w.PermissionButton.Visibility == Visibility.Visible && !w.PermissionButton.IsEnabled &&
+            w.PermissionButton.ToolTip is string old && old.Contains("3.7"), "an older service says what it needs");
+        foreach (var (mode, label) in new[] { ("ask", "Ask"), ("auto", "Auto"), ("bypass", "Bypass") })
         {
             set("toolsState", state with { Approvals = mode });
             Show();
-            Check(w.AutoButton.IsEnabled && w.AutoLabel.Text == label, "mode " + mode);
+            Check(w.PermissionButton.IsEnabled && w.PermissionLabel.Text == label, "mode " + mode);
             foreach (int width in new[] { 478, 1280 })
             {
                 w.Surface.Measure(new Size(width, 800));
                 w.Surface.Arrange(new Rect(0, 0, width, 800));
                 w.Surface.UpdateLayout();
-                var at = w.AutoButton.TranslatePoint(new Point(), w.Surface);
-                Check(w.AutoButton.ActualWidth >= 30 && at.X >= 0 && at.X + w.AutoButton.ActualWidth <= width &&
-                    w.Send.TranslatePoint(new Point(), w.Surface).X >= at.X + w.AutoButton.ActualWidth, $"{label} fits at {width}");
+                var at = w.PermissionButton.TranslatePoint(new Point(), w.Surface);
+                Check(w.PermissionButton.ActualWidth >= 30 && at.X >= 0 && at.X + w.PermissionButton.ActualWidth <= width &&
+                    w.Send.TranslatePoint(new Point(), w.Surface).X >= at.X + w.PermissionButton.ActualWidth, $"{label} fits at {width}");
                 Layout.Save(w.Surface, width, 800, "permission-" + mode, output);
             }
         }
-        Check(w.PaletteActions().Any(action => action.Title == "Turn off Auto"), "Auto is in quick actions");
+        Check(w.PaletteActions().Any(action => action.Title == "Permissions: Bypass…"), "the mode is in quick actions");
         set("connected", false);
         Show();
-        Check(!w.AutoButton.IsEnabled && w.AutoLabel.Text == "Ask", "offline never claims Auto");
+        Check(!w.PermissionButton.IsEnabled && w.PermissionLabel.Text == "Ask", "offline never claims Auto or Bypass");
         set("connected", true);
     }
 

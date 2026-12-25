@@ -13,7 +13,7 @@ internal sealed record ToolApproval(string ChatId, string MessageId, string Step
 {
     internal bool CanAllowReply { get; init; }
     internal string Fingerprint { get; init; } = "";
-    // Why the service's Auto mode left this one to the person. Shown, never used for a decision.
+    // Why the service left this one to the person. Shown, never used for a decision.
     internal string Why { get; init; } = "";
     public override string ToString() => "Pending Oracle tool request";
 }

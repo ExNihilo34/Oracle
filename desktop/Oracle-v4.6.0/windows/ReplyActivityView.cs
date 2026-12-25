@@ -33,8 +33,7 @@ public partial class MainWindow
         string tokens = activity.Tokens <= 0 ? "" : activity.Tokens == 1 ? "1 token" : $"{activity.Tokens:N0} tokens";
         string rate = !hasRate ? "" : activity.Rate < .01 ? "<0.01 tokens/s" : $"{activity.Rate:0.##} tokens/s";
         string metrics = string.Join("   ·   ", new[] { tokens, rate }.Where(t => t.Length > 0));
-        int automatic = activity.Steps.Count(step => step.Auto);
-        string auto = automatic == 0 ? "" : automatic == 1 ? "Auto allowed 1 action" : $"Auto allowed {automatic:N0} actions";
+        string auto = PermissionChoice.Count(activity.Steps.Count(step => step.Auto));
         string summary = string.Join(". ", new[] { title, alert, auto, metrics }.Where(t => t.Length > 0));
 
         TextBlock Label(string text, string tone, bool strong = false) => new()
@@ -134,7 +133,7 @@ public partial class MainWindow
                 result.Children.Add(Label(step.Outcome, step.Attention ? "Warn" : "Soft", step.Attention));
                 if (step.Auto)
                 {
-                    var allowed = Label(AutoWords.Allowed, "Mint");
+                    var allowed = Label(PermissionChoice.Allowed, "Mint");
                     allowed.Margin = new Thickness(10, 0, 0, 0);
                     result.Children.Add(allowed);
                 }

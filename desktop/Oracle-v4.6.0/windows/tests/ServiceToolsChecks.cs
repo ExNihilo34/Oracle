@@ -23,7 +23,8 @@ static partial class Tests
             """;
         const string oracle = """{"app":"oracle","version":"3.5.0"}""";
         const string access = """{"authenticated":true,"local":true,"pairingRequired":false}""";
-        string approvals = "", kept = "";
+        string approvals = "", kept = "", now = "ask";
+        string? list = null;
         string listing = original, live = status, ping = oracle, auth = access;
         HttpStatusCode code = HttpStatusCode.OK;
         List<string> reads = [], writes = [];
@@ -63,9 +64,13 @@ static partial class Tests
             }
             if (path == "/api/approvals")
             {
-                string mode = body.EnumerateObject().Single().Value.GetString()!;
-                Verify(body.GetProperty("mode").GetString() is "ask" or "auto", "permission mode only");
-                return Reply("{\"mode\":\"" + (kept == "" ? mode : kept) + "\"}");
+                Verify(body.EnumerateObject().All(f => f.Name is "mode" or "alwaysAsk"), "permission choices only");
+                if (body.TryGetProperty("alwaysAsk", out var words)) list = words.GetString();
+                if (body.TryGetProperty("mode", out var chosen)) now = chosen.GetString()!;
+                Verify(now is "ask" or "auto" or "bypass", "permission mode only");
+                string mode = kept == "" ? now : kept;
+                return Reply(list == null ? "{\"mode\":\"" + mode + "\"}" : JsonSerializer.Serialize(new
+                    { mode = mode == "bypass" ? "auto" : mode, bypass = mode == "bypass", alwaysAsk = list }));
             }
             if (path == "/api/settings")
             {
@@ -84,18 +89,33 @@ static partial class Tests
         }));
         var ct = CancellationToken.None;
         var snapshot = await api.Load(ct);
-        Verify(snapshot.Approvals == "", "a service before 3.7 has no Auto");
+        Verify(snapshot is { Approvals: "", AlwaysAsk: null }, "a service before 3.7 has no Auto");
         foreach (var (mode, expected) in new[] { ("\"auto\"", "auto"), ("\"ask\"", "ask"), ("\"always\"", "ask"), ("true", "ask") })
         {
             approvals = mode;
             live = status.Replace("{\"model\"", "{\"approvals\":{\"mode\":" + approvals + "},\"model\"");
             Verify((await api.Load(ct)).Approvals == expected, "permission mode " + mode);
         }
+        // Service 3.8: "mode" stays "auto" for older apps, "bypass" says the rest.
+        foreach (var (given, mode, words) in new[]
+        {
+            ("""{"mode":"auto","bypass":true,"alwaysAsk":"Broker bot"}""", "bypass", "Broker bot"), ("""{"mode":"auto","bypass":false,"alwaysAsk":""}""", "auto", ""),
+            ("""{"mode":"ask","bypass":"yes","alwaysAsk":"x"}""", "ask", null), ("""{"mode":"ask","bypass":false,"alwaysAsk":7}""", "ask", null)
+        })
+        {
+            live = status.Replace("{\"model\"", "{\"approvals\":" + given + ",\"model\"");
+            Verify(await api.Load(ct) is var read && read.Approvals == mode && read.AlwaysAsk == words, "permissions " + given);
+        }
         live = status;
-        Verify(await api.SetApprovals(true, ct) == "auto" && await api.SetApprovals(false, ct) == "ask" &&
+        Verify(await api.SetApprovals("auto", null, ct) == ("auto", null) && await api.SetApprovals("ask", null, ct) == ("ask", null) &&
             writes.SequenceEqual(["/api/approvals", "/api/approvals"]), "change the permission mode");
+        list = "";
+        Verify(await api.SetApprovals("bypass", null, ct) == ("bypass", "") && await api.SetApprovals(null, "Broker bot", ct) == ("bypass", "Broker bot") &&
+            await api.SetApprovals("ask", "", ct) == ("ask", ""), "bypass and the list");
         kept = "ask";
-        await Reject<Notice>(() => api.SetApprovals(true, ct), "an unconfirmed mode is reported");
+        await Reject<Notice>(() => api.SetApprovals("bypass", null, ct), "an unconfirmed mode is reported");
+        Verify(PermissionChoice.Note("bypass").Contains("without asking") && PermissionChoice.Note("bypass").Contains("trading and money") &&
+            PermissionChoice.Name("something new") == "Ask" && PermissionChoice.Count(1) == "1 action without asking", "words for the permissions");
         writes.Clear();
         Verify(writes.Count == 0 && snapshot is { ScreenEnabled: true, Web: true, Checked: true, CanTest: true, Active: false },
             "service tool page is initially read-only");

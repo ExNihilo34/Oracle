@@ -58,7 +58,7 @@ public partial class MainWindow
         Web.Margin = stacked ? new Thickness(4, 0, 7, 0) : new Thickness(8, 0, 12, 0);
         SeparateSearchLabel.Visibility = width >= 657 ? Visibility.Visible : Visibility.Collapsed;
         Web.Content = WebCaption(width);
-        AutoLabel.Visibility = width >= 520 ? Visibility.Visible : Visibility.Collapsed;
+        PermissionLabel.Visibility = width >= 520 ? Visibility.Visible : Visibility.Collapsed;
         ModelPicker.Height = stacked ? 46 : 40;
         ModeBadge.Padding = stacked ? new Thickness(4, 1, 4, 1) : new Thickness(6, 3, 6, 3);
         Grid.SetRow(ModeBadge, stacked ? 1 : 0);
@@ -405,14 +405,14 @@ public partial class MainWindow
         menu.Items.Add(speed);
         if (UsingService)
         {
-            var auto = new MenuItem
+            var permissions = new MenuItem
             {
-                Header = AutoWords.Row, InputGestureText = AutoAvailable ? AutoOn ? "On" : "Off" : "", Padding = new Thickness(8),
-                IsEnabled = AutoAvailable && !changingMode, ToolTip = toolsState?.Approvals == "" ? AutoWords.Update : AutoWords.Help
+                Header = PermissionChoice.Title + "…", InputGestureText = PermissionsAvailable ? PermissionChoice.Name(PermissionMode) : "", Padding = new Thickness(8),
+                IsEnabled = PermissionsAvailable && !changingMode, ToolTip = toolsState?.Approvals == "" ? PermissionChoice.Update : PermissionChoice.Help(PermissionMode)
             };
-            ToolTipService.SetShowOnDisabled(auto, true);
-            auto.Click += (_, _) => SwitchAuto(null, null);
-            menu.Items.Add(auto);
+            ToolTipService.SetShowOnDisabled(permissions, true);
+            permissions.Click += (_, _) => ChoosePermissions(null, null);
+            menu.Items.Add(permissions);
             var folders = new MenuItem
             {
                 Header = "Folders…", InputGestureText = FolderCount, Padding = new Thickness(8), IsEnabled = CanChooseFolders,
@@ -588,7 +588,7 @@ internal sealed class HelpSheet : Sheet
         foreach (var (key, action) in new[]{("Ctrl+N","New chat"),("Ctrl+K","Find a conversation"),("Ctrl+B","Show or hide the sidebar"),
             ("Ctrl+1","Focus the message box"),("Ctrl+F","Find a message in this chat"),("Ctrl+Shift+N","Temporary chat"),
             ("Ctrl+O","Attach a photo"),("Ctrl+Shift+I","Insert text from a file"),("Ctrl+M","Local models"),("Ctrl+J","Session monitor"),
-            ("Ctrl+Shift+Y","Review a waiting tool request"),("Ctrl+Shift+A","Turn Auto permissions on or off"),
+            ("Ctrl+Shift+Y","Review a waiting tool request"),("Ctrl+Shift+A","Permissions: Ask, Auto or Bypass"),
             ("Ctrl+Shift+P","Quick actions"),("F11","Toggle focus mode"),("Ctrl + / − / 0","Larger, smaller or default text"),
             ("Ctrl+,","Settings"),("Ctrl+.","Chat actions"),("Ctrl+Shift+S","Export text"),("Ctrl+Shift+O","Models & tools"),
             ("F2 / F5","Rename chat / refresh"),("Shift+Enter","Insert a line break"),("Esc","Stop an operation or reading")})
