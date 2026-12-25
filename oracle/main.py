@@ -347,6 +347,9 @@ def keep_display_on(on: bool) -> bool:
 # would wait too, although everything is saved and llama.cpp has stopped by then.
 WORKERS_SECONDS = 5.0  # what the workers get once App.stop() is through
 LEAVE_SECONDS = 5.0  # ... and the process, once main() has returned
+# App.stop() itself: every part of it has its own limit, and this is the one for a part that has none. An
+# update of the Mac app waits two minutes for Oracle to go (selfupdate.MAC_HELPER).
+QUIT_SECONDS = 100.0
 
 
 async def run_to_end(runner: Runner) -> None:
@@ -387,6 +390,17 @@ def leave(code: int) -> int:
     return code
 
 
+def end_now(app: Any, why: str) -> None:
+    """The way out when closing properly doesn't work: llama.cpp is ended, then the process."""
+    log.warning("Oracle ends at once: %s", why)
+    run = getattr(getattr(app, "supervisor", None), "_run", None)
+    if run is not None:
+        with contextlib.suppress(Exception):
+            run.kill()
+    logging.shutdown()
+    os._exit(1)
+
+
 # ---------------------------------------------------------------------------
 # the app thread
 # ---------------------------------------------------------------------------
@@ -406,6 +420,8 @@ class Runner:
         self.thread: Optional[threading.Thread] = None
         self.keep_awake: Any = None  # winsys.KeepAwake, while the app runs
         self._quit_asked = threading.Event()  # quit() was called (perhaps before the app existed)
+        self._stopped = threading.Event()  # App.stop() is through (or the app never started)
+        self._signalled = False  # a signal to end the program came
         self._pair_box = threading.Lock()  # held while a "Connect a device" box is open
 
     # -- thread entry -----------------------------------------------------
@@ -429,6 +445,19 @@ class Runner:
                     pass
 
     async def main(self) -> None:
+        threading.Thread(target=self._deadline, name="oracle-deadline", daemon=True).start()
+        try:
+            await self._run_app()
+        finally:
+            self._stopped.set()
+            self._quit_asked.set()  # (lets the thread above go)
+
+    def _deadline(self) -> None:
+        self._quit_asked.wait()
+        if not self._stopped.wait(QUIT_SECONDS):
+            end_now(self.app, f"it was still closing after {QUIT_SECONDS:.0f} seconds")
+
+    async def _run_app(self) -> None:
         from oracle.app import App
 
         self.app = App(self.paths, headless=self.args.headless, port=self.args.port or None,
@@ -450,6 +479,7 @@ class Runner:
             await self.app.quit_event.wait()
         finally:
             log.info("Oracle is shutting down")
+            self._quit_asked.set()  # (the app can end by itself, for an update)
             awake.cancel()
             await asyncio.wait({awake})
             await self.app.stop()
@@ -605,6 +635,14 @@ class Runner:
                 log.debug("quit: the app has already stopped")
         elif self.tray is not None:
             self.tray.stop()
+
+    def on_signal(self) -> None:
+        """A signal to end the program (``kill``, Ctrl+C): quit, and at the second one end at once,
+        as it does with any other program."""
+        if self._signalled:
+            end_now(self.app, "a second signal to end the program")
+        self._signalled = True
+        self.quit()
 
 
 class StartupError(Exception):
@@ -784,7 +822,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     runner = Runner(args, paths, ring, tray)
     runner_ref.append(runner)
     winsys.on_quit_request(instance, runner.quit)  # Oracle.exe --quit: Setup, before it replaces files
-    ignore_term = quit_on_term(runner.quit)
+    ignore_term = quit_on_term(runner.on_signal)
     runner.start_thread()
     try:
         _wait_for_quit(runner, tray)
@@ -857,7 +895,7 @@ async def _headless(runner: Runner) -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, runner.quit)
+            loop.add_signal_handler(sig, runner.on_signal)
         except (NotImplementedError, RuntimeError, ValueError):
             pass  # Windows: Ctrl+C cancels main(), whose finally still stops the app
     await run_to_end(runner)
