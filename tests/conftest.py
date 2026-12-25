@@ -60,6 +60,14 @@ def _replies_as_before_oracle_32(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_models_of_this_computer(tmp_path_factory, monkeypatch):
+    """The folder with downloaded models is one that doesn't exist, as on GitHub's machines, never
+    the person's own: there a test's made-up model counts as deleted, and a test could touch real
+    ones. (The tests about that folder set or clear these variables themselves.)"""
+    monkeypatch.setenv("LLAMA_CACHE", str(tmp_path_factory.getbasetemp() / "no-models-here"))
+
+
+@pytest.fixture(autouse=True)
 def _not_a_mac_unless_asked(monkeypatch):
     """winsys takes its macOS branches when ``IS_MAC`` is True. The tests that are about the Mac
     set it themselves (tests/test_macsys.py); every other test describes Windows or the plain

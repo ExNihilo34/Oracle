@@ -799,7 +799,7 @@ class _Walk:
                 self.missing = True  # (it is made by the same line, or it can't be seen from here)
                 self.tree(bases[-1], source=True)
                 return True
-        if quoted and re.search(r"[\s&|;<>]", word) and depth < _DEPTH:
+        if quoted and re.search(r"[\s&|;<>]|^(?:/c)?[({].*[)}]$", word) and depth < _DEPTH:  # (also "(run)" and "&{.\\go.ps1}")
             return self.line(word, bases, full, depth=depth + 1, sure=sure and not re.match(r"^(?:[A-Za-z]:|[/\\.~%$])", word))
         return self.program_named(word, bases, full, sure) if first else False
 

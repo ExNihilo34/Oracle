@@ -672,3 +672,12 @@ python "%CD%"\larkbot.py
 C:\Windows\System32\cmd.exe /c python larkbot.py
 %COMSPEC% /c python larkbot.py
 %PY% larkbot.py
+cmd /c "(run.bat)"
+cmd /c "(larkbot.exe)"
+cmd /c "(.\run.bat)"
+cmd /c "(.\run.bat)&"
+powershell -c "(.\larkbot.exe)"
+powershell -Command "&{.\run.bat}"
+powershell -Command "{.\run.bat}"
+bash -c "(./go.sh)"
+sh -c '{ ./go.sh;}'
