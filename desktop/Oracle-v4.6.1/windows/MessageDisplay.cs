@@ -98,7 +98,7 @@ public partial class MainWindow
     // along with its visual so that actions, selections and photo caches keep
     // referring to the exact object in current.Turns. Array equality in the
     // record alone would treat freshly decoded but identical citations as new.
-    static bool SameMessage(Turn old, Turn incoming)
+    internal static bool SameMessage(Turn old, Turn incoming)
     {
         if (old == incoming) return true;
         if (!old.Sources.AsSpan().SequenceEqual(incoming.Sources)) return false;
@@ -107,8 +107,8 @@ public partial class MainWindow
             if (old.Activity is not { } left || incoming.Activity is not { } right ||
                 !left.Steps.AsSpan().SequenceEqual(right.Steps) || (left with { Steps = right.Steps }) != right) return false;
         }
-        if (!old.MorePhotos.AsSpan().SequenceEqual(incoming.MorePhotos)) return false;
-        return (old with { Sources = incoming.Sources, Activity = incoming.Activity, MorePhotos = incoming.MorePhotos }) == incoming;
+        if (!old.MorePhotos.AsSpan().SequenceEqual(incoming.MorePhotos) || !old.Notes.AsSpan().SequenceEqual(incoming.Notes)) return false;
+        return (old with { Sources = incoming.Sources, Activity = incoming.Activity, MorePhotos = incoming.MorePhotos, Notes = incoming.Notes }) == incoming;
     }
 
     void ShowSharedSnapshot(OracleChat snapshot, bool first, ref LiveReply? live)

@@ -117,6 +117,10 @@ static class ActivityChecks
         }
         // The service's own lines stand under the reply, and so does the reason when it ended early.
         const string reason = "Oracle can't reach llama.cpp. It may still be starting.", correction = "No program was run for this reply, although it says so.";
+        // Read again with every update of the chat: the same words are the same message, or a selection in it is lost.
+        Turn Noted(string note) => new("assistant", "The command timed out.", "Example") { Notes = [note] };
+        Check(MainWindow.SameMessage(Noted(correction), Noted(new string(correction.ToCharArray()))), "an unchanged reply with a note stays as it is");
+        Check(!MainWindow.SameMessage(Noted(correction), Noted("Something else.")), "a new note is shown");
         foreach (var said in new[]
         {
             new Turn("assistant", "This reply ended before it had an answer.", "Example", true) { Ended = reason },
