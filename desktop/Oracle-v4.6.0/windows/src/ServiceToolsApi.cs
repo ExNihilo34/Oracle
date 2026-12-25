@@ -40,6 +40,7 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     internal string? AlwaysAsk { get; init; }
     // null: a service without thinking levels. Empty: the model can't think.
     internal string[]? Levels { get; init; }
+    internal VoiceStatus Voice { get; init; } = VoiceStatus.None;
     public bool CanTest => !Active && !Linked && Current is { Loaded: true, Usable: true, Vision: true, Tools: true };
     public bool ReadyForScreen => CanTest && Available && Checked && ScreenEnabled &&
         Current!.Context >= 16000 && Verdict == "pass";
@@ -205,6 +206,7 @@ internal sealed class ServiceToolsApi : IDisposable
             SkippedModels = items.GetArrayLength() - models.Count,
             Approvals = PermissionChoice.Mode(Field(status, "approvals")),
             AlwaysAsk = PermissionChoice.AlwaysAsk(Field(status, "approvals")),
+            Voice = VoiceStatus.Read(status),
             Levels = Field(status, "features") is { ValueKind: JsonValueKind.Array } features && features.EnumerateArray()
                 .Any(f => f.ValueKind == JsonValueKind.String && f.ValueEquals("effort")) ? ThinkingLevels.Offered(selected) : null
         };

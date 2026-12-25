@@ -117,6 +117,7 @@ public partial class MainWindow
         int previousStart = Math.Max(0, previousEnd - PageSize);
         bool jump = previousEnd < current.Turns.Count;
         ApplyChat(current, snapshot);
+        HearReply(snapshot);
         pageEnd = int.MaxValue;
         var rows = Messages.Children;
         int end = current.Turns.Count, start = Math.Max(0, end - PageSize);

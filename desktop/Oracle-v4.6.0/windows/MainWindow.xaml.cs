@@ -45,7 +45,11 @@ public partial class MainWindow : Window
         searchFixture = allowSearchTest && chatTest != null;
         previewServiceText = Application.Current is not App { LayoutOnly: true } || (allowStreamTest && chatTest != null);
         db = workspace; workspacePort = port;
-        service = new(port); chats = new(service, chatTest); modelTools = new(service, chatTest); InitializeComponent(); ConfigureHistory(); ConfigureDrop();
+        service = new(port); chats = new(service, chatTest); modelTools = new(service, chatTest); voice = new(service, chatTest);
+        Sound = new WaveSound(Dispatcher); NewMicrophone = cancelEcho => new WindowsMicrophone(Dispatcher, cancelEcho);
+        reader = new(voice, new Playing(this));
+        voiceClock.Tick += (_, _) => ShowVoice(); voiceInstall.Tick += async (_, _) => await RefreshVoice();
+        InitializeComponent(); ConfigureHistory(); ConfigureDrop();
         Draft.IsReadOnly = true; Send.IsEnabled = LibraryButton.IsEnabled = false;
         Width = Math.Min(SystemParameters.WorkArea.Width, Math.Min(1590, SystemParameters.WorkArea.Width * .85));
         Height = Math.Min(SystemParameters.WorkArea.Height, Math.Min(1120, Math.Max(720, SystemParameters.WorkArea.Height * .88)));
@@ -187,11 +191,12 @@ public partial class MainWindow : Window
         Send.ToolTip = Busy ? "Stop this operation  ·  Esc" : "Enter sends. Shift+Enter adds a line.";
         Suggestions.Visibility = Models.Items.Count > 0 && Selected == null && !Busy ? Visibility.Visible : Visibility.Collapsed;
         PhotoHint.Text = current.Temporary ? "Temporary photo. The selected server can see it." : session != null ? "Photo saved with this message. Public search is paused." : "Photo saved in chat. The selected server can see it.";
-        UnifiedControls(); UpdateActions(); ShowActiveReplies();
+        UnifiedControls(); UpdateActions(); ShowActiveReplies(); VoiceControls();
     }
     void Keys(object sender, KeyEventArgs e)
     {
         if (!loaded) return;
+        if (!OnPage && VoiceKey(e.Key, Keyboard.Modifiers, e.IsRepeat)) { e.Handled = true; return; }
         if (OnPage)
         {
             if (e.Key == Key.Escape && compact && SideBar.Visibility == Visibility.Visible) { SetPanel(false); FocusContent(); }
@@ -319,6 +324,8 @@ public partial class MainWindow : Window
         EndApprovalWatch();
         if (current != next)
         {
+            if (dictation != null) CancelDictation();
+            talk?.End();
             if (current.ServiceId is { Length: > 0 }) current.Turns.Clear();
             sharedPending = false;
             pictures.Clear();
@@ -453,8 +460,9 @@ public partial class MainWindow : Window
         if (Pages.Content is IDisposable page) page.Dispose();
         EndApprovalWatch();
         CancelHistorySearch();
-        lifetime.Cancel(); chats.Dispose(); modelTools.Dispose(); lifetime.Dispose();
-        StopSpeech(); activityTimer.Stop(); filterDelay.Stop();
+        CloseVoice(); StopSpeech();
+        lifetime.Cancel(); chats.Dispose(); modelTools.Dispose(); voice.Dispose(); lifetime.Dispose();
+        activityTimer.Stop(); filterDelay.Stop();
         exiting = true; operation?.Cancel(); api.Dispose();
         try { owned.Dispose(); } catch { }
     }

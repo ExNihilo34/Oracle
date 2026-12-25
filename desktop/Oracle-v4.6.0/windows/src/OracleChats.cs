@@ -461,7 +461,7 @@ internal sealed partial class OracleChats : IDisposable
 
     public async Task<OracleChat> Send(string id, string text, bool web, bool screen, Action<OracleChat>? progress,
         CancellationToken token, string? image, string? expectedModel, Func<CancellationToken, Task>? verifyDestination,
-        Action<int>? reconnecting = null, Action<string>? preview = null)
+        Action<int>? reconnecting = null, Action<string>? preview = null, bool spoken = false)
     {
         string path = "api/chats/" + Id(id);
         if (web && screen) throw new Notice("Use Parallel search to keep web results separate from screen control.");
@@ -498,7 +498,8 @@ internal sealed partial class OracleChats : IDisposable
             var final = await Request(HttpMethod.Get, path, null, root => Ready(root, id, !screen), ct, MaxChatBytes);
             if (final != wanted) throw new Notice(Changed);
             if (verifyDestination != null) await verifyDestination(ct);
-            object body = image == null ? new { content = text } : new { content = text, images = new[] { image } };
+            // Spoken: Oracle answers in sentences that sound natural read aloud.
+            object body = spoken ? new { content = text, spoken } : image == null ? new { content = text } : new { content = text, images = new[] { image } };
             // Exactly one submission. Failure to see a later reply never replays it.
             lock (flight)
             {

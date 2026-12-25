@@ -130,6 +130,7 @@ static partial class Tests
         }
         if (args.Length != 0) throw new ArgumentException("Unknown test selection");
         await EngineTests.Run();
+        await VoiceTests();
         SpeedProfileTests.Run();
         SpeedPolicyChecks();
         await SpeedProbeTests.Run();

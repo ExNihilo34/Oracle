@@ -417,6 +417,23 @@
                                 </StackPanel>
                             </DockPanel>
                         </Border>
+                        <Border x:Name="VoiceBar" Visibility="Collapsed" CornerRadius="12" Background="#14282B" BorderBrush="{StaticResource Mint}"
+                                BorderThickness="1" Padding="12,7,7,7" Margin="0,0,0,9">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="VoiceMain" Click="VoiceMainPressed" Content="Keep the text" FontSize="13" MinHeight="34" MinWidth="104" Padding="11,4" Margin="3,0"
+                                            PreviewMouseLeftButtonDown="VoiceHold" PreviewMouseLeftButtonUp="VoiceRelease" LostMouseCapture="VoiceRelease"
+                                            PreviewKeyDown="VoiceKeyDown" PreviewKeyUp="VoiceKeyUp" LostKeyboardFocus="VoiceRelease"/>
+                                    <CheckBox x:Name="VoiceMute" Click="MuteVoice" Content="Mute" FontSize="13" VerticalAlignment="Center" Margin="9,0,6,0"/>
+                                    <Button x:Name="VoiceEnd" Click="EndVoice" Content="End" FontSize="13" MinHeight="34" Padding="11,4" Style="{StaticResource Quiet}"/>
+                                </StackPanel>
+                                <local:VoiceMeter x:Name="VoiceMeter" DockPanel.Dock="Left" Width="54" Height="28" Margin="0,0,12,0" IsHitTestVisible="False" AutomationProperties.Name="Loudness"/>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock x:Name="VoiceTitle" FontWeight="SemiBold" FontSize="14" Foreground="{StaticResource Ink}" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+                                    <TextBlock x:Name="VoiceHint" FontSize="13" Foreground="{StaticResource Soft}" TextWrapping="Wrap" MaxHeight="38" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
                         <DockPanel x:Name="Preview" Visibility="Collapsed" Margin="6,0,4,7">
                             <Image x:Name="Thumbnail" Width="56" Height="49" Margin="0,0,10,0"/>
                             <Button DockPanel.Dock="Right" Click="RemoveImage" x:Name="Remove" Content="Remove" Style="{StaticResource Quiet}"/>
@@ -440,6 +457,14 @@
                                 </ControlTemplate></Button.Template>
                             </Button>
                             <local:ActivityWave x:Name="Working" DockPanel.Dock="Right" Width="38" Height="26" Margin="2,0,7,0" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="Working"/>
+                            <Button x:Name="TalkButton" Click="StartTalk" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Width="38" Height="38" Padding="0" Margin="0,0,6,0" Visibility="Collapsed"
+                                    ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="Talk with Oracle" AutomationProperties.AcceleratorKey="Ctrl+Shift+T">
+                                <Path Data="M1 7 V11 M5 4 V14 M9 1 V17 M13 5 V13 M17 7 V11" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stroke="{StaticResource Mint}"/>
+                            </Button>
+                            <Button x:Name="MicButton" Click="Dictate" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Width="38" Height="38" Padding="0" Margin="0,0,2,0" Visibility="Collapsed"
+                                    ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="Dictate" AutomationProperties.AcceleratorKey="Ctrl+Shift+D">
+                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE720;" Margin="0" FontSize="17" Foreground="{StaticResource Mint}"/>
+                            </Button>
                             <Button x:Name="SearchButton" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Height="38" Padding="9,0" Margin="4,0,6,0"
                                     Click="Full" Tag="search" AutomationProperties.Name="Separate search" AutomationProperties.HelpText="Open Parallel search without sharing this conversation"
                                     ToolTip="Open Parallel search in a separate window. Search terms and results stay outside this chat.">

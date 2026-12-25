@@ -46,6 +46,10 @@ public partial class MainWindow
             }, Key.Y, true);
         if (PermissionsAvailable && !changingMode)
             Add($"Permissions: {PermissionChoice.Name(PermissionMode)}…", "\uEA18", "permission approve automatically ask auto bypass mode always", () => ChoosePermissions(null, null), Key.A, true);
+        if (MicButton.IsEnabled && MicButton.Visibility == Visibility.Visible)
+            Add("Speak instead of typing", "\uE720", "voice dictate microphone dictation prompt", () => Dictate(null, null), Key.D, true);
+        if (TalkButton.IsEnabled && TalkButton.Visibility == Visibility.Visible)
+            Add("Talk with Oracle", "\uE8BD", "voice conversation speak listen aloud", () => StartTalk(null, null), Key.T, true);
         if (CanChooseFolders && toolsState?.Levels is { Length: > 0 })
             Add("Thinking level…", "\uE945", "effort reasoning think harder faster off low medium high", ChooseThinking);
         if (CanChooseFolders)

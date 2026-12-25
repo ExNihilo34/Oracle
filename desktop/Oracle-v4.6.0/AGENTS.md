@@ -6,4 +6,4 @@ Never embed a browser, render a hosted application, wrap a previous Oracle inter
 
 Keep the browser exclusion in the build and packaging checks. Do not disable it to ship a new feature. Preserve prior histories in place and protect unsent drafts. Keep versioned release backups compressed and separate from source.
 
-Every version keeps the seven features in `docs/dev/CORE_FEATURES.md` of the repository: permissions as Ask, Auto or Bypass, the live thinking readout, letter-by-letter replies, the same Oracle on Windows, macOS and iOS, any number of machines, permission requests that wait for an answer, and programs that really run.
+Every version keeps the eight features in `docs/dev/CORE_FEATURES.md` of the repository: permissions as Ask, Auto or Bypass, the live thinking readout, letter-by-letter replies, the same Oracle on Windows, macOS and iOS, any number of machines, permission requests that wait for an answer, programs that really run, and talking with Oracle: voice typing, spoken conversations and Read aloud.

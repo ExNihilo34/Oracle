@@ -12,6 +12,7 @@ public partial class MainWindow
     async void SendOrStop(object? sender, RoutedEventArgs? e)
     {
         if (Busy) { StopOperation(); return; }
+        if (dictation != null) { await FinishDictation(true); return; }
         await Ask(false);
     }
     async void RetryReply(object sender, RoutedEventArgs e) { await Ask(true); }

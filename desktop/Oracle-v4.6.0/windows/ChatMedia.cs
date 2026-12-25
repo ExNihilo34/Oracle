@@ -145,11 +145,14 @@ public partial class MainWindow
         current.PendingImage = null; DisplayImage(); CheckpointDrafts(); Controls(); Draft.Focus();
         SetStatus("Photo removed.");
     }
+    // Read aloud, in Oracle’s own voice. Windows’ voice only where Oracle has none yet.
+    SentenceSpeaker reader = null!;
     void StopSpeech()
     {
         speechTimer.Stop();
         if (speaking != null) speaking.Content = "Read aloud";
         speaking = null;
+        reader.Stop();
         try { if (speaker != null) speaker.Speak("", 18); } catch { }
     }
     readonly DispatcherTimer speechTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -158,6 +161,18 @@ public partial class MainWindow
         bool stop = speaking == toggle;
         StopSpeech();
         if (stop) return;
+        if (talk != null) { SetStatus("End the conversation first, then choose Read aloud."); return; }
+        var sentences = VoiceRules.Sentences(text, true);
+        if (sentences.Count == 0) { SetStatus("There is nothing to read aloud in this reply."); return; }
+        if (VoiceNow.ReadAloud == "ready")
+        {
+            reader.Failed = (message, _) => { if (speaking == toggle) { StopSpeech(); SetStatus(message, true); } };
+            reader.Drained = () => { if (speaking == toggle) StopSpeech(); };
+            speaking = toggle; toggle.Content = "Stop reading";
+            foreach (string sentence in sentences) reader.Say(sentence);
+            reader.End();
+            return;
+        }
         try
         {
             if (speaker == null)
@@ -171,7 +186,7 @@ public partial class MainWindow
                 };
             }
             // SVSFlagsAsync | SVSFIsNotXML. Never interpret arbitrary model text as SSML.
-            speaker!.Speak(text, 17);
+            speaker!.Speak(string.Join('\n', sentences), 17);
             speaking = toggle; toggle.Content = "Stop reading"; speechTimer.Start();
         }
         catch { StopSpeech(); SetStatus("Windows speech is unavailable. Check your installed voices.", true); }

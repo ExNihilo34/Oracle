@@ -187,8 +187,10 @@ public partial class MainWindow
             Messages.Children[^1] is not StackPanel row || !live.IsDescendantOf(row)) return;
         row.Tag = chat.Turns[^1] = pending with { Text = text };
         live.Show(text);
+        if (talkChatOf == chat) talk?.Reply(text, false);
     }
-    async Task SendShared(bool screen)
+    // spoken: said in a voice conversation. The draft in the message box stays as it is.
+    async Task SendShared(bool screen, string? spoken = null)
     {
         if (!loaded || Busy || !UsingService || OnPage || !connected || exiting) return;
         if (sharedPending)
@@ -199,8 +201,8 @@ public partial class MainWindow
             return;
         }
         if (current.Waiting.Length > 0) { SetStatus("A message is waiting. Choose Send now or Remove above your draft first.", true); return; }
-        string text = Draft.Text.Trim();
-        string? photo = current.PendingImage;
+        string text = spoken ?? Draft.Text.Trim();
+        string? photo = spoken == null ? current.PendingImage : null;
         if (photo != null && text.Length == 0) text = "Describe this picture.";
         if (text.Length == 0) return;
         if (Privacy.Secret(text)) { SetStatus("Remove private credentials before sending.", true); return; }
@@ -209,7 +211,7 @@ public partial class MainWindow
             SetStatus("Choose an available model in Models & tools.", true); Navigate("tools"); return;
         }
         if (photo != null && model.Vision == false) { SetStatus("Choose a vision model to send this picture.", true); return; }
-        bool web = !screen && photo == null && Web.IsEnabled && Web.IsChecked == true;
+        bool web = spoken != null ? talkWeb && toolsState.Web : !screen && photo == null && Web.IsEnabled && Web.IsChecked == true;
         if (screen)
         {
             if (photo != null || toolsState is not { ReadyForScreen: true })
@@ -219,7 +221,7 @@ public partial class MainWindow
                 (model.Remote ? "Screen images go to a paired machine. " : "") +
                 "Use Esc to stop. This setting applies to the chat until cleared after the reply. Don’t send another message here from a second device.", "Enable and send")) return;
         }
-        if (web && !Sheet.Confirm(this, "Enable web search in this chat?",
+        if (web && spoken == null && !Sheet.Confirm(this, "Enable web search in this chat?",
             "Oracle may send search terms based on this conversation to public search providers. This applies to the chat until cleared after the reply. Use Parallel search for exact terms.", "Allow search")) return;
 
         var chat = current;
@@ -258,9 +260,12 @@ public partial class MainWindow
                 {
                     LibraryChanged();
                     accepted = true; responding = true;
-                    Draft.IsUndoEnabled = false; Draft.Clear(); Draft.IsUndoEnabled = true;
-                    chat.PendingImage = null; DisplayImage();
-                    CheckpointDrafts();
+                    if (spoken == null)
+                    {
+                        Draft.IsUndoEnabled = false; Draft.Clear(); Draft.IsUndoEnabled = true;
+                        chat.PendingImage = null; DisplayImage();
+                        CheckpointDrafts();
+                    }
                     Web.IsChecked = false; chat.Search = false;
                     chat.Updated = DateTimeOffset.UtcNow;
                 }
@@ -276,7 +281,7 @@ public partial class MainWindow
                 ct => modelTools.VerifyDestination(model, ct, screen), attempt =>
                 {
                     if (!exiting && !stopping && current == chat && !run.IsCancellationRequested) Reconnecting(attempt);
-                }, previewServiceText ? PreviewText : null);
+                }, previewServiceText ? PreviewText : null, spoken != null);
             completedSafely = true;
         }
         catch (Exception failure)
@@ -304,7 +309,7 @@ public partial class MainWindow
                 if (current == chat)
                 {
                     EndSharedProgress(live);
-                    if (follow) Draft.Focus();
+                    if (follow && spoken == null) Draft.Focus();
                     // Stay with the chat: the next message goes out by itself, and a reply that
                     // waits for an answer is still there after the connection comes back.
                     if (chat.ServiceId is { Length: > 0 } id && (completedSafely && nextExpected && !run.IsCancellationRequested || lost))

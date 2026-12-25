@@ -103,6 +103,8 @@ static class Layout
     static void Main(string[] args)
     {
         var host = new App { LayoutOnly = true }; host.InitializeComponent();
+        if (args is ["--voice-live", ..]) { VoiceLive.Run(args.Contains("--devices")); return; }
+        if (args is ["--voice", var pictures]) { VoiceWorkflow.Run(pictures); return; }
         if (args is ["--render-brand"]) { BrandAssets.Render(); return; }
         if (args is ["--endurance", var duration] && int.TryParse(duration, out int minutes) && minutes is >= 0 and <= 300)
         {
@@ -261,6 +263,7 @@ static class Layout
             OrbitChecks.Run(output);
             DirectFixLayout.Run();
             FollowFixWorkflow.Run();
+            VoiceWorkflow.Run(output);
             string isolated = @"Local\OracleTest-" + Guid.NewGuid().ToString("N");
             using (var old = new EventWaitHandle(false, EventResetMode.AutoReset, isolated + "-direct"))
             {

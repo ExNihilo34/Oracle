@@ -204,6 +204,9 @@ public partial class MainWindow
     }
     void ShowContent(UserControl page)
     {
+        // Nobody should be heard while the message box is out of sight.
+        if (dictation != null) _ = FinishDictation(false);
+        talk?.End();
         Back();
         if (focusMode) ToggleFocus(null, null);
         Stage.Visibility = Visibility.Collapsed;

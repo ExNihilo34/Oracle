@@ -49,6 +49,7 @@ public partial class MainWindow
 
     void EndApprovalWatch()
     {
+        replyAsks = false;
         watchingApproval?.Cancel();
         watchingApproval = null;
         sendingDecision?.Cancel();
@@ -62,6 +63,8 @@ public partial class MainWindow
     {
         if (exiting || snapshot.Id != current.ServiceId || stopping && snapshot.Pending) return;
         pendingReply = snapshot.Pending ? snapshot.PendingMessageId : "";
+        replyAsks = snapshot.Pending && snapshot.NeedsApproval;
+        talk?.Refresh();
         bool reopened = snapshot.Pending && !sendingShared;
         if (!sendingShared || !snapshot.Pending) sharedToolActive = snapshot.Web || snapshot.Screen;
         StopWaiting.Visibility = reopened && pendingReply.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

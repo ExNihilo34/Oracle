@@ -1,6 +1,6 @@
 # What every Oracle version keeps
 
-The owner asked for these seven things and asked that no later version lets go of them. They hold
+The owner asked for these eight things and asked that no later version lets go of them. They hold
 for the Windows app (`desktop/`), the service with its web and Mac app (`oracle/`) and the iPhone
 app (`ios/`). A release that drops one is not finished. When a part moves, update this page.
 
@@ -42,6 +42,15 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`. It also carries on by itself:
    a model that went away is waited for and asked again, and a long job goes past the step limit. Tests:
    `test_a_reply_goes_on_by_itself_when_its_model_went_away`, `test_a_long_job_goes_on_past_its_share_of_steps`.
+8. **Talking with Oracle.** Speaking instead of typing (the words go into the message box and wait there), a
+   spoken conversation (a pause sends it, the answer is spoken while it is still being written, talking or a
+   click interrupts it) and Read aloud, with Oracle's own voice, all on the person's own machine. The owner
+   missed them in the Windows app and asked that every build keeps them. Speaking never answers, stops or
+   runs out a permission request (item 6). The service part is `oracle/voice.py` and `oracle/speech.py`; the
+   rules (when a turn ends, what is a sentence, no code read out) are the same in every app:
+   `talkstate.js`/`voicestate.js`, `Talk.swift`, `desktop/*/windows/src/VoiceRules.cs`, with the same test
+   vectors. Test that fails when a button is missing: `desktop/*/windows/tests/Layout/VoiceWorkflow.cs`. On a
+   PC with Oracle: `Layout.csproj -- --voice-live` (real voice in, text out, no sound) and `--devices`.
 
 A lending machine that is joined by a cable (Thunderbolt) is used over the cable: `take_quicker_way` in
 `oracle/cluster.py`, test `test_a_cable_is_taken_when_it_is_quicker_than_wifi_and_the_machine_proves_itself`.

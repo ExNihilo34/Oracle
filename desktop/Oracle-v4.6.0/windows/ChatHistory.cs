@@ -56,7 +56,6 @@ public partial class MainWindow
         bool stacked = width < 550;
         Working.Width = stacked ? 24 : 38;
         Web.Margin = stacked ? new Thickness(4, 0, 7, 0) : new Thickness(8, 0, 12, 0);
-        SeparateSearchLabel.Visibility = width >= 657 ? Visibility.Visible : Visibility.Collapsed;
         Web.Content = WebCaption(width);
         PermissionLabel.Visibility = width >= 520 ? Visibility.Visible : Visibility.Collapsed;
         ModelPicker.Height = stacked ? 46 : 40;
@@ -68,6 +67,7 @@ public partial class MainWindow
         Grid.SetColumnSpan(ModelTitle, stacked ? 3 : 1);
         RouteDivider.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
         ReplyDestination.MaxWidth = width >= 740 ? 118 : 90;
+        FitSearch(width);
     }
 
     string WebPurpose => UsingService ? "Web for this reply" : "Web in replies";
