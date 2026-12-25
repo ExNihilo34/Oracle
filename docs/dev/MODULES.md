@@ -877,14 +877,23 @@ control or for council seats. The web app's part is `assets/ui/workfolders.js`.
 
 ## oracle/risks.py and oracle/autopilot.py  (3.7, three modes since 3.8)
 Who answers a reply's questions. `risks.py` names the highest risk of an action, or "" for an ordinary
-one: `folder` (a change in a shared folder), `command` (a terminal command, with the scripts it starts,
-read up to `MAX_FILES`), `program` (a program for `run_python`), `screen` (one action with the mouse or
+one: `folder` (a change in a shared folder), `command` (a terminal command, with what it starts),
+`program` (a program for `run_python`, with what it loads and starts), `screen` (one action with the mouse or
 the keyboard); Google's tools pass their risk themselves. `WHY` has the words for the question,
 `ALWAYS` the two risks that are asked about in every mode (`money`, `listed`), `UNKNOWN` what a code
 nobody knows means. `autopilot.py`: `Autopilot.judge(risk, said)` answers with the person's mode
 (`approvalMode`: ask, auto, bypass), `sets_limit` finds a limit in what the person wrote, `status()` is
 `Status.approvals`. The tools ask it before they ask the person; for another machine's action see
 docs/dev/REACH.md. It only reads text and files on local disks: nothing is run to find out what it does.
+
+`starts.py` (3.8.1) finds what a line or a program starts: `walk` yields each file that takes part, as
+`Found(path, text, full)`. It follows scripts, `python -m`, imports (also relative ones, `importlib`, `runpy`,
+`sys.path`), `require` and `import` in JavaScript, the entry of `package.json` that `npm start` runs, shortcuts,
+and programs named in a text. `full` is true for what the line itself starts: all it does counts. For parts
+(imports, settings) only `money` and `listed` count. A program that can't be read (.exe, .jar, a Mac app, `dotnet
+run`) is judged by the source and settings files `beside` it, but not in a folder for everything (Downloads, the
+home folder). Limits: `MAX_FILES`, `MAX_BYTES`, `MAX_BESIDE`. It finds what an ordinary project does, not what
+a program hides on purpose: `alwaysAsk` is for the programs the person knows.
 
 ## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
 Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
