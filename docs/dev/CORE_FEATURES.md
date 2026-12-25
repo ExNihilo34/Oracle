@@ -15,7 +15,8 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
 3. **Replies letter by letter.** Text rolls out evenly, never as whole words or lines at once, and
    never holds a finished reply back: `typewriter.js`, `Typewriter.swift`, `LetterFlow.cs`.
 4. **One Oracle on every device.** Windows, macOS and iOS get the same features with the same words
-   and work on the same chats. A change to one names what the others need.
+   and work on the same chats. A change to one names what the others need. Test:
+   `desktop/*/windows/tests/test_together.py`, one chat on Windows, a phone and the Mac.
 5. **Any number of machines.** Not one fixed computer: any paired Mac or PC can be shown, used,
    paused, added and removed (`oracle/cluster.py`, the Machines pages).
 6. **Permission requests wait.** A request for permission never runs out by itself. It stays until

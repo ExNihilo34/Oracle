@@ -20,7 +20,7 @@ The mint **replies in progress** button appears above your chat list when the se
 
 ## When a tool needs permission
 
-A message saying that Oracle is about to use a tool does not mean it ran. While the open chat has a request you can review, its window is named **Review needed – Oracle** in Alt+Tab. Look for **Review** above the message box or press **Ctrl+Shift+Y**. Quick actions also offers **Review tool request** while a request is waiting. Use **Wrap lines** to see long commands without scrolling sideways. Wrapping changes only the preview. A program can change files or use the network. Check the full request, then choose **Allow once** or **Deny**. Closing the review gives no permission. A request waits until you answer it or stop the reply. It never expires by itself with service 3.7 or later. Reopen a pending chat to see a current request. Use **Stop** or **Esc** to stop it after confirmation. If the connection drops, Oracle checks again up to three times. It won’t automatically resend your message or your decision. Press **F5** to check the chat if the service stays offline.
+A message saying that Oracle is about to use a tool does not mean it ran. While the open chat has a request you can review, its window is named **Review needed – Oracle** in Alt+Tab. Look for **Review** above the message box or press **Ctrl+Shift+Y**. Quick actions also offers **Review tool request** while a request is waiting. Use **Wrap lines** to see long commands without scrolling sideways. Wrapping changes only the preview. A program can change files or use the network. Check the full request, then choose **Allow once** or **Deny**. Closing the review gives no permission. A request waits until you answer it or stop the reply. It never expires by itself with service 3.7 or later. Reopen a pending chat to see a current request. Use **Stop** or **Esc** to stop it after confirmation. If the connection drops, Oracle keeps checking by itself and shows the request again when the service is back. It won’t automatically resend your message or your decision.
 
 **Always allow for this reply** needs a second confirmation and is available only for eligible folder changes. It can allow later changes across all eligible folders, including deletions for the remainder of the reply, for up to one hour. Stop the reply to end that permission. For file edits, check the full folder and filename and the lines marked − for removal or + for addition. Programs always require a fresh decision. Requests without a safe complete preview or a verified identity can’t be approved here.
 
@@ -85,7 +85,14 @@ While a direct model works, Oracle shows thinking progress without saving its pr
 
 The **Ask** button below the message box says who answers when a reply wants to change a file or run a program. **Ask** asks you every time. **Auto** lets Oracle do low-risk things by itself: small changes in folders you shared for editing and programs that only calculate. It still asks before it deletes, sends or runs anything else, and about anything that looks like trading or money. Then it says why. Press **Ctrl+Shift+A** to switch.
 
-The mode holds for all your devices and lives in the Oracle service, version 3.7 or later. Steps that nobody was asked about say **Allowed by Auto**. Auto can misjudge an action. You can undo folder changes for 7 days in the workspace, Mac or iPhone app.
+The mode holds for all your devices and lives in the Oracle service, version 3.7 or later. Steps that nobody was asked about say **Allowed by Auto**. Auto can misjudge an action. You can undo a folder change for 7 days: expand the steps below the reply and choose **Undo**.
+
+## Folders, thinking and your next message
+
+- **+ → Folders** chooses the folders this chat may work in. **Add a folder on this PC** shares a new one, as **Read only** or **Read and edit**. If your chats live on another machine, adding a folder here lets your paired machines work in the folders you add on this PC. The window says so first. Folders and screen control are not used in the same chat.
+- **+ → Thinking** chooses how much the model thinks in this chat. More can help with hard questions and takes longer.
+- **Keep typing while Oracle replies.** Press **Enter** and your message waits above the message box, then goes out by itself. **Edit** or **Remove** it there or on another device. After **Stop** it stays until you choose **Send now**. Answer a permission request first. Messages that need web or screen access can’t wait.
+- **Retry** below the last reply asks for a new answer. The service keeps the earlier one as a version.
 
 ## Machines
 
@@ -109,7 +116,7 @@ Screen control and model-directed web search cannot be combined in one message. 
 
 This is a Windows desktop client with its own C# interface. Direct local chat can work independently. The shared library, projects, paired machines and tools require the compatible Oracle service at 127.0.0.1 on port 8484. Keep the service installation intact. If available, Oracle can start it in the background without opening its chat window.
 
-The Windows package does not contain model weights or the service. The [current service source](https://github.com/ExNihilo34/Oracle/tree/main/oracle) includes the parallel lookup endpoint and Qwen pointing adjustments. Older services may lack them. Project chats use the project’s existing files and instructions. Managing those files, Council controls and model downloads are outside this release. You can review supported file requests on an existing reply. Start new work-folder requests on the original device. Some advanced approvals require a supported device. Stop the task if there is no approval interface available.
+The Windows package does not contain model weights or the service. The [current service source](https://github.com/ExNihilo34/Oracle/tree/main/oracle) includes the parallel lookup endpoint and Qwen pointing adjustments. Older services may lack them. Project chats use the project’s existing files and instructions. Managing those files, Council controls and model downloads are outside this release. Some advanced approvals require a supported device. Stop the task if there is no approval interface available.
 
 ## Check an installation without opening a second window
 

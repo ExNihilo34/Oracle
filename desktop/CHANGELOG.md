@@ -138,3 +138,8 @@
 - Replies appear letter by letter at an even pace, and a finished reply is never held back. Windows animation settings are respected.
 - Machines replaces the Delphi page: see any paired Mac or PC, add more with a code, pause or remove them, and let another machine use this PC.
 - The Windows package is now published as a GitHub release, so the app can find and install its own updates.
+- Choose the folders a chat may work in, add one on this PC, and undo a folder change from the steps below a reply. Messages now go to chats with shared folders, which were read-only here before.
+- Folder requests name the full place, so moves, deletions and changes with a short path can be allowed here instead of only denied.
+- Keep typing while Oracle replies. The message waits, shows on every device and goes out when the reply ends.
+- After a lost connection Oracle keeps checking by itself instead of asking you to press F5. When a reply fails, it shows the service's own reason.
+- Retry works for Oracle chats, and each chat has its own thinking level.

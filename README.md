@@ -13,6 +13,7 @@
 This Windows build uses C# and WPF. The O gently breathes on Home, follows Windows motion preferences and rests during conversations. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.5.0.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed. Save drafts and close earlier versions before switching.
 
 - **Ask or Auto.** Oracle asks before it changes a file or runs a program. With **Auto** below the message box it does small, low-risk things by itself and asks about the rest. A question waits until you answer it.
+- **Choose a chat’s folders** with **+ → Folders**, undo a change from the steps below a reply, and line up your next message while Oracle still writes.
 - **You see it working.** A small ring blinks and the words change while Oracle works. Replies appear letter by letter.
 - **Machines** (**Ctrl+D**) shows any Mac or PC you paired, adds more with a code, and pauses or removes them.
 - **General chats** keeps project threads in their own folders. Press **Ctrl+K** to search across projects. Open **In progress** to find waiting replies.
