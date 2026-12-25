@@ -129,3 +129,12 @@
 - Choose local model folders in Settings. The model list reports skipped folder links and unreadable rows. An invalid active model still prevents sending.
 - Read tables, indented lists and longer sets of code examples. Review the full web address before a link opens in your browser. Unsupported service versions have clearer instructions.
 - Press F1 for Windows updates, rollback and a desktop shortcut. Updates check the official Windows release files, size and SHA-256 before installing alongside the current version. GitHub checks can be disabled in Settings.
+
+## 4.5.0
+
+- Ask or Auto: a button below the message box chooses who answers when a reply wants to change a file or run a program. Auto allows small, low-risk actions, marks them and says why it asks about the rest. The rules are in the Oracle service (3.7 or later) and hold for every device.
+- Requests for permission wait until you answer or stop the reply. They no longer expire after ten minutes with service 3.7.
+- While Oracle works, a small ring blinks and the words change, with the time so far. The Mac and iPhone apps show the same words at the same moment.
+- Replies appear letter by letter at an even pace, and a finished reply is never held back. Windows animation settings are respected.
+- Machines replaces the Delphi page: see any paired Mac or PC, add more with a code, pause or remove them, and let another machine use this PC.
+- The Windows package is now published as a GitHub release, so the app can find and install its own updates.

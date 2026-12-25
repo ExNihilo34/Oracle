@@ -71,7 +71,7 @@ static class Layout
         using var client = new WindowsUpdates();
         var update = new WindowsUpdateSheet(w, client, null, () => false);
         SheetLayout(update, 530, 490, "updates", output);
-        var release = new WindowsRelease(new Version(4, 4, 1), new("fixture", 1, null), new("sum", 1, null));
+        var release = new WindowsRelease(new Version(4, 5, 1), new("fixture", 1, null), new("sum", 1, null));
         var ready = new WindowsUpdateSheet(w, client, release, () => false);
         SheetLayout(ready, 475, 455, "updates-ready", output);
         var exit = new ExitReplySheet(w, true);

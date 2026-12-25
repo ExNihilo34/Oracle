@@ -1,6 +1,6 @@
-# Oracle 4.4.0 for Windows
+# Oracle 4.5.0 for Windows
 
-Open **Oracle-Windows-v4.4.0.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Open **Oracle-Windows-v4.5.0.exe** from its extracted folder. Keep the other files beside it. This unsigned x64 build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 Click the version beside the Oracle logo or press **F1** for help with tools, projects, speed and keyboard shortcuts.
 
@@ -10,7 +10,7 @@ If an earlier version is already open, save your draft and finish any work there
 
 Press **F1 → Updates & shortcuts** to create an Oracle desktop shortcut, check for a newer Windows release or go back to a verified earlier installation. Only an official Windows release with its ZIP and matching checksum can be installed here. A source tag alone does not appear as a release. The Windows app checks GitHub when open and idle. Turn this off in **Settings**. The check sends no conversation, model list or service credentials. You choose whether to install and restart.
 
-Keep the version folders together. If you installed by extracting a ZIP, close Oracle and open the previous folder to switch back. An older build may skip conversations saved with separate photos or be unable to restore drafts. Reopen 4.4.0 to use those features.
+Keep the version folders together. If you installed by extracting a ZIP, close Oracle and open the previous folder to switch back. An older build may skip conversations saved with separate photos or be unable to restore drafts. Reopen a version from 4.4.0 on to use those features.
 
 ## Find a reply in progress
 
@@ -81,9 +81,19 @@ While a direct model works, Oracle shows thinking progress without saving its pr
 - **Local models** or **Ctrl+M** starts an installed model on this PC. **New local chat** in the menu uses the direct connection in Settings. Verify the selected endpoint before sending sensitive information.
 - Press **Enter** to send, **Shift+Enter** for another line and **Esc** to stop. **Ctrl+F** finds a message, **F11** enters focus mode and **Ctrl+Shift+P** opens quick actions. The welcome ring gently breathes while you are on Home. It pauses out of view and stays still when Windows animations are off or high contrast is on.
 
-## Delphi
+## Ask or Auto
 
-**Ctrl+D** opens the Delphi panel. While visible it reads CPU, GPU, memory, reply activity and model status from a paired computer named Delphi. The **Models** button opens model selection. Check the destination before sending. Starting a new chat alone does not switch the service model.
+The **Ask** button below the message box says who answers when a reply wants to change a file or run a program. **Ask** asks you every time. **Auto** lets Oracle do low-risk things by itself: small changes in folders you shared for editing and programs that only calculate. It still asks before it deletes, sends or runs anything else, and about anything that looks like trading or money. Then it says why. Press **Ctrl+Shift+A** to switch.
+
+The mode holds for all your devices and lives in the Oracle service, version 3.7 or later. Steps that nobody was asked about say **Allowed by Auto**. Auto can misjudge an action. You can undo folder changes for 7 days in the workspace, Mac or iPhone app.
+
+## Machines
+
+**Ctrl+D** opens **Machines**. Choose any Mac or PC you paired to see its CPU, GPU, memory, reply activity and model while the page is open. The **Models** button opens model selection. Check the destination before sending. Starting a new chat alone does not switch the service model.
+
+**Add a machine** finds Oracle on your network or takes an address, and asks for the six-digit code that the other machine shows. **Let another machine use this PC** shows such a code here. The code works for ten minutes and stops when you close the window. **Pause** keeps a machine in the list without using it. **Remove** forgets it on this PC.
+
+The Mac named Delphi has one more button for its startup settings.
 
 **Server mode** uses an optional one-shot helper on the Mac. Choose **Check status** first. Both modes set Oracle to start at login and request wakefulness while serving. Server mode hides the startup chat window. Interactive mode opens it. Changing the setting does not restart the computer, unload models, sign in to macOS or change system power policy.
 
