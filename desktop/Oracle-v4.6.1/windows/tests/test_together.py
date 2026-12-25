@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -492,6 +493,39 @@ async def test_a_document_a_reply_wrote_is_the_same_on_every_device(make_app, tm
         assert opened["title"] == "Page" and [v["n"] for v in opened["history"]] == [1]
         await phone("DELETE", f"/api/artifacts/{other['Id']}", {})
         assert await windows("documents", "", "") == []
+
+
+async def test_a_phone_is_let_in_and_out_from_windows(make_app, tmp_path):
+    async with everything(make_app, tmp_path, linked=False) as (mac, _pc, windows, page, phone):
+        [first] = await windows("devices")
+        assert (first["Name"], first["Kind"]) == ("Phone", "app") and first["Used"]
+        assert (await windows("remote"))["Mode"] == "off"
+
+        # A code made on Windows lets one more phone in.
+        made = await windows("phone-code")
+        assert made["Picture"] > 300 and made["Server"].startswith("http")
+        async with phone.http.post(phone.url + "/api/pair", headers=PHONE,
+                                   json={"code": made["Code"], "name": "Kitchen iPad", "kind": "app"}) as r:
+            assert r.status == 200, await r.text()
+            token = (await r.json())["token"]
+        other = Device(phone.http, phone.url, {**PHONE, "Authorization": f"Bearer {token}"})
+        assert await other("GET", "/api/chats") == []
+        ipad = next(d for d in await windows("devices") if d["Name"] == "Kitchen iPad")
+        await windows("rename-device", ipad["Id"], "Workshop iPad")
+        assert "Workshop iPad" in {d["name"] for d in await page("GET", "/api/devices")}
+        await windows("remove-device", ipad["Id"])
+        assert [d["Name"] for d in await windows("devices")] == ["Phone"]
+        async with phone.http.get(phone.url + "/api/chats", headers=other.headers) as r:
+            assert r.status == 401  # (signed out right away)
+
+        # A program that a model left running is seen everywhere, and Windows stops it.
+        assert await windows("programs") == []
+        command = f'& "{sys.executable}" -c "import time; time.sleep(60)"' if os.name == "nt" else f"{sys.executable} -c 'import time; time.sleep(60)'"
+        program = await mac.commands.start(command)
+        [seen] = await windows("programs")
+        assert seen["Id"] == program.id and (await phone("GET", "/api/programs"))["programs"][0]["running"]
+        await windows("stop-program", program.id)
+        assert not program.running and await windows("programs") == []
 
 
 @pytest.mark.parametrize("linked", [False, True])

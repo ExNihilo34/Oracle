@@ -268,10 +268,11 @@ public partial class MainWindow
         catch (UriFormatException) { return false; }
     }
 
-    void OpenReference(string address)
+    void OpenReference(string address) => OpenReference(address, this);
+    void OpenReference(string address, Window over)
     {
         if (exiting || !LinkTarget(address, out string target) ||
-            !Sheet.Confirm(this, "Open in your browser?", target, "Open")) return;
+            !Sheet.Confirm(over, "Open in your browser?", target, "Open")) return;
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
         catch { SetStatus("Could not open your browser.", true); }
     }

@@ -66,13 +66,13 @@ internal static partial class Knowledge
 
     internal static bool NoteId(string id) => id.Length is > 0 and <= 48 && id[0] != '-' && id.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
     internal static bool ShortId(string id) => id.Length is > 0 and <= 32 && id.All(char.IsAsciiHexDigitLower);
-    static JsonElement Field(JsonElement row, string key) => row.ValueKind == JsonValueKind.Object && row.TryGetProperty(key, out var value) ? value : default;
-    static string Text(JsonElement row, string key) => Field(row, key) is { ValueKind: JsonValueKind.String } value ? value.GetString()! : "";
-    static bool Yes(JsonElement row, string key) => Field(row, key).ValueKind == JsonValueKind.True;
+    internal static JsonElement Field(JsonElement row, string key) => row.ValueKind == JsonValueKind.Object && row.TryGetProperty(key, out var value) ? value : default;
+    internal static string Text(JsonElement row, string key) => Field(row, key) is { ValueKind: JsonValueKind.String } value ? value.GetString()! : "";
+    internal static bool Yes(JsonElement row, string key) => Field(row, key).ValueKind == JsonValueKind.True;
     static int Number(JsonElement row, string key) => Field(row, key) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out int n) && n > 0 ? n : 0;
-    static IEnumerable<JsonElement> List(JsonElement root, string key, int most) =>
+    internal static IEnumerable<JsonElement> List(JsonElement root, string key, int most) =>
         Field(root, key) is { ValueKind: JsonValueKind.Array } list ? list.EnumerateArray().Take(most).Where(row => row.ValueKind == JsonValueKind.Object) : [];
-    static string OneLine(string text, int most)
+    internal static string OneLine(string text, int most)
     {
         text = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         return text.Length <= most ? text : text[..(char.IsHighSurrogate(text[most - 2]) ? most - 2 : most - 1)] + "…";
@@ -122,11 +122,9 @@ internal static partial class Knowledge
         return [.. Of("waiting", false), .. Of("shown", true)];
     }
     // ("yesterday" in the middle of a sentence; a day's name keeps its capital)
-    internal static string WasDue(DateTimeOffset at, DateTimeOffset now)
-    {
-        string when = When(at, now);
-        return "It was due " + (when.StartsWith("To", StringComparison.Ordinal) || when.StartsWith("Yes", StringComparison.Ordinal) ? char.ToLowerInvariant(when[0]) + when[1..] : when);
-    }
+    internal static string Midway(string when) =>
+        when.StartsWith("To", StringComparison.Ordinal) || when.StartsWith("Yes", StringComparison.Ordinal) ? char.ToLowerInvariant(when[0]) + when[1..] : when;
+    internal static string WasDue(DateTimeOffset at, DateTimeOffset now) => "It was due " + Midway(When(at, now));
     // Due, and not closed anywhere yet. The oldest first.
     internal static OracleReminder[] Due(IEnumerable<OracleReminder> all) => [.. all.Where(r => r.Shown && !r.Seen).Reverse()];
     internal static OraclePersonality ReadPersonality(JsonElement root)

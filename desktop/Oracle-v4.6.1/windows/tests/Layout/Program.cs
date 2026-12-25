@@ -287,6 +287,7 @@ static class Layout
             CouncilChecks.Run(w, output);
             ProjectSheetChecks.Run(w, output);
             KnowledgeChecks.Run(w, output);
+            DevicesChecks.Run(w, output);
             ArtifactChecks.Run(w, output);
             ApprovalWorkflow.Run(output);
             StopReviewChecks.Run();

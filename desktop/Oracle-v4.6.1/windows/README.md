@@ -147,6 +147,16 @@ The Mac named Delphi has one more button for its startup settings.
 
 **Server mode** uses an optional one-shot helper on the Mac. Choose **Check status** first. Both modes set Oracle to start at login and request wakefulness while serving. Server mode hides the startup chat window. Interactive mode opens it. Changing the setting does not restart the computer, unload models, sign in to macOS or change system power policy.
 
+## Phones and running programs
+
+**Ctrl+Shift+P**, then **Phones and other devices…**, lets an iPhone, another phone or a tablet use this PC’s Oracle:
+
+- **Remote access** chooses how they reach it: through Tailscale, on your home Wi-Fi only, or not at all. If something else already uses this PC’s Tailscale address, the window says so and lets you keep both or replace it.
+- **Connect a phone** shows a code to scan or type. It works for ten minutes.
+- **Paired devices** lists who has access and when each was last used. **Rename** or **Remove** one there. A removed device needs a new code.
+
+**Ctrl+Shift+P**, then **Running programs…**, lists the servers and other programs that Oracle started in a chat and left running. **Stop** ends one. The entry is there while Oracle may run commands.
+
 ## Web and screen
 
 1. Choose **+ → Check screen control** to open **Models & tools**. Check this PC, choose an eligible vision model and run **Test model**. The PC and model have separate results. The model test uses a sample image and requires at least 7 of 9 targets. Enable screen control only after both pass. The screen-control approval overlay and emergency stop remain in effect.

@@ -65,6 +65,11 @@ public partial class MainWindow
                 (KnowledgeSheet.Personality, "Oracle’s personality…", "\uE77B", "system prompt behave tone instructions character")
             })
                 if (KnowledgeParts.Contains(part)) Add(title, icon, keywords, () => ShowKnowledge(part));
+        if (CanManageDevices)
+        {
+            Add("Phones and other devices…", "\uE8EA", "iphone ipad android pair code qr connect remote access tailscale wifi paired", ShowDevices);
+            if (toolsState?.Commands == true) Add("Running programs…", "\uE756", "server started stop process background commands", ShowPrograms);
+        }
         if (current.ProjectId != "" && !Busy && connected)
             Add("Project files and instructions…", "\uE8A5", "add upload document pdf knowledge edit prompt rename", () => ManageProject(current.ProjectId));
         if (CanChooseFolders)

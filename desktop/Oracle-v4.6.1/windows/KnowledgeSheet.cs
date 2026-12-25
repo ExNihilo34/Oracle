@@ -7,14 +7,11 @@ namespace OracleWindows;
 
 // What Oracle remembers, has learned, will remind of, and how it behaves. Notes, lessons and
 // reminders change at once, as on the other devices. The personality changes with Save.
-internal sealed class KnowledgeSheet : Sheet
+internal sealed class KnowledgeSheet : LiveSheet
 {
     internal const string Memory = "Memory", Learning = "Learning", Reminders = "Reminders", Personality = "Personality";
-    readonly OracleChats? chats;
     readonly string home;
-    readonly CancellationTokenSource lifetime = new();
     readonly WrapPanel tabs = new() { Margin = new Thickness(0, 0, 0, 6) };
-    readonly StackPanel page = new();
     readonly TextBox words = new()
     {
         MaxLength = Knowledge.MaxPersonality, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 260, MaxHeight = 330,
@@ -23,14 +20,11 @@ internal sealed class KnowledgeSheet : Sheet
     readonly CheckBox use = new() { Content = "Use this personality", Margin = new Thickness(0, 12, 0, 10) };
     OraclePersonality? personality;
     string open;
-    bool busy, closed;
 
     // parts: what this Oracle has. home: the machine whose chats are shown here, or "".
-    internal KnowledgeSheet(Window owner, OracleChats? chats, string[] parts, string home, string open) : base(owner, "What Oracle knows", "Save", 760)
+    internal KnowledgeSheet(Window owner, OracleChats? chats, string[] parts, string home, string open) : base(owner, chats, "What Oracle knows", "Save", 760)
     {
-        this.chats = chats; this.home = home; this.open = open;
-        Width = Math.Min(680, SystemParameters.WorkArea.Width - 30);
-        Dismiss.Content = "Close";
+        this.home = home; this.open = open;
         foreach (string part in parts)
         {
             var tab = new Button { Content = part, Style = (Style)FindResource("Quiet"), Tag = part, FontSize = 14, MinHeight = 34, Padding = new Thickness(13, 5, 13, 5), Margin = new Thickness(0, 0, 4, 4) };
@@ -38,7 +32,6 @@ internal sealed class KnowledgeSheet : Sheet
             tabs.Children.Add(tab);
         }
         AutomationProperties.SetName(tabs, "What to show");
-        AutomationProperties.SetName(page, "What Oracle knows");
         AutomationProperties.SetName(words, "Oracle’s personality");
         Body.Children.Add(tabs);
         Body.Children.Add(page);
@@ -46,12 +39,7 @@ internal sealed class KnowledgeSheet : Sheet
         use.Click += (_, _) => Enable();
         Mark();
         Loaded += (_, _) => { Dismiss.Focus(); Open(this.open); };
-        Closing += (_, e) =>
-        {
-            if (Unsaved && !busy && !Confirm(this, "Discard your changes?", "What you changed in Oracle’s personality will be lost.", "Discard")) { e.Cancel = true; return; }
-            closed = true;
-            lifetime.Cancel();
-        };
+        Closing += (_, e) => e.Cancel = Unsaved && !busy && !Confirm(this, "Discard your changes?", "What you changed in Oracle’s personality will be lost.", "Discard");
     }
 
     internal bool Unsaved => personality is { } was && home.Length == 0 && DialogResult != true &&
@@ -70,25 +58,11 @@ internal sealed class KnowledgeSheet : Sheet
         Apply.Visibility = open == Personality && home.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Enable();
     }
-    void Enable()
+    protected override void Enable()
     {
         Apply.IsEnabled = Unsaved && !busy;
-        page.IsEnabled = !busy;
+        base.Enable();
     }
-    void Say(string text) { Status.Foreground = ColorOf("Soft"); Status.Text = text; }
-
-    // One thing at a time. What went wrong is said in this window.
-    async Task Run(Func<CancellationToken, Task> work)
-    {
-        if (busy || closed || chats == null) return;
-        busy = true;
-        Enable();
-        try { await work(lifetime.Token); }
-        catch (Notice reason) { if (!closed) Warn(reason.Message); }
-        catch (Exception error) when (error is OperationCanceledException or ObjectDisposedException) { }
-        finally { busy = false; if (!closed) Enable(); }
-    }
-
     async void Open(string part)
     {
         if (busy || closed) return;
@@ -97,14 +71,10 @@ internal sealed class KnowledgeSheet : Sheet
         Say("");
         // What was typed there stays until it is saved or given up.
         if (part == Personality && Unsaved) { ShowPersonality(); return; }
-        page.Children.Clear();
-        page.Children.Add(Note("Loading…"));
-        bool shown = false;
-        await Run(async token => { await Load(token); shown = true; });
-        if (!shown && !closed) page.Children.Clear();
+        await First();
     }
 
-    async Task Load(CancellationToken token)
+    protected override async Task Load(CancellationToken token)
     {
         switch (open)
         {
@@ -113,85 +83,6 @@ internal sealed class KnowledgeSheet : Sheet
             case Reminders: Present(await chats!.Reminders(token)); break;
             default: Present(await chats!.Personality(token)); break;
         }
-    }
-
-    // Does it, says so, and shows how things are now.
-    async void Change(string done, Func<CancellationToken, Task> work)
-    {
-        bool worked = false;
-        // The rows are drawn anew. The keyboard stays on the button with the same name, if it is still there.
-        string focused = Keyboard() is Button { IsVisible: true } button && page.IsAncestorOf(button) ? NameOf(button) : "";
-        await Run(async token =>
-        {
-            Say("Saving…");
-            await work(token);
-            worked = true;
-        });
-        if (closed) return;
-        string problem = worked ? "" : Status.Text;
-        await Run(async token => { await Load(token); if (closed) return; if (worked) Say(done); else if (problem.Length > 0) Warn(problem); });
-        if (closed || Keyboard() is { IsVisible: true }) return;
-        if (focused.Length == 0 || Buttons(page).FirstOrDefault(b => NameOf(b) == focused)?.Focus() != true) Dismiss.Focus();
-    }
-    static string NameOf(Button button) => AutomationProperties.GetName(button) is { Length: > 0 } name ? name : button.Content as string ?? "";
-    internal static IEnumerable<Button> Buttons(DependencyObject root) => LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>()
-        .SelectMany(child => child is Button button ? [button] : Buttons(child));
-    static UIElement? Keyboard() => System.Windows.Input.Keyboard.FocusedElement as UIElement;
-
-    TextBlock Heading(string text)
-    {
-        var line = Note(text, 15, "Ink");
-        line.FontWeight = FontWeights.SemiBold;
-        line.Margin = new Thickness(0, 16, 0, 3);
-        return line;
-    }
-    Button Link(string text, Action run)
-    {
-        var button = ActionButton(text, (_, _) => run());
-        button.Style = (Style)FindResource("Quiet");
-        button.Foreground = ColorOf("Mint");
-        button.Margin = new Thickness(0);
-        button.HorizontalAlignment = HorizontalAlignment.Left;
-        return button;
-    }
-    CheckBox Switch(string text, bool on, Action<bool> run)
-    {
-        var box = new CheckBox { Content = text, IsChecked = on, Margin = new Thickness(0, 10, 0, 0) };
-        box.Click += (_, _) => run(box.IsChecked == true);
-        return box;
-    }
-    Border Row(string title, string line, string color, params (string Text, string Name, Action Run)[] tools)
-    {
-        var row = new DockPanel();
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (text, name, run) in tools)
-        {
-            bool icon = text.Length == 1;
-            var button = new Button
-            {
-                Style = (Style)FindResource("Quiet"), Content = text, FontSize = icon ? 14 : 13, MinWidth = 34, MinHeight = 32,
-                Padding = new Thickness(icon ? 7 : 9, 4, icon ? 7 : 9, 4), Foreground = ColorOf(icon ? "Soft" : "Mint")
-            };
-            if (icon) { button.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"); button.ToolTip = name; }
-            AutomationProperties.SetName(button, name + ": " + title);
-            button.Click += (_, _) => run();
-            buttons.Children.Add(button);
-        }
-        DockPanel.SetDock(buttons, Dock.Right);
-        row.Children.Add(buttons);
-        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        foreach (var part in new[] { Note(title, 14, "Ink"), line.Length > 0 ? Note(line, 12, color) : null })
-        {
-            if (part == null) continue;
-            part.Margin = new Thickness(0);
-            texts.Children.Add(part);
-        }
-        row.Children.Add(texts);
-        return new Border
-        {
-            Child = row, Background = ColorOf("Panel"), BorderBrush = ColorOf("Subtle"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10), Padding = new Thickness(13, 8, 7, 8), Margin = new Thickness(0, 4, 0, 3)
-        };
     }
 
     internal void Present(OracleMemory now)

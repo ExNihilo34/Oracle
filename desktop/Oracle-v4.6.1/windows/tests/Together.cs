@@ -122,6 +122,13 @@ static partial class Tests
                 case "personality": return await chats.Personality(token);
                 case "save-personality": return await chats.SavePersonality(await chats.Personality(token), id, line[2] == "on", token);
                 case "set-knowledge": await chats.SetKnowledge(id, id == "selfImprove" ? line[2] : line[2] == "on", token); return true;
+                case "programs": return (await tools.Load(token)).Commands ? await chats.Programs(token) : null;
+                case "stop-program": await chats.StopProgram(id, token); return true;
+                case "devices": return await chats.PairedDevices(token);
+                case "rename-device": await chats.RenameDevice(id, line[2], token); return true;
+                case "remove-device": await chats.RemoveDevice(id, token); return true;
+                case "remote": return await chats.Remote(token);
+                case "phone-code": var made = await chats.NewPhoneCode(token); return new { made.Code, made.Server, Picture = made.Picture.Length };
                 case "new-project": return (await chats.CreateProject(id, token)).Id;
                 case "project": return await chats.ProjectDetails(id, token);
                 case "add-file": return await chats.AddProjectFile(id, line[2], token);

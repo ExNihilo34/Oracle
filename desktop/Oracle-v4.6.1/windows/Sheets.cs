@@ -63,7 +63,7 @@ internal class Sheet : Window
         {
             Text = title switch {
                 "Settings" => "\uE713", "Session monitor" => "\uE9D9", "Machines" or "Add a machine" or "Let another machine use this PC" => "\uE772",
-                "Review web search" => "\uE774", "Review file text" or "Text of this file" or "Document" or "Documents" => "\uE8A5", "Rename chat" => "\uE8AC",
+                "Review web search" => "\uE774", "Review file text" or "Text of this file" or "Document" or "Documents" => "\uE8A5", "Rename chat" or "Rename device" => "\uE8AC", "Phones and other devices" => "\uE8EA", "Running programs" => "\uE756",
                 "Folders for this chat" or "What may Oracle do here?" => "\uE8B7", "Thinking" => "\uE945", "What Oracle knows" => "\uE8F1", "Add a note" or "Edit note" or "Add a lesson" or "Edit lesson" => "\uE70F", "Council" or "Council seats" => "\uE902", "Project" => "\uE8B7", "Permissions" => "\uEA18", "Local models" => "\uE950", "Find in this chat" => "\uE721", _ => "\uE946"
             },
             FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
@@ -123,7 +123,7 @@ internal sealed class NameSheet : Sheet
 {
     readonly TextBox title = new() { MaxLength = 110 };
     internal string Result => title.Text.Trim();
-    internal NameSheet(Window owner, string initial, bool project = false) : base(owner, project ? "Create project" : "Rename chat", project ? "Create" : "Rename", 345)
+    internal NameSheet(Window owner, string initial, bool project = false, string what = "Rename chat") : base(owner, project ? "Create project" : what, project ? "Create" : "Rename", 345)
     {
         title.Text = initial;
         Field(project ? "Project name" : "New title", title);
