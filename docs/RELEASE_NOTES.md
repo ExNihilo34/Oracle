@@ -28,6 +28,15 @@ and manages a project's files.**
   message with "Compute error" until you loaded it again. Now Oracle does that by itself and finishes the
   reply. If the memory runs out again right away, it says so instead of trying forever.
 
+* **Commands work with the models you download on a Mac.** They ran with 8K of context, too little for
+  Oracle's tools, and 16K was refused as "more than this model takes". Now a Mac starts them with 16K, the
+  Context button offers what the model really takes, and when the room is too small, Oracle says so and what
+  to choose.
+* **Oracle always closes.** On a Mac, a question from macOS that nobody had answered could keep Oracle from
+  quitting, and with it an update from being installed.
+* **Oracle keeps learning.** Deleting a chat at the wrong moment could stop it from saving new memories until
+  the next start.
+
 ## Permission questions you can read
 
 * **A question is always shown.** Some requests came up as "cannot be shown safely", with nothing to decide
