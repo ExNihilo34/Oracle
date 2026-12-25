@@ -1993,8 +1993,10 @@ def needed_bytes(size_bytes: int) -> int:
 def fits_mac_alone(size_bytes: int, hw: Hardware) -> bool:
     """A Mac whose GPU share holds the model with a short context (16K), though not with the usual
     spare room: it runs there by itself, and about three times as fast as with memory borrowed from
-    another machine (Gemma 4 E4B BF16 on a 24 GB MacBook Air, 2026-12-25)."""
-    return bool(_num(size_bytes)) and _is_mac(hw) and _best_gpu_vram(hw) >= size_bytes + _TIGHT_EXTRA
+    another machine (Gemma 4 E4B BF16 on a 24 GB MacBook Air, 2026-12-25). The room next to it grows
+    with the model (+5%), as its context does."""
+    size = _num(size_bytes)
+    return bool(size) and _is_mac(hw) and _best_gpu_vram(hw) >= size * 1.05 + _TIGHT_EXTRA
 
 
 def fit_verdict(size_bytes: int, moe: bool, hw: Hardware, lent_bytes: int = 0) -> tuple[str, str]:
