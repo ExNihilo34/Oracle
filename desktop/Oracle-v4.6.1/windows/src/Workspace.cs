@@ -52,6 +52,8 @@ internal sealed record Turn(string Role, string Text, string Model = "", bool Pa
     // reply, although it says so"). The person has to see these: they correct what the reply says.
     [System.Text.Json.Serialization.JsonIgnore] internal string Ended { get; init; } = "";
     [System.Text.Json.Serialization.JsonIgnore] internal string[] Notes { get; init; } = [];
+    // Documents this reply wrote, as the service keeps them.
+    [System.Text.Json.Serialization.JsonIgnore] internal ArtifactLink[] Made { get; init; } = [];
 }
 // Index counts from 0, the oldest.
 internal sealed record MessageVersion(string MessageId, int Index, int Count);

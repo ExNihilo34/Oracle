@@ -44,6 +44,8 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     internal string[]? Levels { get; init; }
     // Several models can work on a reply together (a service since 2.3).
     internal bool Council { get; init; }
+    // Replies can write documents that are kept with their versions.
+    internal bool Artifacts { get; init; }
     // What Oracle knows, as far as this service has it, in the order it is shown.
     internal string[] Knows { get; init; } = [];
     // The machine whose chats are shown here, or "". Its settings count when a reply is written.
@@ -219,6 +221,7 @@ internal sealed class ServiceToolsApi : IDisposable
             Voice = VoiceStatus.Read(status),
             Levels = Has("effort") ? ThinkingLevels.Offered(selected) : null,
             Council = Has("council"),
+            Artifacts = Has("artifacts"),
             Knows = [.. new[] { ("Memory", "memory"), ("Learning", "lessons"), ("Reminders", "ownTools"), ("Personality", "lessons") }.Where(k => Has(k.Item2)).Select(k => k.Item1)],
             Home = Label(sync, "state") != "linked" ? "" : Label(sync, "name", 120) is { Length: > 0 } name ? name : "another machine"
         };

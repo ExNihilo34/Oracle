@@ -448,6 +448,12 @@ public partial class MainWindow
                 council.Click += (_, _) => ChooseCouncil();
                 menu.Items.Add(council);
             }
+            if (toolsState?.Artifacts == true)
+            {
+                var made = new MenuItem { Header = "Documents…", Padding = new Thickness(8), IsEnabled = CanShowArtifacts, ToolTip = "Documents, pages and programs that Oracle wrote as something to keep" };
+                made.Click += (_, _) => ShowArtifacts();
+                menu.Items.Add(made);
+            }
             if (KnowledgeParts is { Length: > 0 } parts)
             {
                 var knows = new MenuItem

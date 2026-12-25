@@ -111,6 +111,12 @@ The first time, Oracle asks before it downloads what it needs. Speech is underst
 
 Open a project and choose **Files and instructions…**. Change its name, description and instructions, and add files with the button or by dropping them on the window. The window shows how much of the files the model reads. Choose a file to read it, save a copy or remove it. If another device changed a text meanwhile, Oracle keeps that one and tells you.
 
+## Documents Oracle wrote
+
+Ask for something worth keeping, such as a plan, a web page or a program, and the reply shows it as a card with its title. Choose **Open** to read it, step through its versions, copy it or **Save a copy…**. Ask for a change and the same document gets a new version. A page or drawing is shown as its code. Save a copy to open it in your browser.
+
+**+ → Documents…** lists what was written in this chat, in its project, or everywhere. Deleting a document removes it on every device; the text stays in the chat.
+
 ## What Oracle knows
 
 **+ → What Oracle knows…** (or **Ctrl+Shift+P** and a few letters of what you look for) opens one window with four parts:

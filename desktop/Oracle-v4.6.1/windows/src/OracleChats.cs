@@ -357,7 +357,8 @@ internal sealed partial class OracleChats : IDisposable
             Activity = role == "assistant" && !Flag(row, "pending") ? ReplyActivity.Parse(row, council == null) : null,
             Council = council,
             Ended = role == "assistant" ? EndedWhy(Text(row, "error")) : "",
-            Notes = role == "assistant" && !Flag(row, "pending") ? NotesOf(row) : []
+            Notes = role == "assistant" && !Flag(row, "pending") ? NotesOf(row) : [],
+            Made = role == "assistant" && !Flag(row, "pending") ? Artifacts.Links(row) : []
         };
     }
     // The service writes its reasons for the person: out of memory, no model, a lost machine.

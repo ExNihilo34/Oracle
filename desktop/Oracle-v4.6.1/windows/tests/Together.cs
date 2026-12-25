@@ -88,6 +88,10 @@ static partial class Tests
                     var seat = CouncilSeats.Another(lineup.Seats) with { Model = line[2], Instructions = line[3] };
                     var kept = await chats.SaveCouncilSeats(setup, lineup with { Seats = [.. lineup.Seats, seat] }, setup.Pace, token);
                     return kept.Lineups[id].Seats;
+                case "made": return (await chats.Chat(id, token)).Turns[^1].Made;
+                case "documents": return await chats.ListArtifacts(id, line[2], token);
+                case "document": return await chats.Artifact(id, token);
+                case "delete-document": await chats.DeleteArtifact(id, token); return true;
                 case "knows": return (await tools.Load(token)).Knows;
                 case "memory": return await chats.Memory(token);
                 case "note": return await chats.MemoryNote(id, token);

@@ -6,5 +6,6 @@
     <Nullable>enable</Nullable>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../src/*.cs" /><Compile Include="../OracleService.cs" /><Compile Remove="Layout/**" /></ItemGroup>
+  <ItemGroup><Compile Include="../src/*.cs" /><Compile Include="../OracleService.cs" /><Compile Remove="Layout/**" />
+    <EmbeddedResource Include="../../../../tests/fixtures/artifact_cases.json" LogicalName="artifact_cases.json" /></ItemGroup>
 </Project>

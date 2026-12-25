@@ -54,6 +54,8 @@ public partial class MainWindow
             Add("Thinking level…", "\uE945", "effort reasoning think harder faster off low medium high", ChooseThinking);
         if (CanChooseFolders && toolsState?.Council == true)
             Add("Council for this chat…", "\uE902", "several models together merge review debate route triumvirate magi seats vote", ChooseCouncil);
+        if (CanShowArtifacts)
+            Add("Documents Oracle wrote…", "\uE8A5", "artifacts library pages programs files versions save download made", ShowArtifacts);
         if (CanShowKnowledge)
             foreach (var (part, title, icon, keywords) in new[]
             {

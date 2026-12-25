@@ -107,8 +107,9 @@ public partial class MainWindow
             if (old.Activity is not { } left || incoming.Activity is not { } right ||
                 !left.Steps.AsSpan().SequenceEqual(right.Steps) || (left with { Steps = right.Steps }) != right) return false;
         }
-        if (!old.MorePhotos.AsSpan().SequenceEqual(incoming.MorePhotos) || !old.Notes.AsSpan().SequenceEqual(incoming.Notes)) return false;
-        return (old with { Sources = incoming.Sources, Activity = incoming.Activity, MorePhotos = incoming.MorePhotos, Notes = incoming.Notes }) == incoming;
+        if (!old.MorePhotos.AsSpan().SequenceEqual(incoming.MorePhotos) || !old.Notes.AsSpan().SequenceEqual(incoming.Notes) ||
+            !old.Made.AsSpan().SequenceEqual(incoming.Made)) return false;
+        return (old with { Sources = incoming.Sources, Activity = incoming.Activity, MorePhotos = incoming.MorePhotos, Notes = incoming.Notes, Made = incoming.Made }) == incoming;
     }
 
     void ShowSharedSnapshot(OracleChat snapshot, bool first, ref LiveReply? live)
@@ -627,7 +628,7 @@ public partial class MainWindow
         }
         else
         {
-            AddFormatted(content, turn.Text, new FormatBudget());
+            AddReply(content, turn);
         }
         if (turn.Sources is { Length: > 0 })
         {

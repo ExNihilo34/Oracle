@@ -365,6 +365,33 @@ async def test_a_council_chosen_on_windows_answers_on_every_device(make_app, tmp
 
 
 @pytest.mark.parametrize("linked", [False, True])
+async def test_a_document_a_reply_wrote_is_the_same_on_every_device(make_app, tmp_path, linked):
+    async with everything(make_app, tmp_path, linked=linked) as (_mac, _pc, windows, page, phone):
+        await page("PUT", "/api/settings", {"artifacts": True})
+        chat = await windows("create")
+        for thing in ("tent", "stove"):
+            assert await windows("send", chat, f"mock:artifact {thing}")
+            assert not (await windows("sent"))["Pending"]
+        listed, other = await windows("made", chat)
+        assert (listed["Title"], listed["Version"], listed["Kind"], listed["At"]) == ("Packing list", 2, "markdown", 0)
+        assert (other["Title"], other["Version"], other["Kind"], other["At"]) == ("Page", 1, "html", 1)
+        noted = (await last_message(phone, chat))["artifacts"]
+        assert [(a["id"], a["version"]) for a in noted] == [(listed["Id"], 2), (other["Id"], 1)]
+        # The same list everywhere, with both versions, also after one was written by hand on the page.
+        assert {d["Id"] for d in await windows("documents", chat, "")} == {listed["Id"], other["Id"]}
+        assert {d["Id"] for d in await windows("documents", "", "")} == {listed["Id"], other["Id"]}
+        assert [v["Content"] for v in (await windows("document", listed["Id"]))["History"]] == [
+            "# Packing list\n- tent", "# Packing list\n- stove"]
+        await page("POST", f"/api/artifacts/{listed['Id']}/versions", {"content": "# Packing list\n- nothing"})
+        assert (await windows("document", listed["Id"]))["History"][-1]["Content"] == "# Packing list\n- nothing"
+        # Deleted on Windows: gone everywhere, and the reply still has its text.
+        await windows("delete-document", listed["Id"])
+        assert [a["id"] for a in (await phone("GET", f"/api/artifacts?chat={chat}"))["artifacts"]] == [other["Id"]]
+        assert "ok" not in await windows.ask("document", listed["Id"])
+        assert "- stove" in (await last_message(phone, chat))["content"]
+
+
+@pytest.mark.parametrize("linked", [False, True])
 async def test_what_oracle_knows_is_the_same_on_every_device(make_app, tmp_path, linked):
     async with everything(make_app, tmp_path, linked=linked) as (mac, pc, windows, _page, phone):
         assert await windows("knows") == ["Memory", "Learning", "Reminders", "Personality"]
