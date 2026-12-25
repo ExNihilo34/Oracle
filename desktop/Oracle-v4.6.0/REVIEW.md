@@ -1,6 +1,6 @@
-# Oracle 4.5.0 verification
+# Oracle 4.6.0 verification
 
-The 4.5.0 checks run on a Windows machine at GitHub for every change (`.github/workflows/windows-app.yml`): the core suite, the interface tests, the Delphi helper tests, the published program's offline start and the package. New in this version:
+The 4.6.0 checks run on a Windows machine at GitHub for every change (`.github/workflows/windows-app.yml`): the core suite, the interface tests, the Delphi helper tests, the published program's offline start and the package. New in this version:
 
 - `LiveReplyChecks` runs a reply in a window that is never shown: the words change and are typed, the clock counts, uneven pieces of text become an even flow of letters, and a finished reply is complete within a second. With Windows animations off, everything appears at once.
 - The Ask or Auto button fits at 478 and 1,280 pixels, says what an older service needs and never shows Auto while the service can't be reached.
@@ -9,7 +9,7 @@ The 4.5.0 checks run on a Windows machine at GitHub for every change (`.github/w
 - The folder, folder access and thinking windows are rendered and checked offscreen.
 - The service's own tests cover the rules of Auto and requests that wait for an answer.
 
-Results below are from earlier versions unless they name 4.5.0.
+Results below are from earlier versions unless they name 4.6.0.
 
 ## Earlier: 4.4.0
 

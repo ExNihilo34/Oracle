@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 
 from oracle import APP_ID
 from oracle import council as council_mod
+from oracle.risks import MAX_LIST_CHARS
 from oracle.schema import SPEAK_SPEEDS, SPEAK_VOICE_IDS, TALK_MODES, VOICE_DEVICES, VOICE_LANGUAGES, VOICE_QUALITIES
 
 log = logging.getLogger(__name__)
@@ -221,10 +223,14 @@ def default_settings() -> dict[str, Any]:
         # Folders (Oracle 2.4): what Oracle asks about before the model changes files: "changes"
         # (changing, moving or deleting a file that exists) or "deletes" (only deleting). Only the PC.
         "folderAsk": "changes",
-        # Who answers when a reply asks before a folder change or a program (Oracle 3.7): "ask" (always
-        # the person) or "auto" (oracle.autopilot says yes where little can go wrong, and asks about
-        # the rest). Any paired device may change it, as any may answer the questions themselves.
+        # Who answers when a reply asks before an action (Oracle 3.7, oracle.autopilot): "ask" (the
+        # person), "auto" (the person only about the actions with the highest risk) or "bypass"
+        # (nobody, but for money and the list below). Any paired device may change it, as any may
+        # answer the questions themselves.
         "approvalMode": "ask",
+        # What the person is always asked about, in every mode (Oracle 3.8): programs, folders or
+        # words with commas between, such as "Broker bot, D:\\Ledger".
+        "alwaysAsk": "",
         # Oracle's own tools (Oracle 2.6, oracle.tools.own): every ordinary chat has them.
         "tellTime": True,  # each message tells the model the date and time it was sent
         "chatSearch": True,  # the model can search earlier chats
@@ -317,7 +323,7 @@ CHOICES = _CHOICES = {
     "engineBackend": ("auto", "cuda", "vulkan", "cpu", "hip", "sycl", "custom"),
     "screenConfirm": ("each",),
     "folderAsk": ("changes", "deletes"),
-    "approvalMode": ("ask", "auto"),
+    "approvalMode": ("ask", "auto", "bypass"),
     "rainStrength": ("quiet", "full"),
     "voiceQuality": VOICE_QUALITIES,
     "voiceLanguage": VOICE_LANGUAGES,
@@ -334,6 +340,13 @@ CHOICES = _CHOICES = {
     "shareWork": ("off", "same", "any"),
 }
 MAX_LOCATION_PLACE = 120
+
+
+def clean_always_ask(value: object) -> str | None:
+    """The setting alwaysAsk as it is stored (one line, commas between), or None when it can't be one."""
+    if not isinstance(value, str) or len(value) > MAX_LIST_CHARS:
+        return None
+    return ", ".join(part for part in (" ".join(p.split()) for p in re.split(r"[,;\n]", value)) if part)
 
 
 def clean_location_place(value: object) -> str | None:
@@ -402,6 +415,7 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
         s["screenKeepDays"] = d["screenKeepDays"]
     s["searxngUrl"] = clean_searxng_url(s["searxngUrl"]) or ""
     s["locationPlace"] = clean_location_place(s["locationPlace"]) or ""
+    s["alwaysAsk"] = clean_always_ask(s["alwaysAsk"]) or ""
     s["councilLineups"] = council_mod.clean_lineups(s["councilLineups"])
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
     # Per-model settings: an object of objects (an entry of any other kind is dropped).

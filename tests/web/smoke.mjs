@@ -6374,36 +6374,54 @@ async function ownPart(browser, base, P) {
     await waitReplyDone(page);
   });
 
-  await step(page, P, 'own: Auto is switched on in the "+" menu after it says what it does, and shows as a pill', async () => {
+  // Opens the "Permissions" dialog from the "+" menu.
+  const permissions = async () => {
     await tap(page.locator('.composer .attach-btn'));
-    const autoRow = page.locator('.tools-menu .tool-row', { hasText: 'Low-risk actions without asking' });
-    await autoRow.waitFor();
-    assert(await autoRow.getAttribute('aria-checked') === 'false', 'Auto is on before anyone switched it on');
-    await shot(page, S, '4b-auto-row');
-    await tap(autoRow);
-    const dialog = page.locator('.dialog[role="alertdialog"]');
-    await dialog.waitFor();
-    assert((await dialog.innerText()).includes('trading or money'), 'the question does not say what is always asked');
-    await shot(page, S, '4c-auto-ask');
-    await tap(dialog.getByRole('button', { name: 'Turn on Auto' }));
-    await until(async () => (await api('GET', '/api/status')).approvals?.mode === 'auto', 'the PC to switch to Auto');
-    await page.locator(`.tool-pills .tool-pill.${phone ? 'only-phone' : 'only-desktop'}:has(svg)`).first().waitFor();
-  });
-
-  await step(page, P, 'own: Auto runs a plain calculation without a question and says so', async () => {
+    const row = page.locator('.tools-menu .tool-row', { hasText: 'Permissions' });
+    await row.waitFor();
+    return row;
+  };
+  const dialog = page.locator('.perm-dialog');
+  const choice = (name) => dialog.locator(`[role="radio"][data-value="${name.toLowerCase()}"]`);
+  const pillOff = (name) => page.getByRole('button', { name: phone ? `${name} is on. Turn off` : `Turn off ${name}` });
+  // Sends a message and says whether the reply asked anything.
+  const asks = async (text) => {
     const seen = page.evaluate(() => new Promise((resolve) => {
       let asked = false;
       const look = setInterval(() => {
         const last = [...document.querySelectorAll('.msg-assistant')].at(-1);
         if (last?.querySelector('.step-actions button')) asked = true;
-        if (last?.querySelector('.msg-actions:not([hidden])') && last.innerText.includes('Auto allowed')) { clearInterval(look); resolve(asked); }
+        if (last?.querySelector('.msg-actions:not([hidden])') && last.innerText.includes('without asking')) { clearInterval(look); resolve(asked); }
       }, 30);
     }));
-    await sendMessage(page, 'Please calculate the days again');
-    assert(await seen === false, 'Auto asked about a plain calculation');
+    seen.catch(() => {}); // (the message may not get sent: then that is the failure to report)
+    await sendMessage(page, text);
+    return seen;
+  };
+
+  await step(page, P, 'own: Permissions in the "+" menu offers Ask, Auto and Bypass and says what each does; Auto shows as a pill', async () => {
+    const row = await permissions();
+    assert((await row.innerText()).includes('Ask'), 'the row does not say that Oracle asks');
+    await shot(page, S, '4b-permissions-row');
+    await tap(row);
+    await dialog.waitFor();
+    assert(await choice('Ask').getAttribute('aria-checked') === 'true', 'the dialog does not start at Ask');
+    assert(await dialog.getByRole('radio').count() === 3, 'there are not three choices');
+    await tap(choice('Auto'));
+    assert((await dialog.innerText()).includes('trading or money'), 'the dialog does not say what is always asked');
+    await shot(page, S, '4c-permissions-auto');
+    const box = await dialog.boundingBox();
+    assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height, `the dialog does not fit: ${JSON.stringify(box)}`);
+    await tap(dialog.getByRole('button', { name: 'Turn on Auto' }));
+    await until(async () => (await api('GET', '/api/status')).approvals?.mode === 'auto', 'the PC to switch to Auto');
+    await pillOff('Auto').waitFor();
+  });
+
+  await step(page, P, 'own: Auto runs a plain calculation without a question and says so', async () => {
+    assert(await asks('Please calculate the days again') === false, 'Auto asked about a plain calculation');
     await waitReplyDone(page);
     await openWorkRow(page);
-    assert((await lastAssistant(page).locator('.step-auto').innerText()).trim() === 'Allowed by Auto', 'the step does not say that Auto allowed it');
+    assert((await lastAssistant(page).locator('.step-auto').innerText()).trim() === 'Went ahead without asking', 'the step does not say that nobody was asked');
     await shot(page, S, '4d-auto-ran');
   });
 
@@ -6411,13 +6429,43 @@ async function ownPart(browser, base, P) {
     await sendMessage(page, 'Calculate it once more, but ask me before you run anything');
     const why = lastAssistant(page).locator('.step-why');
     await why.waitFor({ timeout: 15000 });
-    assert((await why.innerText()) === 'Auto is asking because a message in this chat sets a limit on changes.', `the reason reads “${await why.innerText()}”`);
+    assert((await why.innerText()) === 'Oracle is asking because a message in this chat sets a limit.', `the reason reads “${await why.innerText()}”`);
     await shot(page, S, '4e-auto-why');
     await tap(lastAssistant(page).locator('.step-actions').getByRole('button', { name: 'Don’t run' }));
     await waitReplyDone(page);
-    await tap(page.getByRole('button', { name: phone ? 'Auto is on. Turn off' : 'Turn off Auto' }));
+    await tap(pillOff('Auto'));
     await until(async () => (await api('GET', '/api/status')).approvals?.mode === 'ask', 'the PC to ask again');
     await page.waitForFunction(() => !document.querySelector('.tool-pills .tool-pill'));
+  });
+
+  await step(page, P, 'own: Bypass warns first, then goes ahead without asking; the list of what is always asked about is kept', async () => {
+    await tap(await permissions());
+    await dialog.waitFor();
+    await tap(choice('Bypass'));
+    assert((await dialog.innerText()).includes('without asking'), 'the dialog does not warn');
+    await shot(page, S, '4f-permissions-bypass');
+    await tap(dialog.getByRole('button', { name: 'Cancel' }));
+    assert((await api('GET', '/api/status')).approvals.bypass === false, 'Bypass is on although the person cancelled');
+    await tap(await permissions());
+    await tap(choice('Bypass'));
+    await tap(dialog.getByRole('button', { name: 'Bypass permissions' }));
+    await until(async () => (await api('GET', '/api/status')).approvals?.bypass === true, 'the PC to switch to Bypass');
+    await pillOff('Bypass').waitFor();
+    assert(await asks('Please calculate it, but ask me before you run anything') === false, 'Bypass asked about a calculation');
+    await waitReplyDone(page);
+    await shot(page, S, '4g-bypass-ran');
+    await tap(await permissions());
+    await dialog.getByLabel('Always ask about').fill('Broker bot, December');
+    await tap(dialog.getByRole('button', { name: 'Save' }));
+    await until(async () => (await api('GET', '/api/status')).approvals?.alwaysAsk === 'Broker bot, December', 'the PC to keep the list');
+    await tap(await permissions());
+    assert(await dialog.getByLabel('Always ask about').inputValue() === 'Broker bot, December', 'the dialog does not show the list again');
+    await shot(page, S, '4h-permissions-list');
+    await tap(dialog.getByRole('button', { name: 'Cancel' }));
+    await tap(pillOff('Bypass'));
+    await until(async () => (await api('GET', '/api/status')).approvals?.mode === 'ask', 'the PC to ask again');
+    await page.waitForFunction(() => !document.querySelector('.tool-pills .tool-pill'));
+    await api('PUT', '/api/approvals', { alwaysAsk: '' });
   });
 
   await step(page, P, 'own: a reminder is set, comes due in the chat and in a notice that stays, and is closed', async () => {

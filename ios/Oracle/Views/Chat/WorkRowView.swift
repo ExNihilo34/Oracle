@@ -210,7 +210,7 @@ private struct StepLine: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 26)
             }
-            let why = AutoMode.asking(step)
+            let why = Permissions.asking(step)
             if !why.isEmpty {
                 Text(verbatim: why)
                     .font(.footnote)
@@ -219,7 +219,7 @@ private struct StepLine: View {
                     .padding(.leading, 26)
             }
             if step.auto {
-                Label(AutoMode.allowed, systemImage: "checkmark.shield")
+                Label(Permissions.allowed, systemImage: "checkmark.shield")
                     .font(.footnote)
                     .foregroundStyle(Theme.accent)
                     .padding(.leading, 26)

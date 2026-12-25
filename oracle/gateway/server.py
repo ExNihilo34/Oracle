@@ -2288,11 +2288,15 @@ class _Api:
         return _ok()
 
     async def set_approvals(self, request: web.Request) -> web.Response:
-        """Ask or Auto (Oracle 3.7). Any paired device may choose, as any may answer the questions."""
-        mode = (await read_json_object(request, MAX_JSON_BODY)).get("mode")
-        if mode not in ("ask", "auto"):
-            raise UserError("“mode” must be “ask” or “auto”.", 400)
-        return json_response(await self.backend.set_approvals(mode))
+        """Ask, Auto or bypass (Oracle 3.7 and 3.8), and what is always asked about. Any paired device
+        may choose, as any may answer the questions."""
+        body = await read_json_object(request, MAX_JSON_BODY)
+        mode, always_ask = body.get("mode"), body.get("alwaysAsk")
+        if mode not in ("ask", "auto", "bypass") and not (mode is None and always_ask is not None):
+            raise UserError("“mode” must be “ask”, “auto” or “bypass”.", 400)
+        if always_ask is not None and not isinstance(always_ask, str):
+            raise UserError("“alwaysAsk” must be text.", 400)
+        return json_response(await self.backend.set_approvals(mode, always_ask))
 
     async def undo_change(self, request: web.Request) -> web.Response:
         change_id = request.match_info.get("change", "")

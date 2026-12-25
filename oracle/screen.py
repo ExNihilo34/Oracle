@@ -62,7 +62,8 @@ from typing import Any, NamedTuple, Protocol
 
 from PIL import Image, ImageDraw, ImageFont
 
-from oracle import winsys
+from oracle import risks, winsys
+from oracle.autopilot import Autopilot
 from oracle.schema import UserError
 from oracle.tools import ToolContext, ToolResult, ToolSpec, clean_name, defang
 
@@ -1564,7 +1565,8 @@ class ScreenController:
                  names: Callable[[], Collection[str]] = lambda: (),
                  ports: Callable[[], Collection[int]] = lambda: (),
                  clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep) -> None:
+                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep, auto: Autopilot | None = None) -> None:
+        self.auto = auto  # the mode the person chose, which may answer in their place (Oracle 3.8)
         self.backend = backend
         self._settings = settings
         self._state = state
@@ -1973,6 +1975,7 @@ class ScreenSession:
         # in that chat (``answer``), since nobody may be sitting here; the bar and its keys work
         # as always for whoever is.
         self.remote = clean_name(remote, 60)
+        self.auto = None if remote else controller.auto  # (that chat's own machine decides: oracle.reach)
         self._ask_id = ""
         self._chat_answer = ""
         self.backend = controller.backend
@@ -2280,11 +2283,18 @@ class ScreenSession:
         if verdict.kind == "error":
             return ToolResult(verdict.text, ok=False, invalid=True, error=verdict.text)
 
-        # Rule 17: ask on the bar.
+        # Rule 17: ask on the bar, unless the mode the person chose goes ahead.
         app_name, app_path = "", ""
         if action.kind == "open_app":
             app_name, app_path, _ = match_app(action.text, self._apps or {})
-        answer = await self._ask(action, target, foreground, point, verdict.risky, ctx, app_name)
+        risk, auto = self._risk(action, target if point else foreground, app_name), self.auto
+        judged = auto.judge(risk, ctx.user_texts) if auto is not None and auto.on else None
+        if judged is not None and judged.allow:
+            ctx.update_step(auto=True)
+            answer = "allow"
+        else:
+            answer = await self._ask(action, target, foreground, point, verdict.risky, ctx, app_name,
+                                     {"risk": risk or "none"} if auto is None else {"autoWhy": judged.why} if judged else {})
         record["answer"] = answer
         if answer != "allow":
             return ToolResult(SKIPPED, ok=False, refused=True, error="Not allowed on the PC.",
@@ -2345,10 +2355,25 @@ class ScreenSession:
             return f"Done: pressed {action.label}{where}."
         return f"Done: opened {app_name or clean_name(action.text, 40)}."
 
+    def _risk(self, action: Action, win: WindowInfo, app_name: str) -> str:
+        """What is risky about an action, for the mode the person chose (``risks.screen``)."""
+        listed = self.auto.listed if self.auto is not None else ()
+        if action.kind == "open_app":
+            return risks.screen(program_=app_name or action.text, title="", listed=listed)
+        if action.kind == "scroll":
+            return ""
+        typed = self._typed_since_enter + action.text if action.kind == "type" else ""
+        keys = frozenset(action.keys) if action.kind == "key" else frozenset()
+        return risks.screen(program_=f"{win.exe} {program_name(win)}", title=win.title, typed=typed, listed=listed,
+                            sensitive=classify(win, ports=self._ports) == "sensitive",
+                            command_like=looks_like_command(typed), deletes=keys == _K({VK_SHIFT, VK_DELETE}),
+                            submits=keys == _K({VK_CONTROL, VK_RETURN}))
+
     async def _ask(self, action: Action, target: WindowInfo, foreground: WindowInfo, point: tuple[int, int] | None,
-                   risky: bool, ctx: ToolContext, app_name: str) -> str:
+                   risky: bool, ctx: ToolContext, app_name: str, more_fields: Mapping[str, str] | None = None) -> str:
         """The question on the bar: "allow" or "skip". It waits until it is answered or the run is
-        stopped (Oracle 3.7); what changed on the screen meanwhile is checked after it (rule 18)."""
+        stopped (Oracle 3.7); what changed on the screen meanwhile is checked after it (rule 18).
+        ``more_fields``: what else the step says while it waits (why, or for another machine the risk)."""
         backend = self.backend
         assert backend is not None and self._shot is not None
         win = target if point is not None else foreground
@@ -2376,7 +2401,7 @@ class ScreenSession:
         self.ask, self.ask_typed, self.ask_public = ask, typed, public
         self.status = "waiting"
         self._set_phase("asking")
-        fields: dict[str, Any] = {"status": "waiting", "ask": step_ask}
+        fields: dict[str, Any] = {"status": "waiting", "ask": step_ask, **(more_fields or {})}
         if action.kind == "type":
             fields.update(detail=action.text, typed=typed,
                           public={"ask": public, "detail": f"Type ({typed} characters)"})

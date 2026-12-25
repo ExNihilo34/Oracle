@@ -203,9 +203,18 @@ struct AppUpdateStatus: Decodable, Equatable {
     }
 }
 
-/// `Status.approvals` and the body and answer of `PUT /api/approvals`: "ask" or "auto".
-struct ApprovalsStatus: Codable, Equatable {
+/// `Status.approvals` and the answer of `PUT /api/approvals`: "ask" or "auto", and since Oracle 3.8
+/// whether everything goes ahead (`mode` is "auto" then) and what is always asked about.
+struct ApprovalsStatus: Decodable, Equatable {
     var mode = "ask"
+    var bypass: Bool?
+    var alwaysAsk: String?
+}
+
+/// The body of `PUT /api/approvals`: "ask", "auto" or "bypass", the list, or both.
+struct ApprovalsChange: Encodable, Equatable {
+    var mode: String?
+    var alwaysAsk: String?
 }
 
 struct OracleStatus: Decodable, Equatable {

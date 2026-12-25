@@ -22,7 +22,9 @@ import aiohttp
 import pytest
 
 from oracle import google as g
+from oracle import risks
 from oracle import workfolders as wf
+from oracle.autopilot import Autopilot
 from oracle.schema import UserError
 from oracle.tools import google as gt
 from tests.fakes_tools import tool_context
@@ -295,6 +297,20 @@ def body_of(text: str) -> str:
     match = re.match(r"<<(\w+) (\w{4})>>\n(.*)\n<<end of \1 \2>>", text, re.DOTALL)
     assert match, text
     return match.group(3)
+
+
+async def test_auto_asks_about_what_reaches_other_people(desk: Desk) -> None:
+    mode = ["auto"]
+    desk.asks.value, desk.kit.auto = "deny", Autopilot(lambda: mode[0], lambda: "Ledger")
+    desk.web.on("POST", f"{gt.GMAIL}/drafts", {"id": "d1"})
+    desk.web.on("POST", f"{gt.GMAIL}/messages/send", {"id": "s1"})
+    send = {"action": "send", "to": "ann@example.org", "subject": "Hi", "body": "Hello"}
+    assert (await desk.run(gt.WriteEmailTool, **{**send, "action": "draft"})).ok and not desk.asks.count
+    assert (await desk.run(gt.WriteEmailTool, **send)).refused and desk.asks.count == 1
+    assert desk.steps[-2]["autoWhy"] == risks.WHY["sends"]
+    mode[0] = "bypass"
+    assert (await desk.run(gt.WriteEmailTool, **send)).ok and desk.asks.count == 1 and desk.steps[-1]["auto"] is True
+    assert (await desk.run(gt.WriteEmailTool, **{**send, "body": "The Ledger"})).refused
 
 
 async def test_mail_is_searched_and_read_as_outside_text(desk: Desk) -> None:

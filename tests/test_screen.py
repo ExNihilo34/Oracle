@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from oracle import screen
+from oracle import risks, screen
+from oracle.autopilot import Autopilot
 from oracle.schema import UserError
 from oracle.screen import (
     Action,
@@ -969,6 +970,22 @@ async def test_screenshots_in_the_tool_message(tmp_path):
     assert look.image_note.startswith("[Screenshot. Task: Do it.")
     assert done.image_note.startswith("[Screenshot after action 1 of 15. Task: Do it.")
     assert not done.text.endswith("A new screenshot follows.")
+
+
+async def test_auto_and_bypass_answer_on_the_screen(tmp_path):
+    """Auto asks where it matters; bypass only where money is. Each asked question here gets a no."""
+    mode = ["auto"]
+    cases = [("auto", "Untitled - Notepad", True), ("auto", "My Bank - Notepad", False), ("bypass", "My Bank - Notepad", False),
+             ("ask", "Untitled - Notepad", False)]
+    for mode[0], title, goes_ahead in cases:
+        fake, ctl = setup(tmp_path, ["skip"])
+        ctl.auto = Autopilot(lambda: mode[0])
+        fake.windows_list[0] = fake.fg = NOTEPAD._replace(title=title)
+        (_, done), _, ctx = await run_steps(ctl, [LOOK, click_at()])
+        assert done.acted is goes_ahead and bool(fake.inputs) is goes_ahead, (mode, title)
+        assert any(s.get("auto") for s in ctx.steps) is goes_ahead
+        why = [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"]
+        assert why == ([] if goes_ahead else [None] if mode[0] == "ask" else [risks.WHY["money"]])
 
 
 async def test_a_skipped_question_does_nothing(tmp_path):

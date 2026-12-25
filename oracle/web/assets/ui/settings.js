@@ -34,6 +34,7 @@ import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
 import { councilPage } from './councilsettings.js';
 import { lessonsPage } from './lessons.js';
 import { foldersPage } from './workfolders.js';
+import { T as PERMISSIONS_T, approvalMode, hasApprovals, openPermissions } from './approvals.js';
 import { fmtMB } from './voicestate.js';
 import { Speaker } from './speaker.js';
 import { renderMarkdown } from '../markdown.js';
@@ -1746,7 +1747,23 @@ function toolsPage(ctx) {
   ]) : null;
   const live = liveSettings(ctx, { row, group, selectControl, settingSwitch, pcOnlyNote, saveSettings, hostWord });
   const google = googleSettings(ctx, { row, group, settingSwitch, pcOnlyNote, hostWord });
-  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), web, services, live, google, artifacts, ...ownToolsSettings(ctx), screen);
+  return h('div', {}, pageHead('Tools'), h('p', { class: 'page-intro' }, WEB_PRIVACY), permissionsGroup(ctx), web, services, live, google, artifacts, ...ownToolsSettings(ctx), screen);
+}
+
+/** Who answers when a reply asks first: the same choices as in the "+" menu (ui/approvals.js). */
+function permissionsGroup(ctx) {
+  if (!hasApprovals()) return null;
+  const change = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-focus-key': 'permissions' }, 'Change');
+  change.addEventListener('click', openPermissions);
+  const line = row({ label: '', desc: ' ', control: change });
+  const show = () => {
+    const mode = approvalMode();
+    line.querySelector('.row-label').textContent = PERMISSIONS_T.names[mode];
+    line.querySelector('.row-desc').textContent = PERMISSIONS_T.help[mode];
+  };
+  show();
+  ctx.watch('status', show);
+  return group(PERMISSIONS_T.title, [line]);
 }
 
 // Oracle's own tools (Oracle 2.6): on in every ordinary chat, no switch in the chat itself.
@@ -1756,10 +1773,10 @@ const OWN_T = Object.freeze({
   time: ['Date and time', 'Each message tells the model the date and time on the PC, so it knows what “today” and “tomorrow” mean.'],
   search: ['Search earlier chats', 'The model can look through your earlier chats when you mention something from one. Everything stays on the PC.'],
   reminders: ['Reminders', 'Ask in any chat to be reminded of something. Oracle shows the reminder in that chat and as a Windows notification.'],
-  code: ['Run programs and commands', 'The model can run Python programs and terminal commands on the PC, and start a server and keep it running. You see each one and are asked before every run. Auto only allows plain calculations.'],
+  code: ['Run programs and commands', 'The model can run Python programs and terminal commands on the PC, and start a server and keep it running. You see each one. Whether you are asked first depends on Permissions, above.'],
   codeAsk: 'Let models run programs and commands on this PC?',
   codeYes: 'Switch on',
-  codeNote: 'Programs and commands run as you do: they can read and change your files and use the internet. That is why Oracle shows each one and asks every time, and why only this PC can switch this on.',
+  codeNote: 'Programs and commands run as you do: they can read and change your files and use the internet. That is why Oracle shows each one, and why only this PC can switch this on. Whether it asks you first depends on Permissions.',
 });
 
 /** The "Run programs" switch: switching it on asks once more, in plain words. */

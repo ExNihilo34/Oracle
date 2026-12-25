@@ -170,12 +170,12 @@ test('folder steps get the folder icon and their own summary phrases', async () 
   assert.deepEqual(folderPhrases([]), []);
 });
 
-test('what Auto allowed is counted in the summary (Oracle 3.7)', async () => {
+test('what nobody was asked about is counted in the summary (Oracle 3.7)', async () => {
   const { summaryText } = await import('../../oracle/web/assets/ui/steps.js');
   const step = (id, over) => ({ id, kind: 'code', tool: 'run_python', status: 'done', ...over });
-  assert.equal(summaryText([step('s1', { auto: true })]), 'Auto allowed 1 action · Ran a program');
+  assert.equal(summaryText([step('s1', { auto: true })]), '1 action without asking · Ran a program');
   assert.equal(summaryText([step('s1', { auto: true }), step('s2', { auto: true, status: 'error' }), step('s3', { auto: 'yes' })]),
-    'Auto allowed 2 actions · Ran a program');
+    '2 actions without asking · Ran a program');
 });
 
 test('a waiting folder step says it waits for an OK', async () => {

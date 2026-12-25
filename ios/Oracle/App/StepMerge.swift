@@ -186,7 +186,7 @@ enum StepMerge {
         }
         let allowed = steps.filter(\.auto).count
         if allowed > 0 {
-            parts.append(allowed == 1 ? "Auto allowed 1 action" : "Auto allowed \(allowed) actions")
+            parts.append(allowed == 1 ? "1 action without asking" : "\(allowed) actions without asking")
         }
         return parts.joined(separator: " · ")
     }

@@ -47,9 +47,10 @@ import aiohttp
 from aiohttp import web
 
 from oracle import commands as commands_mod
+from oracle import risks
 from oracle import screen as screen_mod
 from oracle import workfolders as wf
-from oracle.autopilot import WHY_COMMAND, Autopilot
+from oracle.autopilot import Autopilot
 from oracle.config import write_json_atomic
 from oracle.schema import NotFound, UserError
 from oracle.tools import ToolContext, ToolResult, clean_name
@@ -72,7 +73,7 @@ REMOTE_ARM_SECONDS = screen_mod.ARM_SECONDS
 CHANGE_KEEP_DAYS = wf.KEEP_DAYS
 FOLDER_TOOLS = ("list_folder", "find_in_folder", "open_file", "write_file", "edit_file", "move_file", "delete_file")
 # What a step of the other machine may change in the step here.
-STEP_KEYS = ("status", "ask", "askId", "askKind", "diff", "detail", "typed", "code")
+STEP_KEYS = ("status", "ask", "askId", "askKind", "diff", "detail", "typed", "code", "risk")
 RESULT_TEXT = 400_000
 MAX_IMAGE = 3 * 1024 * 1024  # characters of one screenshot's data: address
 
@@ -85,6 +86,7 @@ _RUN_RE = re.compile(r"^[a-f0-9]{12}$")
 _ASK_RE = re.compile(r"^[0-9a-f]{1,32}$")
 _JOB_RE = re.compile(r"^[0-9a-f]{24}$")
 _CHANGE_RE = re.compile(r"^[a-f0-9]{12}$")
+_RISK_RE = re.compile(r"^[a-z]{1,20}$")
 
 MSG_UNKNOWN = "This machine doesn't know you."
 MSG_FOLDERS_OFF = "{name} doesn't let its other machines use its folders any more. The user can switch that on there."
@@ -183,11 +185,13 @@ def step_in(obj: Any) -> dict[str, Any]:
         out["askId"] = obj["askId"]
     if obj.get("askKind") in ("screen", "pause"):
         out["askKind"] = obj["askKind"]
+    if isinstance(obj.get("risk"), str) and _RISK_RE.match(obj["risk"]):
+        out["risk"] = obj["risk"]
     return out
 
 
 def paths_asked(tool: str, question: str, args: dict) -> list[str]:
-    """The paths a question of the other machine names, for Auto ([]: not certain, so it asks)."""
+    """The paths a question of the other machine names ([]: not certain)."""
     for start, name in (("Change ", "edit_file"), ("Replace all the text of ", "write_file")):
         if tool == name and question.startswith(start) and question.endswith("?"):
             return [question[len(start):-1]]
@@ -694,7 +698,7 @@ class Reach:
     def __init__(self, *, links: Callable[[], Iterable[Any]], asks: wf.Asks, changes_path: Path,
                  shots_dir: Optional[Path] = None, on_change: Callable[[], None] = lambda: None,
                  clock: Callable[[], float] = time.monotonic, auto: Optional[Autopilot] = None) -> None:
-        self.auto = auto  # Oracle 3.7: who answers low-risk folder questions when the person chose Auto
+        self.auto = auto  # the mode the person chose, which may answer in their place (Oracle 3.7)
         self._links = links
         self._asks = asks
         self._changes_path = Path(changes_path)
@@ -849,24 +853,22 @@ class Reach:
 
     async def _ask(self, link: Any, job: str, fields: dict[str, Any], ctx: ToolContext, *, screen: bool,
                    tool: str = "", args: Optional[dict] = None) -> None:
-        """A question of the other machine's, asked in the chat here. A question about the screen or
-        a command is asked every time, and Auto never answers it; "Allow all in this reply" for a folder holds on both machines. Auto (Oracle
-        3.7) answers here too, by this machine's setting and only for this one question."""
-        ask_id = fields["askId"]
+        """A question of the other machine's, asked in the chat here. "Allow all in this reply" for
+        a folder holds on both machines; a question about the screen or a command has no "allow
+        all". The mode the person chose on this machine may answer in their place, only this one
+        question; what is risky about it, the other machine says (it knows the file, the script or
+        the window)."""
+        ask_id, said = fields["askId"], fields.get("risk", "")
+        fields = {key: value for key, value in fields.items() if key != "risk"}
         verdict = None
-        if tool in COMMAND_TOOLS:
-            screen = True  # (asked each time: no "allow all", no Auto)
-            if self.auto is not None and self.auto.on:
-                fields = {**fields, "autoWhy": WHY_COMMAND}
-        if not screen and self.auto is not None and self.auto.on:
-            question = str(fields.get("ask") or "")
-            verdict = self.auto.folder(run_id=ctx.run_id, tool=tool, question=question, diff=str(fields.get("diff") or ""),
-                                       paths=paths_asked(tool, question, args or {}), said=ctx.user_texts,
-                                       earlier=ctx.earlier_tools)
+        if self.auto is not None and self.auto.on and fields.get("askKind") != "pause":
+            risk = self._risk(said, fields, tool, args or {}, screen=screen)
+            verdict = self.auto.judge(risk, ctx.user_texts)
+        screen = screen or tool in COMMAND_TOOLS  # (asked each time: no "allow all")
         if not screen and self._asks.allowed_all(ctx.run_id):
             answer = "allow-all"
         elif verdict is not None and verdict.allow:
-            kept = {key: fields[key] for key in ("diff", "detail") if key in fields}
+            kept = {key: fields[key] for key in ("diff", "detail", "code") if key in fields}
             ctx.update_step(status="running", auto=True, **kept)
             answer = "allow"
         else:
@@ -879,12 +881,26 @@ class Reach:
                 answer = await self._asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=screen, ask_id=ask_id)
             finally:
                 ctx.update_step(status="running")
-            if self.auto is not None:
-                self.auto.answered(ctx.run_id)
             if answer == "allow" and not screen and self._asks.allowed_all(ctx.run_id):
                 answer = "allow-all"
         with contextlib.suppress(ReachError):
             await self._call(link, "POST", f"/jobs/{job}/answer", {"askId": ask_id, "answer": answer})
+
+    def _risk(self, said: str, fields: Mapping[str, Any], tool: str, args: dict, *, screen: bool) -> str:
+        """What is risky about what the other machine asks. ``said``: its own word for it ("none"
+        for an ordinary action), "" from an Oracle before 3.8, whose question is read here."""
+        ask, code, diff = (str(fields.get(key) or "") for key in ("ask", "code", "diff"))
+        listed = self.auto.listed if self.auto is not None else ()
+        if risks.is_listed([ask, code, diff, str(fields.get("detail") or "")], listed):
+            return "listed"
+        if said:
+            return "" if said == "none" else said
+        if screen:
+            return risks.screen(program_="", title=ask) or "unknown"
+        if tool in COMMAND_TOOLS:
+            return risks.command(code, read=False) if tool == "run_command" else ""
+        return risks.folder(tool, paths_asked(tool, ask, args), changed=diff,
+                            whole_folder=ask.startswith("Delete the folder "))
 
     # -- folders -------------------------------------------------------------------------------
 
