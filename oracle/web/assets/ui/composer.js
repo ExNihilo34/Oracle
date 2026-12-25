@@ -209,8 +209,9 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   let statusKey = '';
   // The model isn't in memory, or llama.cpp isn't running: a hollow dot (an alert when stopped) and words.
   function idleLine(kind) {
-    return h('span', { class: `status-idle${kind === 'stopped' ? ' is-error' : ''}` },
-      kind === 'stopped' ? icon('alert', 14) : h('span', { class: 'idle-dot', 'aria-hidden': 'true' }),
+    const alert = kind === 'stopped' || kind === 'waiting';
+    return h('span', { class: `status-idle${alert ? ' is-error' : ''}` },
+      alert ? icon('alert', 14) : h('span', { class: 'idle-dot', 'aria-hidden': 'true' }),
       h('span', { class: 'status-text' }, MODEL_LINE_TEXT[kind]));
   }
   function renderStatus() {
@@ -243,10 +244,10 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
         statusEl.append(idleLine('unloaded'), load);
       } else if (key.startsWith('idle') || key.startsWith('starting')) {
         statusEl.append(idleLine(line.kind));
-      } else if (key.startsWith('stopped')) {
+      } else if (key.startsWith('stopped') || key.startsWith('waiting')) {
         const why = h('button', { type: 'button', class: 'link-btn' }, 'See why');
         why.addEventListener('click', () => navigate('#/settings/engine'));
-        statusEl.append(idleLine('stopped'), why);
+        statusEl.append(idleLine(line.kind), why);
       }
     }
     if (key.startsWith('loading')) {

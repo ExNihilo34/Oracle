@@ -1,6 +1,6 @@
 # Oracle v3.7.1
 
-**Two small repairs, found while 3.7.0 was installed on real machines.**
+**Three small repairs, found while 3.7.0 was installed on real machines.**
 
 * **Mac: ending Oracle from outside no longer leaves its engine running.** When another program or a
   `kill` in the Terminal ended Oracle, llama.cpp stayed behind with the model still in memory, and the
@@ -8,6 +8,9 @@
   ends it at once.)
 * **Windows: an update leaves your "Oracle" shortcuts alone** when they open the native Windows app.
   Installing 3.7.0 pointed the one in the Start menu back at the service.
+* **Mac: llama.cpp waits for your answer to macOS.** After an update macOS can ask again whether Oracle
+  may open a folder. Oracle used to give up after a minute, and no model could run on that Mac until you
+  pressed Restart. Now it waits for as long as it takes, says so, and goes on once you have answered.
 
 # What came in 3.7.0
 

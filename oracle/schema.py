@@ -54,6 +54,7 @@ class EngineStatus(TypedDict, total=False):
 class ServerStatus(TypedDict, total=False):
     state: ServerState
     message: str
+    waiting: bool  # only while starting: it takes long, probably for a question on this Mac's screen
 
 
 class CurrentModel(TypedDict, total=False):

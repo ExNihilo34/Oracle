@@ -1405,7 +1405,7 @@ class App:
             except Exception:  # noqa: BLE001
                 log.warning("could not remove old llama.cpp builds", exc_info=True)
             await self._until_model_free()  # (the new llama.cpp starts once no reply is using the old one)
-            await self._restart_server(load_last=load_again)
+            await self._restart_server(load_last=load_again, patient=not auto)
             if auto and not self._stopping:
                 if self._server_running():
                     log.info("llama.cpp %s was installed by itself and runs", inst.tag)
@@ -1725,8 +1725,12 @@ class App:
             raise UserError("Install llama.cpp first (Settings → llama.cpp).")
         self._spawn(self._restart_server(load_last=True))
 
-    async def _restart_server(self, load_last: bool) -> None:
+    async def _restart_server(self, load_last: bool, *, patient: bool = True) -> None:
+        """Start llama.cpp (again). ``patient=False``: give up on a Mac too when it doesn't answer in
+        time (an automatic llama.cpp update, which then goes back to the build that works)."""
         mid = ""
+        if self.supervisor is not None and self.supervisor.waiting:
+            await self.supervisor.stop()  # a start that waits for the owner holds the lock until then
         async with self._supervisor_lock:
             self._booting = False  # (a model picked from now on is loaded by this start: _pending_load)
             if self._stopping:
@@ -1749,6 +1753,8 @@ class App:
             self.supervisor = llamasrv.Supervisor(
                 path, str(self.paths.preset), str(self.paths.key), models_max=_models_max(cfg["settings"]),
                 sleep_idle_seconds=idle, log=self.server_log, on_state=self._on_server_state)
+            if not patient:
+                self.supervisor.WAITS_FOR_OWNER = False
             try:
                 await self.supervisor.start()
             except UserError as e:
@@ -1780,6 +1786,8 @@ class App:
         prev = self._server_status.get("state")
         message = _brief(message)
         self._server_status = {"state": state, "message": message} if message else {"state": state}
+        if self.supervisor is not None and self.supervisor.waiting:
+            self._server_status["waiting"] = True
         if state in ("stopped", "error", "restarting"):
             if state == "restarting":
                 # llama.cpp crashed: load the model in use again once it is back.

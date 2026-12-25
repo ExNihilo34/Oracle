@@ -24,7 +24,9 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    what it was about: a file, folder or window that changed meanwhile is left alone. In
    `oracle/workfolders.py` (`Asks`), `oracle/tools/folders.py` and `oracle/screen.py`. Tests:
    `test_a_question_waits_for_as_long_as_it_takes`, `test_a_late_yes_does_not_reach_what_changed_meanwhile`,
-   `test_a_question_waits_past_answers_that_do_not_count`.
+   `test_a_question_waits_past_answers_that_do_not_count`. The same for macOS's own questions: llama.cpp's
+   start waits for them (`Supervisor.WAITS_FOR_OWNER` in `oracle/llamasrv.py`). Test:
+   `test_on_a_mac_a_start_waits_until_the_question_on_the_screen_is_answered`.
 7. **Oracle really runs things, and says so when it can't.** Programs, terminal commands and servers, on
    this computer and on the person's other machines, each only after a yes that names the computer, the
    folder and the whole command. Never "Allow all", never Auto. A reply that can run nothing is told so,

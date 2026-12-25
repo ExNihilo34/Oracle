@@ -3003,6 +3003,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.find_cancel = asyncio.Event()
         self.jobs: set[asyncio.Task] = set()  # folder scans under way
         self.server_error = ""
+        self.server_waiting = ""
         self.server_starting = False
         self.settings: dict[str, Any] = {
             "userName": "Alex",
@@ -3676,6 +3677,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "engine": dict(self.engine),
             "server": ({"state": "starting"} if self.server_starting else
                        {"state": "error", "message": self.server_error} if self.server_error else
+                       {"state": "starting", "message": self.server_waiting, "waiting": True} if self.server_waiting else
                        {"state": "running" if self.engine.get("state") == "ready" else "stopped"}),
             "model": self.current_model_status(),
             "downloads": [dict(d) for d in self.downloads.values()],
@@ -4581,8 +4583,10 @@ def create_app(fake: Fake) -> web.Application:
 
     @routes.post("/__preview/server-problem")
     async def server_problem(request):
-        """llama.cpp stopped with this message ("" or none: it runs again)."""
-        fake.server_error = request.query.get("message", "")
+        """llama.cpp stopped with this message, or with waiting=1 still starts and waits for a question
+        on the Mac's screen ("" or none: it runs again)."""
+        message, waiting = request.query.get("message", ""), "waiting" in request.query
+        fake.server_error, fake.server_waiting = ("", message) if waiting else (message, "")
         fake.emit()
         return web.json_response({})
 

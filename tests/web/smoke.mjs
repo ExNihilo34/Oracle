@@ -508,6 +508,10 @@ async function desktopApp(browser, base) {
     await shot(page, P, 'settings-models-llama-stopped');
     await page.keyboard.press('Escape');
     await page.locator('.settings').waitFor({ state: 'detached' });
+    // A Mac holds llama.cpp until a question on its screen is answered: the line says so.
+    await postJSON(base, '/__preview/server-problem?waiting=1&message=' + encodeURIComponent('llama.cpp hasn’t started yet. If this Mac shows a question about Oracle, answer it and Oracle goes on by itself.'));
+    await line.filter({ hasText: 'check the Mac’s screen' }).waitFor({ timeout: 3000 });
+    await shot(page, P, 'llama-waiting');
     await postJSON(base, '/__preview/server-problem');
     await postJSON(base, '/__preview/model-state?state=loaded');
     await page.waitForFunction(() => !document.querySelector('.composer-status')?.textContent, null, { timeout: 8000 });

@@ -1622,7 +1622,10 @@ class Supervisor:
                  on_state: Callable[[str, str], None] | None = None)
     async def start(self) -> None    # spawn `llama-server --models-preset P --models-max N --host 127.0.0.1
                                      #   --port X --api-key-file K [--sleep-idle-seconds S] [extra]`, cwd = exe folder,
-                                     #   own Job; return when GET /health == 200 (60 s timeout) or raise UserError with
+                                     #   own Job; return when GET /health == 200 (60 s timeout; on a Mac it waits on
+                                     #   while the program runs, `waiting` True: macOS may hold it for a question,
+                                     #   for example about a folder, which it asks again after every update of
+                                     #   Oracle; stop() and App._restart_server end the wait) or raise UserError with
                                      #   the last log lines if it exits. Key file: 32 random url-safe bytes, created once.
                                      #   Port 0: first free of 18080..18099 on 127.0.0.1, else any free port. No request
                                      #   carries the key until listener_owner() says the listener on the port is

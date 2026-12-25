@@ -47,6 +47,9 @@ test('llama.cpp stopped with a problem: the line says so instead of "unloaded"',
 test('llama.cpp starting: "Starting llama.cpp…", not "unloaded"', () => {
   assert.equal(modelLine(st(gemma('unloaded'), { state: 'starting' })).kind, 'starting');
   assert.equal(modelLine(st(gemma('unloaded'), { state: 'restarting' })).kind, 'starting');
+  // A Mac holds it until a question on its screen is answered: the line says so.
+  assert.equal(modelLine(st(gemma('unloaded'), { state: 'starting', waiting: true })).kind, 'waiting');
+  assert.equal(modelIdle('waiting'), true);
   assert.equal(modelIdle('starting'), true);
 });
 
