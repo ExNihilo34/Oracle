@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
+import contextlib
 import errno
 import hashlib
 import logging
@@ -335,6 +337,57 @@ def keep_display_on(on: bool) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# the end of the process
+# ---------------------------------------------------------------------------
+
+# A worker thread can hang without end: on a Mac, looking into a folder waits for as long as macOS's own
+# question about that folder stays on the screen, and a network drive that went away is no better.
+# Such a thread can't be stopped from outside, and Python waits for all of them before it ends (asyncio
+# for five minutes, the interpreter without a limit). Quit, "--quit" and the installer of an update
+# would wait too, although everything is saved and llama.cpp has stopped by then.
+WORKERS_SECONDS = 5.0  # what the workers get once App.stop() is through
+LEAVE_SECONDS = 5.0  # ... and the process, once main() has returned
+
+
+async def run_to_end(runner: Runner) -> None:
+    """``runner.main()`` with worker threads (``asyncio.to_thread``) that can't hold up the end."""
+    loop = asyncio.get_running_loop()
+    workers = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="oracle-worker")
+    loop.set_default_executor(workers)
+    try:
+        await runner.main()
+    finally:
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(1))  # (asyncio.run waits for this one)
+        ended = asyncio.Event()
+
+        def end() -> None:
+            workers.shutdown()
+            with contextlib.suppress(RuntimeError):  # (the loop has closed long since)
+                loop.call_soon_threadsafe(ended.set)
+
+        threading.Thread(target=end, name="oracle-workers-end", daemon=True).start()
+        try:
+            await asyncio.wait_for(ended.wait(), WORKERS_SECONDS)
+        except asyncio.TimeoutError:
+            log.warning("Oracle closes although a worker is still busy (a folder that doesn't answer?)")
+
+
+def leave(code: int) -> int:
+    """For the last line of the program, ``raise SystemExit(leave(main()))``: the process is gone
+    LEAVE_SECONDS from now at the latest, whatever its threads are doing. Mostly it is at once."""
+    def end() -> None:
+        time.sleep(LEAVE_SECONDS)
+        # (Python waits for a pool's threads even when they are daemons.)
+        busy = [t.name for t in threading.enumerate() if t not in (threading.main_thread(), threading.current_thread())]
+        log.warning("Oracle ended without waiting for: %s", ", ".join(busy) or "its last thread")
+        logging.shutdown()
+        os._exit(code)
+
+    threading.Thread(target=end, name="oracle-leave", daemon=True).start()
+    return code
+
+
+# ---------------------------------------------------------------------------
 # the app thread
 # ---------------------------------------------------------------------------
 
@@ -363,7 +416,7 @@ class Runner:
 
     def _thread_main(self) -> None:
         try:
-            asyncio.run(self.main())
+            asyncio.run(run_to_end(self))
         except BaseException as exc:  # noqa: BLE001
             self.error = exc
             log.exception("Oracle stopped because of an error")
@@ -807,7 +860,7 @@ async def _headless(runner: Runner) -> None:
             loop.add_signal_handler(sig, runner.quit)
         except (NotImplementedError, RuntimeError, ValueError):
             pass  # Windows: Ctrl+C cancels main(), whose finally still stops the app
-    await runner.main()
+    await run_to_end(runner)
 
 
 def _fatal(message: str) -> None:
@@ -821,4 +874,4 @@ def _fatal(message: str) -> None:
 
 
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    raise SystemExit(leave(main()))

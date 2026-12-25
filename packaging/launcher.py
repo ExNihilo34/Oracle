@@ -146,5 +146,15 @@ def run(argv: Optional[list[str]] = None) -> int:
         return 1
 
 
+def _leave(code: int) -> int:
+    """The process ends soon, even with a thread that hangs (oracle.main.leave). Never raises."""
+    try:
+        from oracle.main import leave
+
+        return leave(code)
+    except Exception:  # noqa: BLE001
+        return code
+
+
 if __name__ == "__main__":
-    raise SystemExit(run())
+    raise SystemExit(_leave(run()))

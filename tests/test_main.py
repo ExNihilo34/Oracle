@@ -1482,3 +1482,86 @@ async def test_an_ordinary_start_opens_the_window_without_waiting(tmp_path):
     assert await runner._window_came_back(timeout=5) is False
     runner.app = None
     assert await runner._window_came_back(timeout=5) is False
+
+
+# ---------------------------------------------------------------------------
+# the end of the process
+# ---------------------------------------------------------------------------
+
+STUCK = """
+import argparse, asyncio, sys, threading
+import oracle.app, oracle.main as m
+from oracle.config import Paths
+
+m.WORKERS_SECONDS, m.LEAVE_SECONDS = 0.3, 0.5
+
+class App:
+    def __init__(self, *a, **k):
+        self.quit_event, self.app_log, self.gateway = asyncio.Event(), None, None
+
+    async def start(self):
+        asyncio.ensure_future(asyncio.to_thread(threading.Event().wait))  # a folder that never answers
+        asyncio.get_running_loop().call_later(0.1, self.quit_event.set)
+
+    async def stop(self):
+        print("saved", flush=True)
+
+class Ring:
+    def attach(self, app_log):
+        pass
+
+oracle.app.App = App
+runner = m.Runner(argparse.Namespace(headless=True, port=0, server_path=""), Paths.at(sys.argv[1]), Ring())
+if sys.argv[2] == "headless":
+    asyncio.run(m._headless(runner))
+else:
+    runner.start_thread()
+    runner.thread.join()
+print("closed", flush=True)
+raise SystemExit(m.leave(3))
+"""
+
+
+@pytest.mark.parametrize("mode", ["headless", "thread"])
+def test_a_worker_that_hangs_cannot_keep_oracle_from_ending(tmp_path, mode):
+    """A Mac's question about a folder that nobody answers kept Oracle (up to 3.8.0) running after Quit
+    without end, and the installer of an update gave up waiting for it."""
+    script = tmp_path / "stuck.py"
+    script.write_text(STUCK, encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    done = subprocess.run([sys.executable, str(script), str(tmp_path), mode], env=env, capture_output=True,
+                          text=True, timeout=60)
+    assert done.returncode == 3 and done.stdout.split() == ["saved", "closed"], done.stderr
+    assert "a worker is still busy" in done.stderr and "Oracle ended without waiting for: " in done.stderr
+    assert "oracle-worker_0" in done.stderr
+
+
+def test_the_end_does_not_wait_when_no_worker_is_busy(monkeypatch):
+    monkeypatch.setattr(m, "WORKERS_SECONDS", 30)
+    seen = []
+
+    class Runner:
+        async def main(self):
+            seen.append(await asyncio.to_thread(lambda: threading.current_thread().name))
+
+    started = time.monotonic()
+    asyncio.run(m.run_to_end(Runner()))
+    assert seen[0].startswith("oracle-worker") and time.monotonic() - started < 10
+
+    class Failing:
+        async def main(self):
+            raise m.StartupError("no port")
+
+    with pytest.raises(m.StartupError):
+        asyncio.run(m.run_to_end(Failing()))
+
+
+def test_the_program_itself_ends_through_leave(launcher, monkeypatch):
+    ended = []
+    monkeypatch.setattr(m, "LEAVE_SECONDS", 0.01)
+    monkeypatch.setattr(m.logging, "shutdown", lambda: None)
+    monkeypatch.setattr(m.os, "_exit", ended.append)
+    assert launcher._leave(4) == 4
+    assert _wait_until(lambda: ended == [4])
+    for name in ("oracle/__main__.py", "packaging/launcher.py", "oracle/main.py"):
+        assert "eave(" in (ROOT / name).read_text(encoding="utf-8").rsplit("SystemExit", 1)[1], name
