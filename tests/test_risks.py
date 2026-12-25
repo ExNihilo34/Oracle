@@ -210,6 +210,14 @@ def test_looking_is_ordinary_wherever_it_happens():
     assert r.command("python main.py", "C:/trading", listed=listed) == "money"
 
 
+def test_a_list_of_services_or_of_a_port_is_only_a_look(tmp_path: Path):
+    for line in ("net start", "net start | findstr Spooler", "net user", "lsof -i :8484", "lsof -i :8484 | grep LISTEN"):
+        assert r.command(line, str(tmp_path)) == "", line
+    for line, risk in (("net start Spooler", "hidden"), ("net stop Spooler", "system"), ("net user bob /add", "system"),
+                       ("lsof -ti :8484 | xargs kill", "oracle"), ("lsof ~/.ssh/id_rsa", "secret")):
+        assert r.command(line, str(tmp_path)) == risk, line
+
+
 def test_a_script_counts_as_much_as_the_line_that_starts_it(tmp_path: Path):
     def write(name: str, text: str) -> None:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)

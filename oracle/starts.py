@@ -67,7 +67,7 @@ LOOKS = frozenset({
     "uname", "sw_vers", "ver", "systeminfo", "uptime", "get-content", "gc", "get-childitem", "gci", "select-string", "sls",
     "select-object", "select", "sort-object", "measure-object", "format-table", "ft", "format-list", "fl", "out-string", "get-item",
     "get-process", "get-date", "get-location", "test-path", "get-service", "get-computerinfo", "get-filehash", "certutil",
-    "shasum", "sha256sum", "md5sum", "nvidia-smi", "ipconfig", "ifconfig", "ping", "netstat", "write-host", "write-output", "printf"})
+    "shasum", "sha256sum", "md5sum", "nvidia-smi", "ipconfig", "ifconfig", "ping", "netstat", "lsof", "write-host", "write-output", "printf"})
 # Commands that put a file in place, for a program that may read it later.
 _PLACES = frozenset({"copy", "cp", "move", "mv", "ren", "rename", "xcopy", "robocopy", "rsync", "ln", "mklink", "install", "tee", "sed",
                      "copy-item", "move-item", "rename-item", "set-content", "add-content", "out-file"})
@@ -105,7 +105,7 @@ _COMPOSE_FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "c
 # What starts something by a name that says nothing about it.
 _BY_NAME = re.compile(
     r"\bschtasks\b[^\n;&|]*\s/run\b|\bstart-scheduledtask\b|\blaunchctl\s+(?:start|kickstart|load|bootstrap|submit)\b|"
-    r"\b(?:start|restart|resume)-service\b|\bsc(?:\.exe)?\s+start\b|\bnet(?:\.exe)?\s+start\s+\S|"
+    r"\b(?:start|restart|resume)-service\b|\bsc(?:\.exe)?\s+start\b|\bnet(?:\.exe)?\s+start[ \t]+[^\s|;&>]|"
     r"\bsystemctl\s+(?:--\S+\s+)*(?:start|restart)\b|\bpm2\s+(?:start|restart|reload|resurrect)\b|"
     r"\bdocker\s+(?:container\s+)?(?:start|restart)\s+\S|\bshell:appsfolder\b|\bshortcuts\s+run\b", re.I)
 

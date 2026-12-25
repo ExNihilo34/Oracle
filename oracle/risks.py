@@ -233,7 +233,7 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
         re.compile(r"\bdd\b[^\n]*\bof=|\bdiskutil\s+(?!list|info)\w|\bfsutil\s+\w+\s+(?:set|delete)|\bcipher\s+/w", re.I),
         re.compile(r"\breg(?:\.exe)?\s+(?:add|delete|import|restore|load|copy)\b|\bschtasks\b[^\n]*\s/(?:create|delete|change|run|end)\b|"
                    r"\bcrontab\s+(?!-l\b)|\blaunchctl\s+(?!list|print|help)\w|\bsystemctl\s+(?!status|list|show|is-)(?:--\S+\s+)*\w|"
-                   r"\bsc(?:\.exe)?\s+(?:create|delete|config|stop|start)\b|\bnet(?:\.exe)?\s+(?:user|localgroup|share|stop|start|accounts)\b|"
+                   r"\bsc(?:\.exe)?\s+(?:create|delete|config|stop|start)\b|\bnet(?:\.exe)?\s+(?:user|localgroup|share|stop|start|accounts)\b(?=[ \t]+[^\s|;&>])|"
                    r"\bnetsh\s+(?![^\n]*\bshow\b)|\bicacls\b[^\n]*\s/|\bchmod\s+(?:-\w*r|[^\n]*(?:777|\+s))|\bpmset\s+(?!-g)|"
                    r"\bdefaults\s+(?:write|delete)\b|\bscutil\s+--set|\bnetworksetup\s+-set|\bwmic\b[^\n]*\b(?:call|delete|create)\b|"
                    r"\b(?:winget|choco|brew|apt|apt-get|dnf|scoop)\b[^\n;&|]*\s(?:uninstall|remove|purge)\b", re.I),

@@ -29,7 +29,7 @@ internal static class PermissionChoice
             "changes the computer, stops a program, or does anything that looks like trading or money. It goes by rules and can misjudge an action. " +
             "Changes in shared folders can be undone for 7 days. This applies to all your devices.",
         Bypass => "Oracle does everything without asking. It can delete files for good, send emails and change the computer, " +
-            "and a web page or an email can mislead it into that. It still asks about trading and money, and about your " +
+            "and a web page or an email can mislead it into that. It still asks about trading and money, programs it can't look into, and your " +
             "“Always ask about” list. This applies to all your devices until you turn it off.",
         _ => ""
     };
