@@ -687,6 +687,7 @@ def test_a_python_program_next_to_one_is_ordinary(code, tmp_path: Path):
 def test_a_big_script_does_not_hold_up_the_question(tmp_path: Path, monkeypatch):
     """Every word of a script may be a program, and looking for one through the PATH takes a while."""
     asked: list[str] = []
+    monkeypatch.setenv("PATH", str(put(tmp_path / "bin", {"gadget": "", "gadget.exe": ""})))
 
     def which(name, *_args, **_kwargs):
         asked.append(name)
@@ -702,8 +703,10 @@ def test_a_big_script_does_not_hold_up_the_question(tmp_path: Path, monkeypatch)
     assert r.command("bash empty.sh", here) == ""
     assert time.monotonic() - began < 2
     began = time.monotonic()
-    assert r.command("bash many.sh", here) == "hidden"  # (it isn't read to its end in time)
-    assert time.monotonic() - began < starts.SECONDS + 3
+    assert r.command("bash many.sh", here) == "" and len(asked) == 1  # (none of them is there)
+    assert time.monotonic() - began < starts.SECONDS
+    monkeypatch.setattr(starts, "SECONDS", 0.05)
+    assert r.command("bash many.sh", here) == "hidden"  # (what isn't read in time, nobody knows)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs")

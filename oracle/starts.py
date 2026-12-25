@@ -512,7 +512,7 @@ class _Walk:
         self.names = names
         self.todo: deque[tuple[Path, str, bool, tuple[Path, ...]]] = deque()  # (path, its kind, full, where its modules are)
         self.trees: dict[Path, bool] = {}  # projects to look through -> must there be source in it?
-        self.programs: dict[str, str | None] = {}  # installed programs by name (looking through the PATH takes milliseconds)
+        self.programs: dict[str, str | None] = {}  # installed programs by name
         self.lists: dict[Path, set[str]] = {}  # what lies in a folder, in small letters
         self.made = False  # a command of the line may make the file that a later one runs
         self.written: set[str] = set()  # names of files whose text stands in the line: it was looked at there
@@ -828,8 +828,13 @@ class _Walk:
         return not _installed(where) and _kind(Path(where)) not in OPAQUE and self.add([Path(where)], full)
 
     def installed(self, name: str) -> str | None:
+        """Where the program of that name is. (Asking Windows takes 6 ms a name, and any word of a script
+        may be one: so first a look at what the folders of the PATH have.)"""
         if name not in self.programs:
-            self.programs[name] = shutil.which(name)
+            folders = [Path(folder) for folder in os.environ.get("PATH", "").split(os.pathsep) if folder and not _on_network(folder)]
+            endings = ("", *os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")) if os.name == "nt" else ("",)
+            there = any(name.lower() + end in self.listed(folder) for folder in folders for end in endings)
+            self.programs[name] = shutil.which(name) if there else None
         return self.programs[name]
 
     def listed(self, folder: Path) -> set[str]:
