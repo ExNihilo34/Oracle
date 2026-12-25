@@ -201,6 +201,7 @@ public partial class MainWindow
         if (compact) SetPanel(false);
         if (loaded) Draft.Focus();
         if (modelsChanged && !exiting) _ = RefreshIndex();
+        else _ = CatchUp(); // (What came while the page was in front of the chat.)
     }
     void ShowContent(UserControl page)
     {

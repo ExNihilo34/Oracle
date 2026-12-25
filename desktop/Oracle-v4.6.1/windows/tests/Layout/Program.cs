@@ -293,6 +293,7 @@ static class Layout
             SearchWorkflow.Run(output);
             Endurance.Run(0);
             ExchangeChecks.Run();
+            OtherDeviceChecks.Run(output);
             MenuChecks.Run(output);
             var longChat = new Conversation
             {

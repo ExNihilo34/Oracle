@@ -34,7 +34,7 @@ public partial class MainWindow : Window
     readonly int workspacePort;
     LocalModel? session;
     bool sessionVision;
-    readonly bool previewServiceText;
+    readonly bool previewServiceText, noService;
     ModelLibrary library = new(null, []);
     bool Busy => operation != null;
     Brush B(string key) => (Brush)FindResource(key);
@@ -44,6 +44,7 @@ public partial class MainWindow : Window
     {
         searchFixture = allowSearchTest && chatTest != null;
         previewServiceText = Application.Current is not App { LayoutOnly: true } || (allowStreamTest && chatTest != null);
+        noService = Application.Current is App { LayoutOnly: true } && chatTest == null; // (Layout checks never reach a real Oracle.)
         db = workspace; workspacePort = port;
         service = new(port); chats = new(service, chatTest); modelTools = new(service, chatTest); voice = new(service, chatTest);
         Sound = new WaveSound(Dispatcher); NewMicrophone = cancelEcho => new WindowsMicrophone(Dispatcher, cancelEcho);

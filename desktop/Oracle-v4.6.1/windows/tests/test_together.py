@@ -365,6 +365,26 @@ async def test_a_council_chosen_on_windows_answers_on_every_device(make_app, tmp
 
 
 @pytest.mark.parametrize("linked", [False, True])
+async def test_windows_hears_at_once_what_another_device_does(make_app, tmp_path, linked):
+    """Without it a message or a question from the phone stayed unseen in the very chat that is open on Windows."""
+    async with everything(make_app, tmp_path, linked=linked) as (_mac, _pc, windows, page, phone):
+        chat = await windows("create")
+        assert await windows("listen")
+        await phone("POST", f"/api/chats/{chat}/send", {"content": "Hello from the phone"})
+        assert await asyncio.wait_for(windows("heard", "chats"), 10)
+        for _ in range(100):
+            seen = await windows("read", chat)
+            if not seen["Pending"]:
+                break
+            await asyncio.sleep(0.05)
+        assert len(seen["Texts"]) == 2 and seen["Texts"][0] == "user: Hello from the phone", seen
+        await page("PUT", "/api/approvals", {"mode": "auto"})
+        assert await asyncio.wait_for(windows("heard", "permissions"), 10)
+        await phone("POST", "/api/models/unload", {})
+        assert await asyncio.wait_for(windows("heard", "model"), 10)
+
+
+@pytest.mark.parametrize("linked", [False, True])
 async def test_the_model_is_unloaded_and_its_context_size_chosen_on_windows(make_app, tmp_path, linked):
     async with everything(make_app, tmp_path, linked=linked) as (_mac, _pc, windows, _page, phone):
         async def model(**wanted):

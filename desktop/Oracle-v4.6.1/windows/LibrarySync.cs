@@ -21,6 +21,7 @@ public partial class MainWindow
         IsVisibleChanged += (_, _) => WatchVisibility();
         StateChanged += (_, _) => WatchVisibility();
         WatchVisibility();
+        ListenForNews();
     }
     void WatchVisibility() => libraryPulse.IsEnabled =
         !exiting && loaded && IsVisible && WindowState != WindowState.Minimized;
@@ -66,7 +67,9 @@ public partial class MainWindow
             // Each source can become usable while slower requests are outstanding.
             var list = LibraryCoordinator.Deliver(chats.Chats(token), rows =>
             {
-                if (CanApply()) ApplyChatIndex(rows, request.Quiet);
+                if (!CanApply()) return;
+                ApplyChatIndex(rows, request.Quiet);
+                _ = CatchUp();
             }, _ =>
             {
                 if (!CanApply()) return;

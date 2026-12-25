@@ -16,6 +16,8 @@ static partial class Tests
         var token = limit.Token;
         Task<OracleChat>? sending = null;
         var previews = new List<string>();
+        var news = System.Threading.Channels.Channel.CreateUnbounded<ServiceNews>();
+        ServiceNews? newest = null;
 
         async Task<object?> Do(string[] line)
         {
@@ -80,6 +82,13 @@ static partial class Tests
                 case "seats":
                     var council = (await chats.Chat(id, token)).Turns[^1].Council;
                     return council == null ? null : new { council.Style, council.Live, council.Label, Turns = council.Turns.Select(t => t.Title).ToArray() };
+                case "listen": _ = chats.Listen(now => news.Writer.TryWrite(now), token); newest = await news.Reader.ReadAsync(token); return true;
+                case "heard": // until the marks named are others than before
+                    for (var before = newest!; ;)
+                    {
+                        newest = await news.Reader.ReadAsync(token);
+                        if (id == "chats" ? newest.Chats != before.Chats : id == "model" ? newest.Model != before.Model : newest.Permissions != before.Permissions) return true;
+                    }
                 case "unload": return await tools.Unload(token);
                 case "context": return await tools.SetContext((await tools.Load(token)).Current!, int.Parse(id), token);
                 case "sizes": return (await tools.Load(token)).Current is { } sized ? new { sized.State, sized.Setting, sized.Context, sized.Maximum } : null;

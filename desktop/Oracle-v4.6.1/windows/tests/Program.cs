@@ -223,6 +223,7 @@ static partial class Tests
         ReplyActivityChecks();
         await OracleChatsChecks();
         await ServiceStreamChecks();
+        await ServiceNewsTests();
         await WaitingMessagesTests();
         await SharedFoldersTests();
         await CouncilTests();

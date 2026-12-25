@@ -14,7 +14,7 @@ Keep the version folders together. If you installed by extracting a ZIP, close O
 
 ## Find a reply in progress
 
-While the window is visible and idle, the list checks for changes from other devices every 30 seconds and when you come back. Your draft and reading position stay in place. For an accepted service reply without active web or screen permissions, choose **Close, let Oracle finish** and reopen the chat later. If it asks for permission, the request waits until you answer it. **Stop and close** waits for confirmation.
+While the window is visible and idle, the list and the open chat follow your other devices at once: a message, a reply or a permission question from your phone appears without reopening the chat. The app also checks every 30 seconds and when you come back. Your draft and reading position stay in place. For an accepted service reply without active web or screen permissions, choose **Close, let Oracle finish** and reopen the chat later. If it asks for permission, the request waits until you answer it. **Stop and close** waits for confirmation.
 
 The mint **replies in progress** button appears above your chat list when the service reports active replies. It includes project conversations without moving them into General. Select a chat to check its current request, or press **F5** to refresh. You can also select **In progress** from the list menu. A running reply may still be writing or waiting on a tool.
 
