@@ -652,6 +652,8 @@ ul, ol { margin: 0; padding: 0; }
   .jump-btn:hover { color: var(--text); }
 }
 .jump-btn:focus-visible { box-shadow: var(--shadow-pop), var(--focus-ring); }
+.jump-btn.is-asking { width: auto; border-radius: 16px; padding: 0 14px 0 10px; display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--accent-text, var(--accent)); }
+.jump-btn[hidden] { display: none; }
 
 /* Empty state (new chat) */
 .empty-spacer, .hero, .chips, .empty-foot { display: none; }

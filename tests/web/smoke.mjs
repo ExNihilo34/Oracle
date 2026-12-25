@@ -6384,6 +6384,34 @@ async function ownPart(browser, base, P) {
     await waitReplyDone(page);
   });
 
+  await step(page, P, 'own: the buttons of a question come into view, and the round button leads back to them', async () => {
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: size.width, height: 460 });
+    const inView = () => page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('.msg-assistant .step-actions')].pop()?.getBoundingClientRect();
+      const part = document.querySelector('.scroller').getBoundingClientRect();
+      return row && row.height > 0 && row.top >= part.top && row.bottom <= part.bottom + 1;
+    }, null, { timeout: 15000 });
+    await sendMessage(page, `Calculate it once more please. ${'Here is what I know about it so far. '.repeat(12)}`);
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    await inView();
+    // The person reads further up: nothing pulls the page away, and the button says what waits.
+    await page.waitForTimeout(500);
+    await page.locator('.scroller').dispatchEvent('wheel', { deltaY: -4000 });
+    await page.evaluate(() => { document.querySelector('.scroller').scrollTop = 0; });
+    const jump = page.locator('.jump-btn');
+    await page.waitForFunction(() => document.querySelector('.jump-btn').innerText.trim() === 'Your answer is needed' && !document.querySelector('.jump-btn').hidden);
+    await shot(page, S, '4-question-below');
+    await page.waitForTimeout(700);
+    assert(await page.evaluate(() => document.querySelector('.scroller').scrollTop) < 5, 'the page moved by itself while the person read further up');
+    await tap(jump);
+    await inView();
+    await tap(ask.getByRole('button', { name: 'Don’t run' }));
+    await waitReplyDone(page);
+    await page.setViewportSize(size);
+  });
+
   await step(page, P, 'own: Don\'t run leaves the program alone', async () => {
     await sendMessage(page, 'Calculate it once more please');
     const ask = lastAssistant(page).locator('.step-actions');

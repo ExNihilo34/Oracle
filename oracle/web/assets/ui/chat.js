@@ -222,7 +222,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       composer.focus();
     },
   });
-  const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': 'Scroll to the latest message', 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16));
+  const JUMP_LATEST = 'Scroll to the latest message', JUMP_ASK = 'Go to Oracle’s question';
+  const jumpWord = h('span', { hidden: true }, 'Your answer is needed');
+  const jumpBtn = h('button', { type: 'button', class: 'jump-btn', 'aria-label': JUMP_LATEST, 'data-tip': 'Jump to latest', hidden: true }, icon('arrowDown', 16), jumpWord);
   const dock = h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, jumpBtn, queueRows.el, composer.el, talk.el, composer.statusEl));
 
   // The background animation (rain.js): behind the new-chat screen and in the margins of a
@@ -449,6 +451,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   let spaceH = 0;
   let landing = null; // a chat was just opened: 'end' or 'turn', until it has been drawn in full
   let jumpingUntil = 0; // "Jump to latest" is on its way there: the button stays away meanwhile
+  let moved = false; // the person moved the page since the turn started (or the chat was opened)
+  let question = null; // the buttons of the question the reply waits for, or null
 
   /** Where an element starts in the conversation (pixels from its top). */
   function topOf(el) {
@@ -489,6 +493,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   function anchorTurn(el, smooth = true) {
     if (!el || !el.isConnected) return;
     anchor = el;
+    moved = false;
     const top = fitSpace();
     if (top !== null) scroller.scrollTo({ top, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
     updateJump();
@@ -498,6 +503,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   function dropAnchor() {
     anchor = null;
     landing = null;
+    moved = false;
+    question = null;
     fitSpace();
   }
 
@@ -510,7 +517,31 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   function updateJump() {
-    jumpBtn.hidden = !state.chat?.messages?.length || main.classList.contains('is-empty') || performance.now() < jumpingUntil || atEnd();
+    const asks = questionBelow() > 0;
+    jumpBtn.classList.toggle('is-asking', asks);
+    if (jumpWord.hidden === asks) {
+      jumpWord.hidden = !asks;
+      jumpBtn.setAttribute('aria-label', asks ? JUMP_ASK : JUMP_LATEST);
+      jumpBtn.dataset.tip = asks ? JUMP_ASK : 'Jump to latest';
+    }
+    jumpBtn.hidden = !state.chat?.messages?.length || main.classList.contains('is-empty') || performance.now() < jumpingUntil || (atEnd() && !asks);
+  }
+
+  /** How far below the visible part of the page the buttons of the reply's question end (0: in view, or no question). */
+  function questionBelow() {
+    if (question && !question.isConnected) question = null; // (answered, or drawn anew)
+    if (!question) return 0;
+    const box = question.getBoundingClientRect();
+    return box.height ? Math.max(0, Math.ceil(box.bottom + ANCHOR_GAP - scroller.getBoundingClientRect().bottom)) : 0;
+  }
+
+  /** The reply waits for the person: its buttons come into view, unless the person moved the page
+   *  themself. Then the round button says so and leads there. */
+  function showQuestion(el, go = !moved) {
+    question = el;
+    const below = questionBelow();
+    if (below && go) scroller.scrollTo({ top: scroller.scrollTop + below, behavior: reducedMotion() ? 'auto' : 'smooth' });
+    updateJump();
   }
 
   /** A chat was just opened: show its end, or the turn that is being written in it. */
@@ -523,6 +554,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     else scrollToEnd();
   }
 
+  for (const by of ['wheel', 'touchmove', 'pointerdown']) scroller.addEventListener(by, (e) => { if (by !== 'pointerdown' || e.target === scroller) moved = true; }, { passive: true });
+  scroller.addEventListener('keydown', (e) => { if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) moved = true; });
   scroller.addEventListener('scroll', () => {
     updateJump();
     topbar.classList.toggle('has-divider', scroller.scrollTop > 4);
@@ -530,7 +563,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   jumpBtn.addEventListener('click', () => {
     jumpingUntil = performance.now() + 700;
     jumpBtn.hidden = true;
-    scrollToEnd(true);
+    if (questionBelow()) showQuestion(question, true);
+    else scrollToEnd(true);
     setTimeout(updateJump, 720);
   });
   // A taller or shorter window: the blank space is sized again so the turn keeps its place.
@@ -1111,6 +1145,13 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       // (Still being written: while the answer hasn't started, or its last letters are on their way.)
       const thinkLive = live && (!m.content || reasoning.length < (m.reasoning || '').length);
       if (isOpen && tools) drawTimeline(node, m, reasoning, steps, live, live);
+      if (asking && node.asked !== asking.askId + asking.id) {
+        const buttons = [...node.workBody.querySelectorAll('.step-actions')].pop();
+        if (buttons) {
+          node.asked = asking.askId + asking.id;
+          afterDraw.push(() => showQuestion(buttons));
+        }
+      }
       else if (isOpen && (L.reasoning !== reasoning || L.thinkLive !== thinkLive)) {
         L.reasoning = reasoning;
         L.thinkLive = thinkLive;
