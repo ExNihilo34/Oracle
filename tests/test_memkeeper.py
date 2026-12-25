@@ -12,6 +12,7 @@ import pytest
 from oracle import memkeeper as mk
 from oracle.chats import ChatStore
 from oracle.memory import APP, MemoryStore
+from oracle.schema import UserError
 
 PID = "a" * 16
 
@@ -28,6 +29,7 @@ class Keeper:
         self.changed: list[str] = []
         self.gate: asyncio.Event | None = None
         self.path = tmp_path / "memory" / "keeper.json"
+        self.waiting = tmp_path / "memory" / "waiting.json"
         self.keeper = self.new()
 
     def new(self) -> mk.MemoryKeeper:
@@ -73,6 +75,13 @@ class Keeper:
         while self.keeper._pending or self.keeper._pass is not None:
             assert asyncio.get_running_loop().time() < deadline, "the keeper did not finish"
             await asyncio.sleep(0.01)
+
+
+async def wait_until(done: Any, timeout: float = 5.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not done():
+        assert asyncio.get_running_loop().time() < deadline, "it did not happen"
+        await asyncio.sleep(0.01)
 
 
 @pytest.fixture
@@ -226,6 +235,62 @@ async def test_it_waits_for_quiet_and_yields_to_a_reply(make: Any) -> None:
     assert len(k.asked) == 2 and [n["name"] for n in k.memory.notes(APP)] == ["Work"]
     k.keeper.chat_deleted(chat)
     assert chat not in k.keeper._state["seen"]
+
+
+async def test_a_model_that_goes_away_meanwhile_costs_no_memory(make: Any, caplog: pytest.LogCaptureFixture) -> None:
+    k = make(UserError("The model stopped with an error: server is shutting down"))
+    first, second = k.chat(["I work as a nurse, mostly night shifts."]), k.chat(["My sister lives in Porto."])
+    k.keeper.reply_done(first, {}, "")
+    k.keeper.reply_done(second, {}, "")
+    await wait_until(lambda: len(k.asked) >= 2)
+    assert "nurse" in k.asked[0]["user"] and "Porto" in k.asked[1]["user"]  # (the others get their turn)
+    k.answer = lambda messages: ("REMEMBER Family: A sister in Porto." if "My sister" in messages[1]["content"]
+                                 else "REMEMBER Work: Is a nurse.")
+    await k.idle()
+    assert sorted(n["name"] for n in k.memory.notes(APP)) == ["Family", "Work"]
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    # One that never works is left alone after a few tries, until its person writes again.
+    k.answer, k.asked = UserError("Too long for this model."), []
+    k.say(first, ["I moved to the day shift."])
+    k.keeper.feedback(first, "a thumbs up")
+    await k.run(first)
+    assert len(k.asked) == mk.MAX_TRIES and not k.waiting.exists()
+    k.answer = "REMEMBER Work: Works the day shift."
+    await k.run(first)
+    assert "I moved to the day shift." in k.asked[-1]["user"] and "thumbs up" in k.asked[-1]["user"]
+    assert "day shift" in k.memory.read(APP, "work")["text"]
+
+
+async def test_what_waits_is_learned_after_a_restart(make: Any) -> None:
+    k = make("REMEMBER Work: Is a nurse.")
+    k.model = ""  # no model is loaded when Oracle restarts for an update
+    chat, gone, off = (k.chat([text]) for text in ("I work as a nurse.", "This chat is deleted.", "Not to be read."))
+    for one in (chat, gone):
+        k.keeper.reply_done(one, {}, "")
+    k.keeper.feedback(chat, "a thumbs down (Too long)")
+    k.keeper.chat_deleted(gone)
+    await k.keeper.close()
+    k.new().start()
+    assert list(k.keeper._pending) == [chat]
+    await asyncio.sleep(0.1)
+    assert k.asked == []
+    k.model = "qwen-test"
+    await k.idle()
+    assert len(k.asked) == 1 and "They gave a thumbs down (Too long)." in k.asked[0]["user"]
+    assert [n["name"] for n in k.memory.notes(APP)] == ["Work"]
+    # Nothing waits any more, also after the next restart. With the memory switched off nothing is kept.
+    await k.keeper.close()
+    assert not k.new()._pending
+    k.keeper.start()
+    k.enabled = False
+    k.keeper.reply_done(off, {}, "")
+    await k.keeper.close()
+    assert not k.new()._pending
+    # A damaged file costs nothing.
+    k.waiting.write_text('{"chats": ["' + chat + '", 5, "../x"], "feedback": 7}', encoding="utf-8")
+    assert list(k.new()._pending) == [chat]
+    k.waiting.write_text("[", encoding="utf-8")
+    assert not k.new()._pending
 
 
 TIDY = (

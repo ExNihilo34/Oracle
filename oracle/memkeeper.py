@@ -14,6 +14,8 @@ What keeps this safe and out of the way:
 * The keeper runs only while nothing else needs the model: no reply is being written, no thread
   is working, screen control is off and the model is loaded (it never wakes or loads one). A
   reply that starts meanwhile cancels the pass at once; it is done again later.
+* What waits is kept in a small file: a restart (an update, say) or a model that goes away in the
+  middle costs nothing, the chat is looked at later.
 * Every change is written down (``recent``), so the person can see what was learned and from
   which chat, and undo it.
 
@@ -36,8 +38,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from oracle import memory as memory_mod
-from oracle.chats import ChatStore, now_iso
-from oracle.schema import Message, NotFound
+from oracle.chats import ChatStore, now_iso, valid_id
+from oracle.schema import Message, NotFound, UserError
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +48,9 @@ MAX_NEW_MESSAGES = 6  # of the person's messages read in one pass (the newest)
 MAX_MESSAGE_CHARS = 1_500
 MIN_NEW_CHARS = 12  # less than this ("thanks", "ok") is not worth a pass
 MAX_CHANGES = 5  # per pass
+MAX_TRIES = 3  # of one chat, when the model gives no answer
 MAX_RECENT = 50  # changes kept per memory
+MAX_WAITING = 200  # chats that wait to be looked at
 MEMORY_SHOWN_CHARS = 2_400  # of the memory shown to the model, so it does not save a fact twice
 ANSWER_TOKENS = 320
 TIDY_TOKENS = 900
@@ -147,8 +151,10 @@ class MemoryKeeper:
         self._project_name = project_name
         self._changed = changed
         self._delay = delay
-        self._pending: dict[str, None] = {}  # chat ids, oldest first
-        self._feedback: dict[str, list[str]] = {}  # chat id -> the person's ratings of replies, in words
+        self._waiting_path = state_path.with_name("waiting.json")
+        # chat ids, oldest first; and per chat the person's ratings of replies, in words
+        self._pending, self._feedback = self._read_waiting()
+        self._tries: dict[str, int] = {}  # chat id -> passes the model gave no answer to
         self._wake = asyncio.Event()
         self._task: Optional[asyncio.Task] = None
         self._pass: Optional[asyncio.Task] = None
@@ -184,6 +190,46 @@ class MemoryKeeper:
             with contextlib.suppress(OSError):
                 tmp.unlink()
 
+    def _read_waiting(self) -> tuple[dict[str, None], dict[str, list[str]]]:
+        try:
+            raw = json.loads(self._waiting_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        chats = raw.get("chats") if isinstance(raw, dict) and isinstance(raw.get("chats"), list) else []
+        said = raw.get("feedback") if isinstance(raw, dict) and isinstance(raw.get("feedback"), dict) else {}
+        pending = dict.fromkeys(c for c in chats if valid_id(c))
+        return pending, {c: [t[:MAX_MESSAGE_CHARS] for t in said[c] if isinstance(t, str)][-MAX_NEW_MESSAGES:]
+                         for c in pending if isinstance(said.get(c), list)}
+
+    def _keep_waiting(self) -> None:
+        """Writes down what waits (a few lines), or removes the file when nothing does."""
+        for chat_id in list(self._pending)[:-MAX_WAITING]:
+            del self._pending[chat_id]
+        tmp = self._waiting_path.with_suffix(".tmp")
+        try:
+            if not self._pending:
+                self._waiting_path.unlink(missing_ok=True)
+                return
+            self._waiting_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps({"chats": list(self._pending), "feedback": {
+                c: self._feedback[c] for c in self._pending if c in self._feedback}}, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self._waiting_path)
+        except OSError:
+            log.debug("Saving what the memory keeper has to look at failed", exc_info=True)
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+
+    def _wait_for(self, chat_id: str) -> None:
+        """This chat is looked at once things are quiet, after the ones that wait already."""
+        self._pending.pop(chat_id, None)
+        self._pending[chat_id] = None
+        self._keep_waiting()
+
+    def _looked_at(self, chat_id: str) -> None:
+        self._pending.pop(chat_id, None)
+        self._tries.pop(chat_id, None)
+        self._keep_waiting()
+
     def recent(self, scope: str) -> list[dict]:
         """What Oracle learned or dropped by itself in this memory, newest first."""
         return [dict(c) for c in self._state["recent"].get(scope, [])]
@@ -209,6 +255,8 @@ class MemoryKeeper:
     def start(self) -> None:
         if self._task is None or self._task.done():
             self._closing = False
+            if self._pending:
+                self._wake.set()
             self._task = asyncio.get_running_loop().create_task(self._loop(), name="oracle-memory-keeper")
 
     async def close(self) -> None:
@@ -224,8 +272,8 @@ class MemoryKeeper:
         """A reply has ended: its chat is looked at once things are quiet."""
         if error or self._closing or not self._enabled():
             return
-        self._pending.pop(chat_id, None)
-        self._pending[chat_id] = None
+        self._tries.pop(chat_id, None)
+        self._wait_for(chat_id)
         self._wake.set()
 
     def feedback(self, chat_id: str, text: str) -> None:
@@ -236,8 +284,8 @@ class MemoryKeeper:
         items = self._feedback.setdefault(chat_id, [])
         items.append(str(text)[:MAX_MESSAGE_CHARS])
         del items[:-MAX_NEW_MESSAGES]
-        self._pending.pop(chat_id, None)
-        self._pending[chat_id] = None
+        self._tries.pop(chat_id, None)
+        self._wait_for(chat_id)
         self._wake.set()
 
     def reply_started(self, chat_id: str) -> None:
@@ -247,9 +295,10 @@ class MemoryKeeper:
             task.cancel()
 
     def chat_deleted(self, chat_id: str) -> None:
-        self._pending.pop(chat_id, None)
         self._feedback.pop(chat_id, None)
         self._state["seen"].pop(chat_id, None)
+        if chat_id in self._pending:
+            self._looked_at(chat_id)
 
     # -- the loop ---------------------------------------------------------------
 
@@ -265,6 +314,8 @@ class MemoryKeeper:
                     continue
                 if not self._enabled():
                     self._pending.clear()
+                    self._feedback.clear()
+                    self._keep_waiting()
                     break
                 if not self._free() or not self._model():
                     continue
@@ -274,14 +325,24 @@ class MemoryKeeper:
                 self._tell("")
                 try:
                     await self._pass
-                    self._pending.pop(chat_id, None)
+                    self._looked_at(chat_id)
+                except UserError as exc:
+                    # No answer: the model was unloaded, or it can't do this. The others go first,
+                    # then this one again.
+                    self._tries[chat_id] = self._tries.get(chat_id, 0) + 1
+                    if self._tries[chat_id] < MAX_TRIES:
+                        log.info("The memory is updated from chat %s later: %s", chat_id, exc)
+                        self._wait_for(chat_id)
+                    else:
+                        log.warning("The memory wasn't updated from chat %s: %s", chat_id, exc)
+                        self._looked_at(chat_id)
                 except asyncio.CancelledError:
                     if self._closing or not self._pass.cancelled():
                         raise
                     # (a reply started: this chat is looked at again later)
                 except Exception:  # noqa: BLE001 - the keeper never gets in anybody's way
                     log.exception("Updating the memory from chat %s failed", chat_id)
-                    self._pending.pop(chat_id, None)
+                    self._looked_at(chat_id)
                 finally:
                     self._pass = None
                     self.learning = False
