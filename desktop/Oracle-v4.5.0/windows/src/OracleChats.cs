@@ -22,6 +22,7 @@ internal sealed record OracleChat(string Id, string Title, string ProjectId, Tur
     public string PendingSince { get; init; } = "";
     public WaitingMessage[] Waiting { get; init; } = [];
     public int Folders { get; init; }
+    public string Effort { get; init; } = "auto";
 }
 
 internal sealed partial class OracleChats : IDisposable
@@ -358,6 +359,7 @@ internal sealed partial class OracleChats : IDisposable
             tools && Flag(settings, "web"), tools && Flag(settings, "screen"), pending, status)
         {
             Waiting = WaitingIn(root),
+            Effort = ThinkingLevels.Read(root),
             Folders = root.TryGetProperty("folders", out var folders) && folders.ValueKind == JsonValueKind.Array
                 ? folders.GetArrayLength() : 0
         };

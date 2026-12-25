@@ -7,6 +7,8 @@ internal sealed record ActivityStep(string Label, string Outcome, bool Attention
 {
     // Oracle's Auto mode allowed this one. Nobody was asked.
     public bool Auto { get; init; }
+    // The service still has the earlier version of this file or folder (kept for 7 days).
+    public string Change { get; init; } = "";
 }
 
 // Never retain the service's step text. Even a title or result may include private input.
@@ -94,7 +96,11 @@ internal sealed record ReplyActivity(ActivityStep[] Steps, int Omitted, int Toke
             _ => "Finished"
         };
         return new(label, outcome, outcome is not ("Finished" or "Action taken"), PositiveInt(step, "ms"))
-            { Auto = Field(step, "auto").ValueKind == JsonValueKind.True };
+        {
+            Auto = Field(step, "auto").ValueKind == JsonValueKind.True,
+            Change = status == "done" && kind == "folder" && outcome != "Undone" && Text(step, "change") is var change &&
+                OracleChats.ChangeId(change) ? change : ""
+        };
     }
 
     // The service also uses refused for policy blocks and missed prompts. Never guess who declined.

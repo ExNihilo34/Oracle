@@ -234,9 +234,11 @@ public partial class MainWindow
         {
             if (chat.ServiceId == "")
             {
+                string effort = chat.Effort;
                 var created = await chats.CreateChat(chat.ProjectId, chat.NewFolders, run.Token);
                 ApplyChat(chat, created);
                 chat.NewFolders = [];
+                if (effort != "auto") chat.Effort = await chats.SetEffort(created.Id, effort, run.Token);
                 run.Token.ThrowIfCancellationRequested();
             }
             pendingReply = "";

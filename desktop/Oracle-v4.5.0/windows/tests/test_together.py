@@ -100,6 +100,10 @@ async def everything(make_app, tmp_path, *, linked: bool = True):
         await watch.__aexit__(None, None, None)
 
 
+async def last_message(device: Device, chat: str) -> dict:
+    return (await device("GET", f"/api/chats/{chat}"))["messages"][-1]
+
+
 async def waiting_step(device: Device, chat: str) -> dict:
     for _ in range(400):
         steps = (await device("GET", f"/api/chats/{chat}"))["messages"][-1].get("steps") or []
@@ -148,6 +152,10 @@ async def test_a_question_waits_on_every_device_and_any_of_them_answers(make_app
         assert await windows("answer", chat, "allow")
         assert not (await windows("sent"))["Pending"]
         assert (notes / "a.txt").read_text(encoding="utf-8") == "spring"
+        # Undone from Windows, then changed again. Nothing is undone twice.
+        assert await windows("undo", chat) == ["Undone"] and (notes / "a.txt").read_text(encoding="utf-8") == "winter"
+        assert (await last_message(phone, chat))["steps"][0]["undone"] is True
+        (notes / "a.txt").write_text("spring", encoding="utf-8")
         # A deletion, asked on the phone with a short path and answered on Windows.
         await phone("POST", f"/api/chats/{chat}/send", {"content": 'mock:tool delete_file {"path": "a.txt"}'})
         asked = await windows("wait", chat)
@@ -226,6 +234,11 @@ async def test_folders_chosen_on_windows_and_a_reply_asked_for_again(make_app, t
         assert added in {f["id"] for f in await pc.own_folders()}
         assert linked is (added not in {f["id"] for f in await mac.own_folders()})
         assert "refused" in await windows.ask("add-folder", str(Path.home()), "read")
+        # How much it thinks, the same on every device.
+        assert await windows("think", chat, "high") == "high"
+        assert (await phone("GET", f"/api/chats/{chat}"))["effort"] == "high"
+        assert await windows("think", chat, "auto") == "auto"
+        assert "effort" not in await phone("GET", f"/api/chats/{chat}")
         # Again: one new reply in the place of the old one, on every device.
         assert await windows("send", chat, "mock:long Tell me about lighthouses")
         await windows("sent")

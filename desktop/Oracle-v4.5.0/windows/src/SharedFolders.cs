@@ -63,6 +63,35 @@ internal sealed partial class OracleChats
                 throw new Notice("Oracle couldn’t switch on every folder. Open Folders again to check them."), token, MaxChatBytes);
     }
 
+    // Six random bytes, written by the service.
+    internal static bool ChangeId(string value) => value is { Length: 12 } && value.All(char.IsAsciiHexDigitLower);
+
+    // Puts a file back as it was. The service refuses when it was changed again since, and says why.
+    internal async Task Undo(string change, CancellationToken token)
+    {
+        if (!ChangeId(change)) throw new Notice("This change can’t be undone.");
+        await ConfirmService(token);
+        try
+        {
+            if (!await Request(HttpMethod.Post, "api/workfolders/changes/" + change + "/undo", new { }, root => Flag(root, "ok"), token))
+                throw new Notice("Oracle couldn’t confirm the undo. Check the file.");
+        }
+        catch (Notice refused) when (refused.Message == Rejected(409).Message)
+        { throw new Notice("Not undone: the file was changed again since, or something else has its name now."); }
+        catch (Notice refused) when (refused.Message == Rejected(404).Message)
+        { throw new Notice("Oracle doesn’t have the earlier version any more. It keeps them for 7 days."); }
+    }
+
+    // How much the model thinks in this chat. "auto" is the model's own setting.
+    internal async Task<string> SetEffort(string id, string level, CancellationToken token)
+    {
+        if (!ThinkingLevels.All.Contains(level)) throw new Notice("Unknown thinking level.");
+        await ConfirmService(token);
+        string now = await Request(HttpMethod.Patch, "api/chats/" + Id(id), new { effort = level },
+            root => Text(root, "id") == id ? ThinkingLevels.Read(root) : throw new Notice(Changed), token, MaxChatBytes);
+        return now == level ? now : throw new Notice("Oracle kept the previous thinking level.");
+    }
+
     // The last reply again, by the service, which keeps the earlier one as a version. One submission.
     internal async Task Regenerate(string id, string? expectedModel, Func<CancellationToken, Task>? verifyDestination, CancellationToken token)
     {

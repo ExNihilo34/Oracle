@@ -138,6 +138,17 @@ public partial class MainWindow
                     allowed.Margin = new Thickness(10, 0, 0, 0);
                     result.Children.Add(allowed);
                 }
+                if (step.Change.Length > 0 && UsingService && current.ServiceId is { Length: > 0 } home)
+                {
+                    var undo = new Button
+                    {
+                        Style = (Style)FindResource("Quiet"), Content = "Undo", Foreground = B("Mint"), FontSize = 13, MinHeight = 0,
+                        Padding = new Thickness(8, 0, 8, 1), Margin = new Thickness(8, -1, 0, 0), ToolTip = "Put the earlier version back"
+                    };
+                    AutomationProperties.SetName(undo, "Undo this folder change");
+                    undo.Click += (_, _) => UndoChange(undo, step.Change, home);
+                    result.Children.Add(undo);
+                }
                 if (step.Milliseconds > 0)
                 {
                     var elapsed = Label(StepTime(step.Milliseconds), "Soft");

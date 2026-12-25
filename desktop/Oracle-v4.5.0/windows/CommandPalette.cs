@@ -46,6 +46,8 @@ public partial class MainWindow
             }, Key.Y, true);
         if (AutoAvailable && !changingMode)
             Add(AutoOn ? "Turn off Auto" : "Turn on Auto…", "\uEA18", "permission approve automatically ask mode low-risk", () => SwitchAuto(null, null), Key.A, true);
+        if (CanChooseFolders && toolsState?.Levels is { Length: > 0 })
+            Add("Thinking level…", "\uE945", "effort reasoning think harder faster off low medium high", ChooseThinking);
         if (CanChooseFolders)
             Add("Folders for this chat…", "\uE8B7", "share files directory access read edit work", ChooseFolders);
         if (!Busy)

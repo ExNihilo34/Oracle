@@ -138,6 +138,35 @@ internal sealed class ChatFoldersSheet : Sheet
     protected override void Commit() { if (!busy && !closed) DialogResult = true; }
 }
 
+// How much the model thinks before it answers, for one chat.
+internal sealed class ThinkingSheet : Sheet
+{
+    internal string Level { get; private set; }
+
+    internal ThinkingSheet(Window owner, string[] offered, string now) : base(owner, "Thinking", "Use this level", 560)
+    {
+        Level = now;
+        foreach (string level in offered)
+        {
+            var (label, help) = ThinkingLevels.Words(level);
+            var text = new StackPanel();
+            var name = Note(label, 15, "Ink");
+            var about = Note(help, 13);
+            name.Margin = about.Margin = new Thickness(0);
+            text.Children.Add(name); text.Children.Add(about);
+            var option = new RadioButton
+            {
+                Style = (Style)FindResource("DestinationChoice"), GroupName = "Thinking", Tag = level, Content = text, IsChecked = level == now,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 6, 0, 2)
+            };
+            AutomationProperties.SetName(option, label + ". " + help);
+            option.Checked += (_, _) => Level = level;
+            Body.Children.Add(option);
+        }
+        Body.Children.Add(Note(ThinkingLevels.Footnote, 13));
+    }
+}
+
 // How much Oracle may do in a new folder. Read only unless the person picks more.
 internal sealed class FolderAccessSheet : Sheet
 {
@@ -215,6 +244,48 @@ public partial class MainWindow
             SetStatus(folders.Length == 0 ? "This chat uses no shared folders." :
                 (folders.Length == 1 ? "This chat can use 1 folder. " : $"This chat can use {folders.Length} folders. ") +
                 (AutoOn ? "Auto allows small changes and asks about the rest." : "Oracle asks before it changes a file."));
+    }
+
+    async void ChooseThinking()
+    {
+        if (!CanChooseFolders || exiting || toolsState?.Levels is not { Length: > 0 } levels) return;
+        var chat = current;
+        string shown = ThinkingLevels.Shown(chat.Effort, levels);
+        var sheet = new ThinkingSheet(this, levels, shown);
+        if (sheet.ShowDialog() != true || exiting || chat != current || sheet.Level == shown) return;
+        await SaveThinking(chat, sheet.Level);
+    }
+
+    internal async Task SaveThinking(Conversation chat, string level)
+    {
+        if (chat.ServiceId is not { Length: > 0 } id) chat.Effort = level; // Sent when the chat starts.
+        else
+        {
+            var run = Begin("Changing the thinking level…");
+            try { chat.Effort = await chats.SetEffort(id, level, run.Token); }
+            catch (Exception ex) { if (!exiting) SetStatus(Friendly(ex), true); return; }
+            finally { Finish(); }
+        }
+        if (chat == current && !exiting) SetStatus($"Thinking: {ThinkingLevels.Words(level).Label}. {ThinkingLevels.Words(level).Help}.");
+    }
+
+    // Undo from the steps below a reply. The row says what happened, and the service keeps the record.
+    async void UndoChange(Button button, string change, string id)
+    {
+        if (exiting || Busy || !UsingService || current.ServiceId != id) return;
+        if (!connected) { SetStatus("Press F5 to connect to Oracle first.", true); return; }
+        if (!Sheet.Confirm(this, "Undo this change?", "The file or folder goes back to how it was before this change.", "Undo")) return;
+        if (exiting || Busy || current.ServiceId != id) return;
+        var run = Begin("Undoing the change…");
+        try
+        {
+            await chats.Undo(change, run.Token);
+            if (exiting) return;
+            button.IsEnabled = false; button.Content = "Undone";
+            SetStatus("Undone.");
+        }
+        catch (Exception ex) { if (!exiting) SetStatus(Friendly(ex), true); }
+        finally { Finish(); }
     }
 
     bool CanTryAgain => UsingService && connected && !sharedPending && current is { ServiceId.Length: > 0, Waiting.Length: 0 };

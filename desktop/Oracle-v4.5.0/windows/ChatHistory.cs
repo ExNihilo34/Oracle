@@ -420,6 +420,18 @@ public partial class MainWindow
             };
             folders.Click += (_, _) => ChooseFolders();
             menu.Items.Add(folders);
+            if (toolsState?.Levels is { } levels)
+            {
+                var thinking = new MenuItem
+                {
+                    Header = "Thinking…", InputGestureText = levels.Length == 0 ? "" : ThinkingLevels.Words(ThinkingLevels.Shown(current.Effort, levels)).Label,
+                    Padding = new Thickness(8), IsEnabled = CanChooseFolders && levels.Length > 0,
+                    ToolTip = levels.Length == 0 ? ThinkingLevels.CannotThink : "How much the model thinks before it answers"
+                };
+                ToolTipService.SetShowOnDisabled(thinking, true);
+                thinking.Click += (_, _) => ChooseThinking();
+                menu.Items.Add(thinking);
+            }
         }
         if (UsingService && current.PendingImage == null)
         {

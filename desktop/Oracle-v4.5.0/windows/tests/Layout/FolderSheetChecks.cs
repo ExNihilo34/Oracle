@@ -61,6 +61,13 @@ internal static class FolderSheetChecks
         Children<RadioButton>(root).Last().IsChecked = true;
         Check(access.Edit, "read and edit");
         Check(Children<TextBlock>(root).Any(t => t.Text.Contains("paired machines")), "says who else can use it");
+
+        var think = new ThinkingSheet(owner, ["auto", "low", "high"], "auto");
+        root = Render(think, 580, 480, "thinking-level", output);
+        var levels = Children<RadioButton>(root).ToArray();
+        Check(levels.Length == 3 && levels[0].IsChecked == true && think.Level == "auto", "the level in use");
+        levels[2].IsChecked = true;
+        Check(think.Level == "high" && levels[0].IsChecked == false, "one level at a time");
         Console.WriteLine("Folder sheets passed.");
     }
 }

@@ -125,7 +125,7 @@ public partial class MainWindow
         chat.Generating = data.Pending;
         chat.Title = data.Title; chat.ProjectId = data.ProjectId; chat.ProjectName = ProjectName(data.ProjectId);
         chat.Turns.Clear(); chat.Turns.AddRange(data.Turns);
-        chat.Waiting = data.Waiting; chat.Folders = data.Folders;
+        chat.Waiting = data.Waiting; chat.Folders = data.Folders; chat.Effort = data.Effort;
         shared[data.Id] = chat;
         UpdateSummary(chat);
         if (chat == current)

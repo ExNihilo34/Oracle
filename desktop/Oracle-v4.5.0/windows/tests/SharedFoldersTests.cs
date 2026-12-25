@@ -75,6 +75,22 @@ static partial class Tests
         }
         Verify(writes.Count == 1, "refused without a write");
 
+        // Thinking levels: the vectors of tests/web/effort.test.mjs.
+        string[] Offer(string model) { using var doc = JsonDocument.Parse(model); return ThinkingLevels.Offered(doc.RootElement); }
+        Verify(Offer("{}").Length == 5 && Offer("""{"thinking":false,"effort":[]}""").Length == 0 &&
+            Offer("""{"thinking":true,"effort":["off","low","high","odd"]}""").SequenceEqual(["auto", "off", "low", "high"]), "levels a model offers");
+        Verify(ThinkingLevels.Shown("medium", ["auto", "low", "high"]) == "high" && ThinkingLevels.Shown("high", ["auto", "low"]) == "auto" &&
+            ThinkingLevels.Shown("low", []) == "low", "a missing level is the next one up");
+        await Reject<Notice>(() => api.SetEffort(chat, "extreme", default), "unknown level");
+
+        // Undo keeps to real change identifiers, and a step says when there is something to undo.
+        await Reject<Notice>(() => api.Undo("../settings", default), "made-up change");
+        Verify(writes.Count == 1, "still nothing written");
+        string Step(string extra) => $$"""{"steps":[{"kind":"folder","status":"done"{{extra}}}]}""";
+        string Undoable(string extra) { using var doc = JsonDocument.Parse(Step(extra)); return ReplyActivity.Parse(doc.RootElement)!.Steps[0].Change; }
+        Verify(Undoable($$""","change":"{{notes}}" """) == notes && Undoable("") == "" && Undoable(""","change":"../x" """) == "" &&
+            Undoable($$""","change":"{{notes}}","undone":true""") == "", "what can be undone");
+
         // Adding a folder of this PC, and saying so when paired machines get to use it.
         bool shares = false;
         writes.Clear();

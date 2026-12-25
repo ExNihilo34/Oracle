@@ -36,6 +36,8 @@ internal sealed record ServiceToolsState(ServiceModel? Current, IReadOnlyList<Se
     internal int SkippedModels { get; init; }
     // "ask", "auto", or "" for a service before 3.7, which always asks.
     internal string Approvals { get; init; } = "";
+    // null: a service without thinking levels. Empty: the model can't think.
+    internal string[]? Levels { get; init; }
     public bool CanTest => !Active && !Linked && Current is { Loaded: true, Usable: true, Vision: true, Tools: true };
     public bool ReadyForScreen => CanTest && Available && Checked && ScreenEnabled &&
         Current!.Context >= 16000 && Verdict == "pass";
@@ -199,7 +201,9 @@ internal sealed class ServiceToolsApi : IDisposable
             linked || model == null || verdict is not ("pass" or "fail") ? "" : verdict, available, linked)
         {
             SkippedModels = items.GetArrayLength() - models.Count,
-            Approvals = Mode(Field(status, "approvals"))
+            Approvals = Mode(Field(status, "approvals")),
+            Levels = Field(status, "features") is { ValueKind: JsonValueKind.Array } features && features.EnumerateArray()
+                .Any(f => f.ValueKind == JsonValueKind.String && f.ValueEquals("effort")) ? ThinkingLevels.Offered(selected) : null
         };
     }
 

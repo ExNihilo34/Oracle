@@ -30,6 +30,10 @@ static partial class Tests
                 case "set-folders": return (await chats.SetFolders(id, await chats.ChatFolders(id, token), line[2..], token)).Folders;
                 case "add-folder":
                     using (var links = new MachineLinks(service)) return await links.AddFolder(id, line[2] == "edit", true, token) is { Shared: true } added ? added.Added : "";
+                case "think": return await chats.SetEffort(id, line[2], token);
+                case "undo":
+                    await chats.Undo((await chats.Chat(id, token)).Turns[^1].Activity!.Steps.Single(s => s.Change != "").Change, token);
+                    return (await chats.Chat(id, token)).Turns[^1].Activity!.Steps.Select(s => s.Outcome).ToArray();
                 case "again": await chats.Regenerate(id, (await tools.Load(token)).Current?.Id, null, token); return true;
                 case "mode":
                     var state = await tools.Load(token);
