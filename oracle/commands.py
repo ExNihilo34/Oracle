@@ -23,6 +23,7 @@ runs Oracle can do. That is why every one is shown, and why the risky ones are a
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import logging
 import os
@@ -76,6 +77,22 @@ def shell_args(command: str, platform: str = sys.platform) -> list[str]:
     if platform == "darwin":
         return ["/bin/zsh", "-l", "-c", command]  # (-l: finds what the person installed, e.g. with Homebrew)
     return ["/bin/bash", "-c", command]
+
+
+def _in_the_older_set(error: UnicodeError) -> tuple[str, int]:
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    return error.object[error.start:error.end].decode("mbcs" if sys.platform == "win32" else "cp1252", "replace"), error.end
+
+
+codecs.register_error("oracle-older-set", _in_the_older_set)
+
+
+def decoder(platform: str = sys.platform) -> codecs.IncrementalDecoder:
+    """Reads what a command prints, piece by piece: UTF-8, and on Windows what isn't UTF-8 in the PC's
+    older character set. ``hostname``, ``attrib``, ``tree`` and ``certutil`` write that whatever the console
+    is set to, and a file name with a letter lost can't be found again."""
+    return codecs.getincrementaldecoder("utf-8")("oracle-older-set" if platform == "win32" else "replace")
 
 
 def child_env() -> dict[str, str]:
@@ -164,14 +181,14 @@ class _Child:
         self.reader = asyncio.ensure_future(self._read(output))
 
     async def _read(self, output: Output) -> None:
-        import codecs
-        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        reads = decoder()
         stream = self.proc.stdout
         while stream is not None:
             data = await stream.read(65_536)
             if not data:
                 break
-            output.add(decoder.decode(data))
+            output.add(reads.decode(data))
+        output.add(reads.decode(b"", True))  # (the beginning of a letter that never came)
 
     async def wait(self) -> int | None:
         await procutil.wait_exit(self.proc)
