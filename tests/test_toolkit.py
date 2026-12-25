@@ -23,7 +23,7 @@ from oracle.toolkit import (
     MSG_NO_TOOLS, MSG_UPDATE_LLAMA, MSG_WEB_MASTER_OFF, NOTICE_WEB_SWITCHED, CapsCache, Toolkit, canned_web,
     in_test_mode, make_test_tools,
 )
-from tests.fakes_tools import FakePages, FakeSearch, tool_context
+from tests.fakes_tools import FakePages, FakeSearch, FakeTool, tool_context
 
 TODAY = date(2026, 12, 5)
 MODEL = "qwen3.6-test"
@@ -183,6 +183,30 @@ async def test_an_unknown_context_size_is_taken_as_8192_for_tools() -> None:
     assert plan.history_tokens is not None
     plain = await make_toolkit(ModelCaps(tools=True, n_ctx=0)).plan(_chat(web=False), from_pc=True, model_id=MODEL)
     assert plain.history_tokens is None
+
+
+@pytest.mark.oracle26
+async def test_a_model_without_room_for_oracles_tools_is_told_why() -> None:
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192), settings={"codeRun": True})
+    kit.own = lambda chat: [FakeTool("run_python")]
+    kit.no_room = lambda mid, n: f"{mid} has {n} tokens. Choose 16K."
+    why = f"{MODEL} has 8192 tokens. Choose 16K."
+    plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert plan.tools == [] and texts.NO_ROOM_NOTE.format(why=why) in plan.house_text
+    assert texts.NO_RUN_NOTE not in plan.house_text  # (that one sends the person to a switch that is on)
+    assert plan.notices == [f"Oracle can't run commands or use its other tools in this chat. {why}"]
+    again = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert again.notices == [] and why in again.house_text  # told once, known always
+    # Switched off, or a model that can't use tools: the size is not the reason.
+    for caps, on in ((ModelCaps(tools=True, n_ctx=8_192), False), (ModelCaps(tools=False, n_ctx=8_192), True)):
+        kit = make_toolkit(caps, settings={"codeRun": on})
+        plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+        assert plan.notices == [] and texts.NO_RUN_NOTE in plan.house_text
+    # With room, the tool is there and nothing is said.
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=16_384), settings={"codeRun": True})
+    kit.own = lambda chat: [FakeTool("run_python")]
+    plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
+    assert names(plan) == ["run_python"] and plan.notices == [] and "# Running things" not in plan.house_text
 
 
 async def test_tools_are_dropped_with_their_notice_when_the_context_is_too_small() -> None:
