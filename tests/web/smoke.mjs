@@ -2735,7 +2735,10 @@ async def main():
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:  # (Windows: the test ends this process outright)
+            pass
     await stop.wait()
     await asyncio.wait_for(app.stop(), 30)
 
