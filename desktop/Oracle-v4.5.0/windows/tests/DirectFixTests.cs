@@ -63,7 +63,7 @@ internal static class DirectFixTests
             using var sent = JsonDocument.Parse(await req.Content!.ReadAsByteArrayAsync());
             var rows = sent.RootElement.GetProperty("messages");
             int n = rows.GetArrayLength();
-            Check(n > 0 && n < 24 && rows[0].GetProperty("role").GetString() == "user" &&
+            Check(n > 1 && n < 24 && rows[0].GetProperty("content").GetString() == Gateway.NoTools && rows[1].GetProperty("role").GetString() == "user" &&
                 rows[n - 1].GetProperty("content").GetString() == history[^1].Text, "recent turns fit and preserve current prompt");
             if (++count == 1) { previous = n; return Text(TooLong, code: HttpStatusCode.BadRequest); }
             Check(n < previous, "server context refusal trims one more time");
