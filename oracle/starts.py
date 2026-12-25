@@ -758,7 +758,7 @@ class _Walk:
                         self.unsure(bases)
             elif sure and not self.flat(" ".join(given), bases) and (
                     name := next((word for word in given if not word.startswith("-")), "")) and (
-                    self.made or not re.match(r"^[\w./:~-]+$", name)) and re.split(r"[/\\]", name)[-1].lower() not in self.written:
+                    self.made or not _is_path(name)) and re.split(r"[/\\]", name)[-1].lower() not in self.written:
                 self.unsure(bases)
         for name in re.findall(r"(?:^|\s)-\w*a\s+(\S.*)", " ".join(plain)) if head == "open" or plain[0] == "open" else ():
             found = self.add(_mac_app(bases[-1], name), full) or found
@@ -1051,10 +1051,21 @@ def _harmless(words: list[tuple[str, bool]]) -> bool:
     return first is None or ((head in _QUIET or bool(_CMDLET.match(head))) and not _RUN.search(" ".join(word for word, _quoted in words)))
 
 
+def _is_path(name: str) -> bool:
+    """A plain path: nothing in it is put together while the line runs. (Not there? Then nothing starts.)"""
+    return bool(re.match(r"^[\w./\\:~ (),&+@-]+$" if os.name == "nt" else r"^[\w./:~ (),&+@-]+$", name))
+
+
+def _is_odd(given: str) -> bool:
+    if re.match(r"^([\"'])[^\"']*\1$", given):  # (in quotes, brackets are part of the name)
+        return bool(re.search(r"[$`]|\{\}|%\w+%|!\w+!", given))
+    return bool(_ODD.search(re.sub(r"^([^({`]*)(?:[)}].*|`[\"']?$)", r"\1", given)))
+
+
 def _open(text: str) -> bool:
     """Does a line start something that it doesn't name (``xargs python``, ``& $tool``, ``python $(ls bot*)``)?"""
     return bool(_HANDED.search(text) or re.search(r"\[scriptblock\]::create\(\s*[^\s\"']", text, re.I) or _CODE_OF.search(text) or _VALUE.search(text)
-                or any(_ODD.search(re.sub(r"^([^({`]*)(?:[)}].*|`[\"']?$)", r"\1", given)) for given in _GIVEN.findall(text)))
+                or any(_is_odd(given) for given in _GIVEN.findall(text)))
 
 
 def _without_files(text: str) -> tuple[str, list[tuple[str, str]]]:

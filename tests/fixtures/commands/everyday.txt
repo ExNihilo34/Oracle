@@ -445,3 +445,6 @@ HERE="$PWD"; python "$HERE"/hello.py
 ./scripts/*.sh
 zip -r a.zip garden && ls -la a.zip
 uvx ruff check .
+python "C:/Program Files (x86)/App/tool.py"
+python "$HOME/My Tools (new)/tool.py" --all
+node "C:/Program Files/App/index.js"
