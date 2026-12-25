@@ -111,6 +111,17 @@ The first time, Oracle asks before it downloads what it needs. Speech is underst
 
 Open a project and choose **Files and instructions…**. Change its name, description and instructions, and add files with the button or by dropping them on the window. The window shows how much of the files the model reads. Choose a file to read it, save a copy or remove it. If another device changed a text meanwhile, Oracle keeps that one and tells you.
 
+## What Oracle knows
+
+**+ → What Oracle knows…** (or **Ctrl+Shift+P** and a few letters of what you look for) opens one window with four parts:
+
+- **Memory**: the notes Oracle keeps about you and how you like things. Read, change or delete any of them, add your own, and see what it learned lately. Two switches decide if it uses its memory and if it adds to it by itself.
+- **Learning**: the lessons Oracle wrote for itself from replies you rated or corrected. Keep, pause, reword or delete each one, and undo a change.
+- **Reminders**: what is waiting and what was shown in the last week. To set one, ask in any chat.
+- **Personality**: the words every model reads first. Change them, or go back to Oracle’s own.
+
+If another device, or Oracle itself, changed a text while you were editing it, nothing is saved over it and what you typed stays in the window. When this PC shows the chats of another machine, the notes, lessons and reminders are that machine’s. Its switches and its personality are changed there.
+
 ## Folders, thinking and your next message
 
 - **+ → Folders** chooses the folders this chat may work in. **Add a folder on this PC** shares a new one, as **Read only** or **Read and edit**. If your chats live on another machine, adding a folder here lets your paired machines work in the folders you add on this PC. The window says so first. Folders and screen control are not used in the same chat.
