@@ -153,7 +153,7 @@ _CONTAINER = re.compile(r"\b(?:docker|podman)\s+(?:container\s+)?exec\s+(?:-[euw
 _HEREDOC = re.compile(r"(?<!<)<<-?\s*[\"']?(?P<end>\w+)[\"']?|@(?P<mark>[\"'])(?=\n)")
 _MAKES = re.compile(r"(?:(?<![=-])>(?!\s*(?:&|nul\b|/dev/null|\$null))|(?<![\w.-])(?:copy|cp|move|mv|ren|rename|xcopy|robocopy|rsync|scp|ln|mklink|tee|install|"
                     r"set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|curl|wget|iwr|invoke-webrequest|git|gh|tar|zip|unzip|7z|zipapp|"
-                    r"expand-archive|base64|certutil|sed|patch)\s)", re.I)
+                    r"expand-archive|base64|certutil|sed|patch)\s|::(?:write|append)all\w+\()", re.I)
 # ``echo "import bot" > a.py``, ``Set-Content a.py "import bot"``, ``echo "import bot" | python``.
 _TOLD = re.compile(r"(?:^|[\n;|&({]|\b(?:echo|printf|write-output)(?:\s+-\w+)*)\s*(?P<a>\"[^\"\n]*\"|'[^'\n]*')\s*(?:(?:>>?|\|\s*(?:set-content|add-content|out-file|tee)\s+(?:-(?:file)?path\s+)?)\s*[\"']?(?P<to>[^\s\"'<>|;&]+)|"
                    r"\|\s*(?P<runner>python[\d.]*|py|(?:ba|z)?sh|iex|invoke-expression)\s*-?\s*(?=$|[\n;&|>)]))|"
@@ -166,7 +166,7 @@ _ENCODED = re.compile(r"base64|b64|\s-e(?:c|nc\w*)?\s", re.I)
 _BASE64 = re.compile(r"(?<![\w+/=])[A-Za-z0-9+/]{16,8000}={0,2}(?![\w+/=])")
 
 _TOKEN = re.compile(r"\"([^\"\n]{0,500})\"|'([^'\n]{0,500})'|([\n;|&(){}])|([^\s\"'|;&<>(){},]{1,500})")
-_CD = re.compile(r"\b(?:cd|chdir|pushd|set-location|sl)\s+(?:/d\s+)?(?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+))"
+_CD = re.compile(r"\b(?:cd|chdir|pushd|set-location|push-location|sl)\s+(?:-(?:literal)?path\s+)?(?:/d\s+)?(?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+))"
                  r"|\s(?:-C|--prefix|--directory|--project|--cwd|-workingdirectory)[ =](?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+))"
                  r"|\bstart\b[^\n;&|]*?\s/d\s*(?:\"([^\"\n]+)\"|([^\s\"'|;&<>()]+))", re.I)
 _PIPED = re.compile(r"\|\s*(?:&\s*)?[\"']?(?:[^\s\"'|]*[/\\])?(?:(?:ba|z)?sh|python[\d.]*|py|node|iex|invoke-expression|cmd|powershell|pwsh)\b", re.I)
@@ -255,7 +255,8 @@ def read(path: Path) -> str:
     except OSError:
         return ""
     text = data.decode("utf-16", "replace") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8", "replace")
-    return "\n".join(line[:2_000] for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+    # (Without the empty lines: thousands of them in a row would take the patterns here seconds.)
+    return "\n".join(line[:2_000] for line in text.replace("\r", "\n").split("\n") if line and not line.isspace())
 
 
 def _kind(path: Path) -> str:
@@ -511,6 +512,8 @@ class _Walk:
         self.names = names
         self.todo: deque[tuple[Path, str, bool, tuple[Path, ...]]] = deque()  # (path, its kind, full, where its modules are)
         self.trees: dict[Path, bool] = {}  # projects to look through -> must there be source in it?
+        self.programs: dict[str, str | None] = {}  # installed programs by name (looking through the PATH takes milliseconds)
+        self.lists: dict[Path, set[str]] = {}  # what lies in a folder, in small letters
         self.made = False  # a command of the line may make the file that a later one runs
         self.written: set[str] = set()  # names of files whose text stands in the line: it was looked at there
         self.maybe: list[Path] = []  # projects where the line starts something it doesn't name
@@ -610,7 +613,7 @@ class _Walk:
     def line(self, text: str, bases: Sequence[Path], full: bool, *, depth: int = 0, sure: bool = True) -> bool:
         """What a line starts or names; True when that led to something. ``sure``: it is a line to
         run, not just a text that may be one."""
-        text, written = _without_files(text)
+        text, written = _without_files("\n".join(row for row in text.split("\n") if row and not row.isspace()))
         for name, body in written:
             self.body(name, body, bases, full, depth, sure)
         text = _SPLIT.sub("", _ESCAPED.sub(r"'\2'", MESSAGE.sub(r"\1''", text)))
@@ -657,6 +660,9 @@ class _Walk:
             self.unsure(bases)
         piped = bool(_PIPED.search(text))
         for part in _parts(text):
+            if time.monotonic() > self.ends:
+                self.hidden.append(self.base)
+                return True
             found = self.part(part, bases, full, piped, depth, sure) or found
         for package, script in _npm_scripts(text, bases):
             self.add([package], False)
@@ -793,7 +799,7 @@ class _Walk:
                 self.missing = True  # (it is made by the same line, or it can't be seen from here)
                 self.tree(bases[-1], source=True)
                 return True
-        if quoted and re.search(r"\s", word) and depth < _DEPTH:
+        if quoted and re.search(r"[\s&|;<>]", word) and depth < _DEPTH:
             return self.line(word, bases, full, depth=depth + 1, sure=sure and not re.match(r"^(?:[A-Za-z]:|[/\\.~%$])", word))
         return self.program_named(word, bases, full, sure) if first else False
 
@@ -804,12 +810,13 @@ class _Walk:
             return False
         if os.name == "nt":
             endings = [end.lower() for end in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.JS").split(";") if end]
+            near = {path for base in bases for path in self.listed(base)} if bare else set()
             for end in dict.fromkeys([*endings, ".ps1", ".lnk"]):
-                if self.add(_all(bases, name + end), full, bases):
+                if (not bare or (name + end).lower() in near) and self.add(_all(bases, name + end), full, bases):
                     return True
         elif "/" in name:
             return self.add(_all(bases, name), full, bases)
-        where = shutil.which(name) if sure and bare and " " not in name else None
+        where = self.installed(name) if sure and bare and " " not in name else None
         if where is None:
             return False
         if module := _launcher(Path(where)):
@@ -819,6 +826,19 @@ class _Walk:
                 self.hidden.append(Path(where))
             return self.add(files, True, [Path(where).parent.parent]) or known
         return not _installed(where) and _kind(Path(where)) not in OPAQUE and self.add([Path(where)], full)
+
+    def installed(self, name: str) -> str | None:
+        if name not in self.programs:
+            self.programs[name] = shutil.which(name)
+        return self.programs[name]
+
+    def listed(self, folder: Path) -> set[str]:
+        if folder not in self.lists:
+            names: set[str] = set()
+            with contextlib.suppress(OSError):
+                names = {name.lower() for name in os.listdir(folder)}
+            self.lists[folder] = names
+        return self.lists[folder]
 
     def start_module(self, name: str, bases: Sequence[Path], full: bool) -> bool:
         """``python -m name``."""
@@ -1132,7 +1152,7 @@ def _first(words: Sequence[tuple[str, bool]]) -> int | None:
         low = word.lower()
         if low in _BEFORE and i < len(words) - 1:
             continue
-        if re.match(r"^(?:/[a-z]|-[\w:-]+|\$?[\w:]+=.*|=.*)$", low) or (quoted and i and " " in word and not re.search(r"[/\\]", word)):
+        if re.match(r"^(?:/(?:[a-z]|wait|min|max|(?:above|below)?normal|low|high|realtime|shared|separate)|-[\w:-]+|\$?[\w:]+=.*|=.*)$", low) or (quoted and i and " " in word and not re.search(r"[/\\]", word)):
             continue
         if i + 1 < len(words) and words[i + 1][0] in ("=", "+="):  # ($x = "text", $x = python bot.py)
             rest = words[i + 2:]

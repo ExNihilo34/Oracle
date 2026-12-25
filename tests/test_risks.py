@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
 import re
 import time
 import types
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from oracle import risks as r
+from oracle import starts
 
 ORDINARY = r'''
 git status
@@ -680,6 +682,38 @@ import glob; print(glob.glob("*.py"))
 '''.strip().splitlines())
 def test_a_python_program_next_to_one_is_ordinary(code, tmp_path: Path):
     assert r.program(code, str(put(tmp_path / "p", {**GARDEN, **STAND_IN}))) == ""
+
+
+def test_a_big_script_does_not_hold_up_the_question(tmp_path: Path, monkeypatch):
+    """Every word of a script may be a program, and looking for one through the PATH takes a while."""
+    asked: list[str] = []
+
+    def which(name, *_args, **_kwargs):
+        asked.append(name)
+        time.sleep(0.02)
+
+    monkeypatch.setattr(starts.shutil, "which", which)
+    here = str(put(tmp_path / "p", {"same.sh": "gadget a\n" * 3_000, "empty.sh": "echo 1" + "\n" * 20_000 + "echo 2\n",
+                                   "many.sh": "".join(f"gadget{i} a\n" for i in range(3_000))}))
+    assert r.command("bash same.sh", here) == ""
+    assert asked.count("gadget") == 1
+    began = time.monotonic()
+    assert r.command("echo 1" + "\n" * 5_000 + "echo 2", here) == ""
+    assert r.command("bash empty.sh", here) == ""
+    assert time.monotonic() - began < 2
+    began = time.monotonic()
+    assert r.command("bash many.sh", here) == "hidden"  # (it isn't read to its end in time)
+    assert time.monotonic() - began < starts.SECONDS + 3
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs")
+def test_windows_starts_a_program_by_its_bare_name(tmp_path: Path):
+    here = str(put(tmp_path / "p", {**GARDEN, **STAND_IN, "run.bat": "@echo off\npython larkbot.py\n"}))
+    for line in ("cmd /c run", 'cmd /c "run>nul"', "Push-Location ..; python p\\larkbot.py; Pop-Location",
+                 """[IO.File]::WriteAllText("$pwd\\a.py", 'import larkbot'); python a.py""", 'cmd /c "call run"', 'cmd /c "start /wait /b run"', 'cmd /c "start /min run"', "RUN", ".\\run"):
+        assert r.command(line, here) == "money", line
+    for line in ("python C:\\nothing\\tool.py", "python scripts\\nope.py", 'cmd /c "start /wait notepad"'):
+        assert r.command(line, here) == "", line
 
 
 def test_what_a_command_writes_to_a_file_is_read_before_it_runs(tmp_path: Path):
