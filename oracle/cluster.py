@@ -1526,14 +1526,29 @@ class HelperLink:
         """Oracle 3.9: both machines have the quick seal (its status is signed)."""
         return seal.offered(self.info)
 
+    async def _open(self, **kw: Any) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, AnySealer, AnySealer]:
+        """``tunnel_open`` to this machine, with the quick seal if both have it. A machine that was put
+        back to an Oracle without it since its last status refuses the hello that names it: then
+        its status is asked for again. Only that decides (it is signed and fresh), never the refusal
+        itself, so nobody on the way can choose the older seal."""
+        quick = self._quick()
+        try:
+            return await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(), quick=quick, **kw)
+        except PeerError as e:
+            if not quick or e.code != "unknown":
+                raise
+            await self.poll()
+            if not self.online or self._quick():
+                raise
+        return await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(), **kw)
+
     async def _gpu_relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await self._relay(reader, writer, only="gpu")
 
     async def _relay(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, only: str = "") -> None:
         _nodelay(writer)
         try:
-            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(), only=only,
-                                                 quick=self._quick())
+            r, w, send, recv = await self._open(only=only)
         except PeerError as e:
             self.tunnel_error = e.message
             log.warning("RPC tunnel to %s: %s", self.helper.name, e.message)
@@ -1561,8 +1576,7 @@ class HelperLink:
         """A request of this machine's to the llama-server on that one (Oracle 2.9)."""
         _nodelay(writer)
         try:
-            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
-                                                 timeout=15.0, service="router", quick=self._quick())
+            r, w, send, recv = await self._open(timeout=15.0, service="router")
         except PeerError as e:
             if e.message != self.router_error:
                 self.router_error = e.message
@@ -1585,8 +1599,7 @@ class HelperLink:
         """A request of this Oracle's to the chats on that machine (Oracle 3.0)."""
         _nodelay(writer)
         try:
-            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
-                                                 timeout=15.0, service="home", quick=self._quick())
+            r, w, send, recv = await self._open(timeout=15.0, service="home")
         except PeerError as e:
             if e.message != self.home_error:
                 self.home_error = e.message
@@ -1608,8 +1621,7 @@ class HelperLink:
         """A request of this Oracle's to the folders or the screen of that machine (Oracle 3.3)."""
         _nodelay(writer)
         try:
-            r, w, send, recv = await tunnel_open(self.helper, self.cluster.store.id, self.cluster.tag(),
-                                                 timeout=15.0, service="reach", quick=self._quick())
+            r, w, send, recv = await self._open(timeout=15.0, service="reach")
         except PeerError as e:
             if e.message != self.reach_error:
                 self.reach_error = e.message

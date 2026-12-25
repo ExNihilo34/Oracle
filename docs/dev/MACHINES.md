@@ -96,6 +96,9 @@ How two machines agree on it:
   doesn't open. (Nonces are hex, so the older data can't begin like that.)
 * A machine before 3.9, or one where `seal.available()` finds that the library is missing or gives
   wrong results, is used with `Sealer` as before. `quickSeal` in `/api/machines` says which it is.
+* A machine put back to an older Oracle ignores the new word in the hello, so its proof check fails.
+  `HelperLink._open` then asks for its status again and goes by what that says. The refusal alone
+  never leads to the older seal: anyone on the way could send one.
 
 `Sealer` stays: the two seals are the same to `relay()`.
 

@@ -138,6 +138,43 @@ async def test_a_machine_without_it_is_used_the_older_way(machine, tmp_path: Pat
     t.rpc.close()
 
 
+async def test_a_machine_put_back_to_an_older_oracle_still_lends(machine, tmp_path: Path,  # noqa: F811
+                                                                 monkeypatch) -> None:
+    """Between two of its statuses this machine still believes in the quick seal. An Oracle before
+    3.9 ignores what the hello says about it."""
+    t = await lent_tunnel(machine, tmp_path, monkeypatch)
+    link = t.pc.cluster.links[t.mac.id]
+    assert link._quick()
+    used = await seals_used(monkeypatch)
+    opened: list[bool] = []
+    real_open, real_frame = c.tunnel_open, c.frame
+
+    async def noted(*args: Any, **kw: Any) -> Any:
+        opened.append(kw.get("quick", False))
+        return await real_open(*args, **kw)
+
+    def older(obj: dict[str, Any]) -> bytes:
+        return real_frame({k: v for k, v in obj.items() if k != "seal"})
+
+    monkeypatch.setattr(c, "tunnel_open", noted)
+    monkeypatch.setattr(c, "frame", older)
+
+    # Somebody on the way takes the word out, and the machine still says under its signature that it
+    # has the quick seal: no tunnel, rather than one that somebody else chose the seal of.
+    with pytest.raises(c.PeerError) as e:
+        await link._open(service="rpc")
+    assert e.value.code == "unknown" and opened == [True] and used == []
+
+    monkeypatch.setattr(seal, "names", lambda: [])  # what its next status says
+    reader, writer = await asyncio.open_connection("127.0.0.1", link.relay_port)
+    writer.write(b"again")
+    assert await asyncio.wait_for(reader.readexactly(5), 20) == b"again"
+    assert opened == [True, True, False] and used == [False, False] and link.tunnel_error == ""
+    writer.close()
+    t.writer.close()
+    t.rpc.close()
+
+
 async def test_nobody_on_the_way_can_choose_the_seal(machine, monkeypatch) -> None:  # noqa: F811
     """What the hello says about the seal is part of what both machines sign: taken out, put in or
     changed on the way, the tunnel doesn't open."""
