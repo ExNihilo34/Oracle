@@ -2620,6 +2620,31 @@ async def test_slow_model_is_pointed_out_once_and_its_speed_caps_thinking(store:
     assert 0 < extra["thinking_budget_tokens"] <= int(3.3 * 900 * 0.5)
 
 
+async def test_a_slow_reply_from_another_machine_does_not_blame_a_graphics_card(store: ChatStore,
+                                                                               make_tool_manager: Any) -> None:
+    """The model of a Mac was called too big for "your graphics card". And a reply that only went to a
+    free machine because its own was busy says nothing about a model the person didn't choose."""
+    away = ("gemma@e40f14880bbc", "Gemma · MacBook Air")
+    comp = Scripted(turn("Hi.", completionTokens=100, tokensPerSecond=3.1))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())), model=away)
+    chat = store.create()
+    await mgr.send(chat["id"], "One")
+    await finish(mgr, chat["id"])
+    told = store.get(chat["id"])["messages"][-1]["notices"]
+    assert told == [chats.SLOW_ELSEWHERE.format(model=away[1], speed="3.1")] and "graphics" not in told[0]
+
+    async def route(model_id: str, pictures: bool) -> tuple[str, str, str]:
+        return away[0], away[1], "The PC was busy."
+
+    comp = Scripted(turn("Hi.", completionTokens=100, tokensPerSecond=3.1))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())), route=route)
+    chat = store.create()
+    await mgr.send(chat["id"], "One")
+    await finish(mgr, chat["id"])
+    last = store.get(chat["id"])["messages"][-1]
+    assert last["modelId"] == away[0] and last["notices"] == ["The PC was busy."]
+
+
 async def test_a_fast_model_is_left_alone(store: ChatStore, make_tool_manager: Any) -> None:
     comp = Scripted(turn("Hi.", completionTokens=400, tokensPerSecond=45.0))
     mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())))

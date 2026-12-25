@@ -52,6 +52,7 @@ from oracle import artifacts as artifacts_mod
 from oracle import claims
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
+from oracle.engines import is_remote
 from oracle.llamasrv import ModelBroken, ModelLost
 from oracle.schema import (
     ARTIFACT_KINDS,
@@ -169,6 +170,10 @@ SLOW_MIN_TOKENS = 32  # a reply that wrote fewer tokens says little about the sp
 SLOW_MODEL = ("{model} wrote only {speed} tokens a second. That usually means it doesn't fit in your graphics "
               "card's memory, so part of it runs on the much slower processor. A smaller model, or a smaller "
               "Context size, will be much faster.")
+# ... on another machine: it may have no graphics card (a Mac), or do something else at the same time.
+SLOW_ELSEWHERE = ("{model} wrote only {speed} tokens a second. That machine may have been busy with something else, or "
+                  "the model doesn't fit in its own memory. If it stays this slow, a smaller model, or a smaller Context "
+                  "size, will be much faster.")
 CONTEXT_FULL_IN_STEP = ("The chat reached the model's context size before the answer was finished. Start a new "
                         "chat, or raise the context size: Settings → Models → {model} → Context size.")
 
@@ -3524,18 +3529,21 @@ class ChatManager:
 
     def _note_speed(self, gen: _Generation) -> None:
         """Remember the speed of the reply's model, and point out once per model and run when it
-        is so slow that the model most likely doesn't fit in the graphics card."""
+        is so slow that the model most likely doesn't fit in the graphics card. Not for a reply that
+        went to another machine because its own was busy: the person didn't choose that model, and
+        it may have borrowed memory from the busy machine."""
         msg = gen.message
         model_id = msg.get("modelId") or ""
         speed = _speed_in(msg.get("stats"))
         if not model_id or speed is None:
             return
         self._speeds[model_id] = speed
-        if speed >= SLOW_TOKENS_PER_SECOND or model_id in self._slow_told:
+        if speed >= SLOW_TOKENS_PER_SECOND or model_id in self._slow_told or gen.routed_from:
             return
         self._slow_told.add(model_id)
         notices = msg.setdefault("notices", [])
-        text = SLOW_MODEL.format(model=msg.get("modelName") or "This model", speed=f"{speed:.1f}")[:MAX_NOTICE_CHARS]
+        slow = SLOW_ELSEWHERE if is_remote(model_id) else SLOW_MODEL
+        text = slow.format(model=msg.get("modelName") or "This model", speed=f"{speed:.1f}")[:MAX_NOTICE_CHARS]
         if text not in notices and len(notices) < MAX_NOTICES:
             notices.append(text)
 
