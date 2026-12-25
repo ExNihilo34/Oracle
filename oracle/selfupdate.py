@@ -354,7 +354,10 @@ say "Updating $app from $zip once Oracle (process $pid) has quit."
 n=0
 while /bin/kill -0 "$pid" 2>/dev/null; do
   n=$((n + 1))
-  if [ "$n" -ge 1200 ]; then say "Oracle didn't quit within 2 minutes; nothing was changed."; echo "Log closed."; exit 1; fi
+  if [ "$n" -ge 1200 ]; then
+    say "Oracle didn't quit within 2 minutes; ending it."  # (giving up here left it off)
+    /usr/bin/pkill -9 -P "$pid"; /bin/kill -9 "$pid"; /bin/sleep 1; break
+  fi
   /bin/sleep 0.1
 done
 work="$(/usr/bin/dirname "$app")/.Oracle-update.$$"

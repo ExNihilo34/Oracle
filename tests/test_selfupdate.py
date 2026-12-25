@@ -735,6 +735,30 @@ def test_the_mac_helper_leaves_the_old_app_when_the_update_is_unusable(tmp_path)
 
 
 @pytest.mark.skipif(selfupdate.sys.platform == "win32", reason="the helper runs in a Mac's /bin/sh")
+def test_the_mac_helper_ends_an_oracle_that_does_not_quit(tmp_path):
+    """Up to 3.8.0 it gave up after two minutes, and Oracle stayed off."""
+    import subprocess
+    import threading
+
+    script, opened = _helper(tmp_path)
+    apps = tmp_path / "Applications"
+    _app(apps)
+    z = tmp_path / "Oracle-v2.2.0-macOS.zip"
+    _zip_app(z, "2.2.0")
+    log = tmp_path / "update-install.log"
+    stuck = subprocess.Popen(["sleep", "300"])
+    threading.Thread(target=stuck.wait, daemon=True).start()
+    try:
+        r = subprocess.run(["/bin/sh", "-c", script.replace("-ge 1200", "-ge 5"), "oracle-update", str(z),
+                            str(apps / "Oracle.app"), str(stuck.pid), "tray", str(log)], timeout=60)
+        assert r.returncode == 0 and stuck.wait(5) == -9
+    finally:
+        stuck.kill()
+    assert (apps / "Oracle.app" / "Contents" / "Info.plist").read_text() == "<plist>2.2.0</plist>"
+    assert "ending it" in log.read_text() and opened.read_text().split()[-1] == "--no-window"
+
+
+@pytest.mark.skipif(selfupdate.sys.platform == "win32", reason="the helper runs in a Mac's /bin/sh")
 def test_the_mac_helper_waits_until_oracle_has_quit(tmp_path):
     import subprocess
     import threading
