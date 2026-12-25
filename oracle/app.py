@@ -457,6 +457,7 @@ class App:
         self._losses: dict[str, list[float]] = {}  # model id -> when that happened lately
         # model id -> when it last stopped with "Compute error", and whether the reply waited for it
         self._broken: dict[str, tuple[float, bool]] = {}
+        self._load_reasons: dict[str, str] = {}  # model id -> why its last load failed (_load_reason)
         self._unload_gen = 0  # counts the user's "Unload" presses
         self._download_sent: dict[str, float] = {}  # model id -> when the router accepted the download
         self._sse_connected = False
@@ -1161,7 +1162,8 @@ class App:
             if state == "loading":
                 out["progress"] = round(rm.load_progress, 3)
             if rm.failed:
-                out["message"] = (
+                reason = self._load_reason(mid)
+                out["message"] = f"The model couldn't be loaded. {reason}" if reason else (
                     "The model stopped while loading. It may need more memory than your PC has free, "
                     "or the file may be damaged. Try a smaller model or see Settings → Logs.")
             loan = self._lost_loans.get(mid)
@@ -2578,6 +2580,7 @@ class App:
             if remote:
                 self._remote_mine[model_id] = time.monotonic()  # (this machine's load, not theirs)
             self._load_sent[model_id] = time.monotonic()
+            self._load_reasons.pop(model_id, None)
             self._lost_loans.pop(model_id, None)
             if gen != self._unload_gen:
                 await self._ask_unload(client, model_id)  # Unload was pressed while llama.cpp took the load
@@ -2723,7 +2726,9 @@ class App:
                         held = True
                     return  # (the router wakes a sleeping model on the request)
                 if asked and rm.failed and rm.status != "loading":
-                    raise UserError(MSG_COUNCIL_CANT_LOAD.format(model=name))
+                    reason = self._load_reason(model_id)
+                    raise UserError(f"{name} couldn't be loaded. {reason}" if reason
+                                    else MSG_COUNCIL_CANT_LOAD.format(model=name))
                 if rm.status != "loading" or not asked:
                     async with self._load_lock:
                         rm = self._router_models.get(model_id)
@@ -2787,6 +2792,9 @@ class App:
                 loan = self._lost_loans.get(mid)
                 if loan is not None:
                     raise UserError(loan.text(self._model_name(mid)))
+                reason = self._load_reason(mid)
+                if reason:
+                    raise UserError(f"{self._model_name(mid)} couldn't be loaded. {reason}")
                 where = (self._machine_name(key) or "that machine") if key else "your PC"
                 raise UserError(f"{self._model_name(mid)} couldn't be loaded. It may need more memory than "
                                 f"{where} has free. Try a smaller model, or see Settings → Logs.")
@@ -3037,6 +3045,17 @@ class App:
             return False
         here, _ = models_mod.fit_verdict(size, moe, self._hw)
         return not (here == "gpu" or (moe and here in ("partial", "cpu")))
+
+    def _load_reason(self, model_id: str) -> str:
+        """Why llama.cpp couldn't load this model just now, in words for the person ("" when it doesn't say,
+        or the model is on another machine, whose log isn't here)."""
+        if model_id not in self._load_reasons and not engines_mod.is_remote(model_id):
+            reason = llamasrv.load_failure(self.server_log.tail(2000), model_id)
+            if not reason:
+                return ""  # (its last lines may still be on their way: looked for again)
+            log.warning("%s couldn't be loaded: %s", model_id, reason)
+            self._load_reasons[model_id] = reason
+        return self._load_reasons.get(model_id, "")
 
     def _load_refusal(self, model_id: str) -> Optional[str]:
         """Why this machine won't load ``model_id`` ("" / None: it may): the model is too big for

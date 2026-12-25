@@ -3326,3 +3326,28 @@ async def test_replies_that_break_together_count_once(working, monkeypatch) -> N
     assert [type(e) for e in ended] == [llamasrv.ModelBroken] * 3
     await asyncio.wait_for(working.app._ensure_loaded(), 8)
     assert asked == [CACHE] and (await working.app._complete(CACHE, question, lambda c, r: None))["content"]
+
+
+async def test_a_model_that_cannot_be_loaded_says_why(make_app, monkeypatch) -> None:
+    ns = await make_app(router=True)
+    app = ns.app
+    ns.router.fail_load.add(CACHE)
+
+    def writes(error: str) -> None:
+        app.server_log.write(f"1.0 I srv  load: spawning server instance with name={CACHE} on port 5001\n"
+                             f"[5001] 0.1 E llama_model_load: error loading model: {error}")
+
+    async with watching(app):
+        await app.select_model(CACHE)
+        await wait_for(lambda: app.status()["model"].get("state") == "failed", what="the failure")
+        assert "may need more memory" in app.status()["model"]["message"]  # (nothing is known: as before)
+        writes("tensor 'x' data is not within the file bounds, model is corrupted or incomplete")
+        assert "damaged or incomplete" in app.status()["model"]["message"]
+        # The next try counts anew: what was found is forgotten when llama.cpp starts it again.
+        writes("unknown model architecture: 'gemma9'")
+        assert "damaged or incomplete" in app.status()["model"]["message"]
+        with pytest.raises(UserError, match="couldn't be loaded. The llama.cpp on this machine .*gemma9"):
+            await asyncio.wait_for(app._ensure_loaded(), 8)
+        ns.router.fail_load.clear()
+        await asyncio.wait_for(app._ensure_loaded(), 8)
+        assert not app.status()["model"].get("message") and not app._load_reasons

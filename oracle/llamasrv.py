@@ -1748,6 +1748,47 @@ MSG_COMPUTE_ERROR = ("The model stopped partway: llama.cpp couldn't finish a cal
                      "This almost always means the machine ran out of memory for this model, or a machine "
                      "lending it memory dropped off the network. Pick a smaller model or a smaller context, "
                      "or check Settings \u2192 Machines.")
+# Why a model couldn't be loaded: what its process writes, and what that means for the person ({0}: the
+# name llama.cpp gives). The first one that is found counts, so the plain cases come first.
+_LOAD_REASONS = (
+    (re.compile(r"unknown model architecture: '([^']{1,80})'"),
+     "The llama.cpp on this machine doesn't know this kind of model yet (\u201c{0}\u201d). Update it in Settings "
+     "\u2192 llama.cpp, or pick another model."),
+    (re.compile(r"unknown projector type: ([\w.+-]{1,80})"),
+     "The part of it that looks at pictures is too new for the llama.cpp on this machine (\u201c{0}\u201d). Update "
+     "llama.cpp in Settings \u2192 llama.cpp, or switch Images off in the model's settings to use it for text."),
+    (re.compile(r"not within the file bounds|corrupted or incomplete|invalid magic|failed to read magic"),
+     "Its file is damaged or incomplete. Delete the model and download it again."),
+    (re.compile(r"check_tensor_dims: tensor '([^']{1,80})'|missing tensor '([^']{1,80})'|(wrong number of tensors)"
+                r"|key not found in model: ([\w.+-]{1,80})"),
+     "Its file doesn't fit the llama.cpp on this machine: a part is missing or different (\u201c{0}\u201d). More memory "
+     "or a smaller context won't help. Pick another version of this model, or update llama.cpp in Settings "
+     "\u2192 llama.cpp."),
+    (re.compile(r"unable to allocate|failed to allocate|out of memory|OutOfMemory|OutOfDeviceMemory|Insufficient Memory",
+                re.I),
+     "The memory ran out while it was loading. Pick a smaller model, or a smaller context in the model's settings."),
+)
+_SPAWNED = re.compile(r"spawning server instance with name=(.+) on port (\d+)\s*$")
+
+
+def load_failure(log_text: str, model_id: str) -> str:
+    """Why the last load of ``model_id`` failed, in words for the person, from what llama.cpp wrote
+    ("" when it doesn't say). Each line of a model's own process begins with its "[port]"."""
+    lines = log_text.split("\n")
+    for n in range(len(lines) - 1, -1, -1):
+        spawned = _SPAWNED.search(lines[n])
+        if spawned and spawned[1] == model_id:
+            mark = f"[{spawned[2]}]"
+            errors = [line for line in lines[n + 1:] if line.startswith(mark) and " E " in line]
+            for look, text in _LOAD_REASONS:
+                for line in errors:
+                    found = look.search(line)
+                    if found:
+                        return text.format(next((g for g in found.groups() if g), ""))
+            return ""
+    return ""
+
+
 TOO_BIG_MARK = "too big to run"  # in Oracle's own refusal to load a model (App._load_refusal)
 
 
