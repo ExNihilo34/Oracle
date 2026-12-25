@@ -431,6 +431,21 @@ async def test_what_oracle_knows_is_the_same_on_every_device(make_app, tmp_path,
         await windows("delete-reminder", reminder["Id"])
         assert (await phone("GET", "/api/reminders"))["waiting"] == []
 
+        # Everything the iPhone app's own screen can change (ios/Oracle/Views/Settings/KnowledgeView.swift).
+        note = await phone("POST", "/api/memory/notes", {"name": "Tools", "text": "- The spade is broken."})
+        assert [n["Name"] for n in (await windows("memory"))["Notes"]] == ["Tools"]
+        assert (await phone("GET", "/api/memory"))["notes"][0]["facts"] == 1
+        await phone("DELETE", f"/api/memory/notes/{note['id']}", {})
+        lesson = await phone("POST", "/api/lessons", {"text": "Name the plant first."})
+        await phone("PATCH", f"/api/lessons/{lesson['id']}", {"status": "off"})
+        assert [x["Status"] for x in (await windows("lessons"))["Lessons"] if x["Id"] == lesson["id"]] == ["off"]
+        await phone("DELETE", f"/api/lessons/{lesson['id']}", {})
+        mac.reminder_store.add("Water the beans", 4102444800)
+        [waiting] = (await phone("GET", "/api/reminders"))["waiting"]
+        assert waiting["message"] == "Water the beans" and waiting["at"].startswith("2100-01-01T00:00:00")
+        await phone("DELETE", f"/api/reminders/{waiting['id']}", {})
+        assert await windows("reminders") == [] and (await windows("memory"))["Notes"] == []
+
         # Its personality and switches are settings of the machine the app runs on. With another
         # machine's chats the app offers none of them.
         assert bool(await windows("home")) == linked

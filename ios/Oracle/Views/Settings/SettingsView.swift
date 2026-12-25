@@ -12,6 +12,7 @@ struct SettingsView: View {
                 connectionSection
                 phoneSection
                 modelsSection
+                knowledgeSection
                 pcSection
                 aboutSection
                 signOutSection
@@ -159,6 +160,31 @@ struct SettingsView: View {
                 .foregroundStyle(Theme.textTertiary)
         }
         .listRowBackground(Theme.surface)
+    }
+
+    /// What Oracle remembers, has learned and will remind of. Hidden for a PC that has none of it.
+    @ViewBuilder
+    private var knowledgeSection: some View {
+        let parts = KnowledgeView.parts(in: app.status)
+        if !parts.isEmpty {
+            Section {
+                NavigationLink {
+                    KnowledgeView(parts: parts)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("What Oracle knows")
+                            .foregroundStyle(Theme.text)
+                        Text(parts.map(\.rawValue).joined(separator: " · "))
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                SettingsHeader(title: "Oracle")
+            }
+            .listRowBackground(Theme.surface)
+        }
     }
 
     private var pcSection: some View {

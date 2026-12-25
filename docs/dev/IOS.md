@@ -72,6 +72,12 @@ change (synchronized folders); a new target or folder outside them needs the sam
 * **Settings sheet**: server address, signed-in device name, Sign out (calls `/api/logout`,
   clears Keychain; if the PC can't be reached, the Connect screen says to remove the iPhone on
   the PC), model list with Unload, About (version).
+* **What Oracle knows** (Settings; hidden for a PC that lists none of `memory`, `lessons`, `ownTools`):
+  the notes Oracle keeps (read, add, change, delete), its lessons (keep, pause, resume, add, delete)
+  and the reminders (see, delete). A note is read again before it is saved: what Oracle learned
+  meanwhile is never saved over. The switches and the personality are settings of the PC, which a
+  phone may not change. Rules in `Networking/KnowledgeModels.swift`, the same as in the web app and on
+  Windows.
 * **Look** (top priority: it must feel like a polished, professional App Store app, as calm and
   precise as the Claude app): use the exact design tokens and brand rules from
   docs/dev/WEB_UI.md ("Design tokens", "Brand") via a `Theme` enum of `Color(hex:)` constants;
