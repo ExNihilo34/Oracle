@@ -16,7 +16,9 @@ Open the "+" menu and choose **Permissions**. In the Windows app it is the butto
   list, and starting a program it can't look into. The message box shows "Bypass" for as long as it is on.
   One click turns it off.
 * **A trading program is recognized by what it starts, too.** Oracle looks into the script, the shortcut or
-  the program before it goes ahead.
+  the program before it goes ahead, also when one command is hidden inside another. When a command doesn't
+  say what it starts, Oracle looks through the project and asks only if it finds a broker, an exchange or
+  an order there.
 * **"Always ask about" is new.** Write the names of programs, folders or words there. Oracle asks before it
   touches them, in every mode. Put the programs that handle your money on it.
 * **One choice for all your devices,** also for commands, folders and screens on your other machines.
@@ -31,7 +33,8 @@ Open the "+" menu and choose **Permissions**. In the Windows app it is the butto
 * **Bypass asks a little more often than about money alone.** Some programs show nothing about what they do,
   and one of those could be trading. So Oracle also asks before it starts an unreadable program (some .exe
   and .jar files), a broken shortcut, a file it can't find, a scheduled task, a service or a Docker
-  container by its name. Programs you have installed and everyday commands go ahead.
+  container by its name, or a program on another computer over ssh. Programs you have installed and
+  everyday commands go ahead.
 * **Auto goes by rules too** and can misjudge an action. A message such as "ask me first" in a chat makes
   Auto ask in that chat. Bypass doesn't stop for it.
 * **Switches stay switches.** No mode turns on programs and commands, a folder or screen control for you, and

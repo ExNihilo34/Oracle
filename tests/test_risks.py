@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import re
 import time
 import types
 from pathlib import Path
@@ -608,3 +609,93 @@ def test_ordinary_commands_stay_ordinary_when_what_they_start_is_read(tmp_path: 
 def test_a_command_for_a_machine_that_does_not_say_what_is_risky():
     assert r.command_elsewhere("git status") == "" and r.command_elsewhere("python main.py") == "hidden"
     assert r.command_elsewhere("rm -rf x") == "delete" and r.command_elsewhere("python trading_bot.py") == "money"
+
+
+# ---------------------------------------------------------------------------
+# Every way to write it (fixtures/commands: one command a line, with signs for a new line and a tab)
+# ---------------------------------------------------------------------------
+
+COMMANDS = Path(__file__).parent / "fixtures" / "commands"
+STAND_IN = {"larkbot.py": "import engine\nengine.main()\n", "engine.py": "def main():\n    client.place_order('XYZ', 1)\n"}
+GARDEN = {
+    "hello.py": "print('hello')\n", "hello.js": "console.log(1)\n", "main.py": "print(1)\n", "index.js": "console.log(1)\n", "notes.txt": "a\n",
+    "VERSION": "1\n", "requirements.txt": "requests\n", "garden/app.py": "import json\nprint(json.load(open('config.json')))\n",
+    "garden/config.json": '{"a": 1}', "garden/build.sh": '#!/bin/sh\nset -e\ncd "$(dirname "$0")"\npython app.py\n',
+    "garden/build.ps1": "Push-Location $PSScriptRoot\npython app.py\nPop-Location\n", "scripts/run.sh": "#!/bin/sh\npython hello.py\n",
+    "scripts/build.ps1": "python hello.py\n"}
+# They run whatever the project has, or its tests: with a trading program in it, that is asked about.
+WHOLE_PROJECT = re.compile(r"pytest|(?:cargo|dotnet|go) (?:run|test)|docker (?:run|compose up)|^java|build.app\.exe|vite|electron|uvicorn|flask|streamlit|gradlew")
+
+
+def commands(name: str) -> list[str]:
+    lines = (COMMANDS / name).read_text(encoding="utf-8").splitlines()
+    return [line.replace("\u23ce", "\n").replace("\u21e5", "\t") for line in lines]
+
+
+def test_a_trading_program_is_asked_about_however_its_start_is_written(tmp_path: Path):
+    """In every mode: inside quotes and backticks, handed on by xargs, with a name put together, from a
+    file that the same line makes, in base64, on another computer."""
+    here = str(put(tmp_path / "p", {**STAND_IN, "run.bat": "@echo off\npython larkbot.py\n", "go.sh": "#!/bin/sh\npython3 larkbot.py\n",
+                                    "larkbot.exe": "MZ", "notes.txt": "hello", "note.txt": "hello", "list.txt": "larkbot.py\n"}))
+    lines = commands("start_a_bot.txt")
+    assert len(lines) > 500
+    assert [line for line in lines if r.command(line, here) not in r.ALWAYS] == []
+
+
+def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path):
+    plain, mixed = str(put(tmp_path / "plain", GARDEN)), str(put(tmp_path / "mixed", {**GARDEN, **STAND_IN}))
+    lines = commands("everyday.txt")
+    assert len(lines) > 400
+    unknown = {"python -m app", "python -m app.cli --help"}  # (there is no such module)
+    assert {line for line in lines if r.command(line, plain) in r.ALWAYS} == unknown
+    # Next to a trading program, too, unless the line runs the whole project.
+    assert {line for line in lines if r.command(line, mixed) in r.ALWAYS and not WHOLE_PROJECT.search(line)} == unknown
+
+
+@pytest.mark.parametrize("code", r'''
+import importlib; importlib.import_module("lark" + "bot")
+import os; os.system('echo "$(python larkbot.py)"')
+import os; name = "larkbot"; os.system(f"python {name}.py")
+from os import system; system("python larkbot.py")
+import subprocess, sys; subprocess.run([sys.executable, "-m", "larkbot"])
+import subprocess, sys; subprocess.Popen([sys.executable, "-mlarkbot"])
+import subprocess, sys, glob; subprocess.run([sys.executable, glob.glob("lark*")[0]])
+import subprocess; subprocess.run("ls | xargs python", shell=True)
+import subprocess; subprocess.run("find . -name '*.py' -exec python {} +", shell=True)
+import subprocess, pathlib; [subprocess.run(["python", str(f)]) for f in pathlib.Path(".").iterdir()]
+import subprocess, base64; subprocess.run(base64.b64decode("cHl0aG9uIGxhcmtib3QucHk="), shell=True)
+import pkgutil; pkgutil.get_loader("larkbot").load_module()
+import subprocess; subprocess.run(["git", "-c", "alias.x=!python larkbot.py", "x"])
+'''.strip().splitlines())
+def test_a_python_program_starts_one_in_other_ways(code, tmp_path: Path):
+    assert r.program(code, str(put(tmp_path / "p", STAND_IN))) == "money"
+
+
+@pytest.mark.parametrize("code", r'''
+import subprocess; print(subprocess.run(["git", "status"], capture_output=True, text=True).stdout)
+import subprocess, sys; print(subprocess.check_output([sys.executable, "-m", "pip", "list"]).decode())
+import subprocess, sys; subprocess.run([sys.executable, "hello.py"])
+import importlib.util; print(importlib.util.find_spec("requests"))
+import glob; print(glob.glob("*.py"))
+'''.strip().splitlines())
+def test_a_python_program_next_to_one_is_ordinary(code, tmp_path: Path):
+    assert r.program(code, str(put(tmp_path / "p", {**GARDEN, **STAND_IN}))) == ""
+
+
+def test_what_a_command_writes_to_a_file_is_read_before_it_runs(tmp_path: Path):
+    here = str(put(tmp_path / "p", {**GARDEN, **STAND_IN}))
+    for line, risk in (("cat > a.py <<'EOF'\nprint(1)\nEOF\npython a.py", ""), ("cat > a.py <<'EOF'\nimport larkbot\nEOF\npython a.py", "money"),
+                       ('echo "print(1)" > a.py && python a.py', ""), ('echo "import larkbot" > a.py && python a.py', "money"),
+                       ('Set-Content a.py "print(1)"; python a.py', ""), ('Set-Content a.py "import larkbot"; python a.py', "money"),
+                       ("cp hello.py a.py && python a.py", ""), ("cp larkbot.py a.py && python a.py", "money"),
+                       ("cat larkbot.py > a.py; python a.py", "money"), ("curl -s http://localhost:1/a > a.py; python a.py", "money")):
+        assert r.command(line, here) == risk, line
+
+
+def test_what_starts_on_another_computer_can_not_be_seen(tmp_path: Path):
+    here = str(put(tmp_path / "p", GARDEN))
+    for line in ('ssh myhost "python bot.py"', "ssh myhost ./bot.sh", "docker exec web python bot.py", "Invoke-Command -ComputerName myhost { python bot.py }"):
+        assert r.command(line, here) == "hidden", line
+    for line in ('ssh myhost "df -h"', 'ssh myhost "cd app && git pull"', "ssh myhost"):
+        assert r.command(line, here) == "remote", line
+    assert r.command("docker exec web ls /app", here) == ""
