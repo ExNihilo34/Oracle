@@ -196,6 +196,13 @@ def test_setup_doesnt_hand_redirection_guard_to_the_oracle_it_reopens():
     assert len(relaunch) == 2 and all(e["Filename"] == r"{app}\Oracle.exe" for e in relaunch)
 
 
+def test_an_update_leaves_the_windows_apps_shortcuts_alone():
+    # The native Windows app's shortcuts are called "Oracle" too. Installing 3.7.0 pointed the Start
+    # menu's one back at the service (2026-12-25). Every shortcut Setup makes asks first, about itself.
+    for e in (_iss_entry(ln) for ln in _iss_section("Icons")):
+        assert e["Check"] == f"ShortcutIsFree('{e['Name']}.lnk')"
+
+
 def test_uninstaller_removes_oracles_tailscale_share_after_stopping_oracle():
     entries = [_iss_entry(ln) for ln in _iss_section("UninstallRun")]
     kill = next(i for i, e in enumerate(entries) if e["Filename"].endswith("taskkill.exe"))
@@ -576,6 +583,8 @@ class FakeWindows:
         self.events: list[str] = []
         monkeypatch.setenv("LOCALAPPDATA", str(self.local))
         monkeypatch.setenv("APPDATA", str(self.roaming))
+        monkeypatch.setenv("SYSTEMROOT", str(tmp_path / "Windows"))
+        monkeypatch.setattr(e2e, "shortcut_target", self.target)
         monkeypatch.setattr(e2e.subprocess, "run", self.run)
         monkeypatch.setattr(e2e.subprocess, "Popen", self.popen)
         monkeypatch.setattr(e2e, "run_value", lambda: self.run_value)
@@ -608,6 +617,12 @@ class FakeWindows:
     def running(self) -> bool:
         return any(p.code is None for p in self.procs)
 
+    def target(self, link: Path, new: Path | None = None) -> str:
+        assert link == self.shortcut
+        if new is not None:
+            link.write_text(str(new), encoding="utf-8")
+        return link.read_text(encoding="utf-8")
+
     def ok(self, method: str, path: str) -> dict:  # the Client of the quick check
         return {"app": "oracle", "version": "1.2.3"}
 
@@ -635,7 +650,8 @@ class FakeWindows:
                 (self.app / f).parent.mkdir(parents=True, exist_ok=True)
                 (self.app / f).write_bytes(b"x")
             self.shortcut.parent.mkdir(parents=True, exist_ok=True)
-            self.shortcut.write_bytes(b"x")
+            if not self.shortcut.exists() or self.broken == "shortcut taken back":  # ShortcutIsFree
+                self.target(self.shortcut, self.app / "Oracle.exe")
             if "/RELAUNCH=tray" in cmd and self.broken != "no relaunch":  # installer.iss [Run]
                 self.events.append("setup starts Oracle again")
                 self.procs.append(self.Proc())
@@ -668,7 +684,8 @@ def test_installer_check_installs_upgrades_over_a_running_oracle_and_uninstalls(
                          "start", "uninstall while Oracle runs"]
     assert [s["step"] for s in out["steps"]] == [
         "installed", "installed copy serves the web app", "start with Windows registered",
-        "installed over a running Oracle", "self-update restarted Oracle", "uninstalled"]
+        "installed over a running Oracle", "self-update restarted Oracle",
+        "self-update left the changed shortcut alone", "uninstalled"]
     assert out["steps"][1] == {"step": "installed copy serves the web app", "files": 29, "version": "1.2.3"}
     assert not pc.running() and pc.data.is_dir()
 
@@ -678,6 +695,7 @@ def test_installer_check_installs_upgrades_over_a_running_oracle_and_uninstalls(
     ("no run value", "\"start with Windows\" isn't registered for the installed Oracle"),
     ("setup leaves Oracle running", "the running Oracle was not closed"),
     ("no relaunch", "waiting for Setup to start Oracle again after a self-update"),
+    ("shortcut taken back", "an update took the Start menu shortcut back"),
     ("shortcut left", "the uninstaller left behind: the Start menu shortcut"),
     ("run value left", "the uninstaller left behind: the start-with-Windows entry"),
     ("data removed", "chats and settings must be kept"),
