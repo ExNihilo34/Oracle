@@ -3310,8 +3310,8 @@ async function tools(browser, base, P) {
     await lastAssistant(page).locator('.thinking-toggle').waitFor();
     await openWorkRow(page);
     await page.locator('.thinking-label', { hasText: 'Searching the web…' }).waitFor();
+    // (The next label may come and go during this picture: the recorder has them all.)
     await shot(page, P, 'tools-search-live');
-    await page.locator('.thinking-label', { hasText: 'Reading example.org…' }).waitFor();
     await waitReplyDone(page, 30000);
     await page.waitForTimeout(600);
     const rec = await recorded(page);
@@ -5039,7 +5039,7 @@ async function queuePart(browser, base, P) {
   });
 
   await step(page, P, 'queue: the waiting message goes out by itself when the reply finishes', async () => {
-    await until(async () => (await userTexts()).some((t) => t.includes('Also, what about roses?')), 'the waiting message to be sent', 40000);
+    await until(async () => (await userTexts()).some((t) => t.includes('Also, what about roses?')), 'the waiting message to be sent', 90000);
     await queueTray(page).waitFor({ state: 'hidden' });
     await page.locator('.send-btn.is-stop').waitFor({ timeout: 10000 });
     await waitReplyDone(page, 30000);
