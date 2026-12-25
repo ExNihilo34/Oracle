@@ -46,6 +46,10 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     var askOnce = false
     /// The waiting question's own name (Oracle 2.6); sent back with the answer.
     var askId = ""
+    /// Oracle's Auto mode allowed this one: nobody was asked (Oracle 3.7).
+    var auto = false
+    /// Why Auto left the waiting question to the person.
+    var autoWhy = ""
 
     init(id: String, kind: String = "", status: String = "done", title: String = "", detail: String = "",
          result: String = "", error: String = "", at: Int? = nil, stage: String = "", seat: Int? = nil) {
@@ -63,7 +67,7 @@ struct ToolStep: Decodable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted, stage, seat, diff, change, undone
-        case code, output, problem, askOnce, askId
+        case code, output, problem, askOnce, askId, auto, autoWhy
     }
 
     init(from decoder: Decoder) throws {
@@ -94,6 +98,8 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         problem = c.value(.problem, default: "")
         askOnce = c.value(.askOnce, default: false)
         askId = c.value(.askId, default: "")
+        auto = c.value(.auto, default: false)
+        autoWhy = c.value(.autoWhy, default: "")
     }
 
     /// The status as it is drawn: an unknown one counts as finished.

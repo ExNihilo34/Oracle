@@ -18,6 +18,7 @@ struct ToolsSheet: View {
     @Binding var followUp: ToolsFollowUp?
     @AppStorage("oracle.webNoteSeen") private var noteSeen = false
     @State private var showNote = false
+    @State private var confirmingAuto = false
 
     static let noPictures = "This model can't see pictures."
     static let noTools = "This model can't use tools."
@@ -42,6 +43,9 @@ struct ToolsSheet: View {
                             .padding(.vertical, 4)
                             .accessibilityAddTraits(.isStaticText)
                     }
+                    if AutoMode.shown(app.status) {
+                        autoRow
+                    }
                 } header: {
                     Text("Tools")
                         .font(.caption.weight(.medium))
@@ -61,6 +65,12 @@ struct ToolsSheet: View {
             }
             .toolbarBackground(Theme.bg, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+        }
+        .alert(AutoMode.title, isPresented: $confirmingAuto) {
+            Button(AutoMode.confirm) { Task { @MainActor in await app.setAuto(true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(AutoMode.message)
         }
         .task {
             // The master switch may have changed on the PC since the app last asked.
@@ -103,6 +113,43 @@ struct ToolsSheet: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSee || controller.attachments.count >= 8)
+    }
+
+    // MARK: Auto
+
+    private var autoBinding: Binding<Bool> {
+        Binding(
+            get: { AutoMode.isOn(app.status) },
+            set: { on in
+                Haptics.selection()
+                if on {
+                    confirmingAuto = true
+                } else {
+                    Task { @MainActor in await app.setAuto(false) }
+                }
+            }
+        )
+    }
+
+    private var autoRow: some View {
+        Toggle(isOn: autoBinding) {
+            HStack(spacing: Theme.Space.sm) {
+                Image(systemName: "checkmark.shield")
+                    .font(.body.weight(Theme.iconWeight))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AutoMode.row)
+                        .font(.body)
+                        .foregroundStyle(Theme.text)
+                    Text(AutoMode.help)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
+        .tint(Theme.accent)
+        .frame(minHeight: 52)
     }
 
     // MARK: Web search
@@ -205,5 +252,30 @@ struct WebSearchPill: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Web search is on. Turn off")
+    }
+}
+
+/// The icon-only pill of the message box while Auto is on: it shows on every device that Oracle
+/// may allow low-risk actions by itself. Tapping it goes back to asking every time.
+struct AutoPill: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Button {
+            Haptics.selection()
+            Task { @MainActor in await app.setAuto(false) }
+        } label: {
+            Image(systemName: "checkmark.shield")
+                .font(.callout.weight(Theme.iconWeight))
+                .imageScale(.medium)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .foregroundStyle(Theme.accent)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Theme.accentSubtle))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AutoMode.turnOff)
     }
 }

@@ -236,7 +236,7 @@ final class ProjectsModel {
     }
 
     /// Tells the PC. While Oracle controls the PC (423) it is tried again every 5 seconds, for at
-    /// most 10 minutes, as the run must end by then.
+    /// most 10 minutes (a run that waits for an answer can take longer: then the delete is reported).
     private func finishDelete(_ id: String, withChats: Bool) async {
         guard let app, let api = app.api else { return }
         var attempts = 0

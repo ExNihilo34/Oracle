@@ -184,6 +184,10 @@ enum StepMerge {
         if actions > 0 {
             parts.append(actions == 1 ? "1 screen action" : "\(actions) screen actions")
         }
+        let allowed = steps.filter(\.auto).count
+        if allowed > 0 {
+            parts.append(allowed == 1 ? "Auto allowed 1 action" : "Auto allowed \(allowed) actions")
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -233,6 +237,10 @@ enum StepMerge {
     struct WorkLabel: Equatable {
         let text: String
         let live: Bool
+        /// The model thinks: the changing words of `ThinkingLine` take the place of `text`.
+        var thinking = false
+        /// Oracle waits for the person: no time is shown.
+        var waiting = false
     }
 
     /// `live`: the reply is still being written (or written out). `steps`: the steps on screen.
@@ -240,10 +248,10 @@ enum StepMerge {
     static func workLabel(stepsSummary: String, live: Bool, steps: [ToolStep], writing: Bool, thinkingMs: Int) -> WorkLabel {
         let last = steps.last
         if live, let last, last.isActive {
-            return WorkLabel(text: activeLabel(last), live: true)
+            return WorkLabel(text: activeLabel(last), live: true, waiting: last.status == "waiting")
         }
         if live && !writing {
-            return WorkLabel(text: "Thinking…", live: true)
+            return WorkLabel(text: "Thinking…", live: true, thinking: true)
         }
         let own = live ? "" : stepsSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = own.isEmpty ? summaryText(steps: steps, thinkingMs: thinkingMs) : own

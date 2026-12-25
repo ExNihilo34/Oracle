@@ -157,7 +157,9 @@ final class StepMergeTests: XCTestCase {
                        StepMerge.WorkLabel(text: "Searching the web…", live: true))
         let done = [step("a", title: "Searched the web")]
         XCTAssertEqual(StepMerge.workLabel(stepsSummary: "", live: true, steps: done, writing: false, thinkingMs: 0),
-                       StepMerge.WorkLabel(text: "Thinking…", live: true))
+                       StepMerge.WorkLabel(text: "Thinking…", live: true, thinking: true))
+        let asking = [step("a", kind: "folder", status: "waiting")]
+        XCTAssertTrue(StepMerge.workLabel(stepsSummary: "", live: true, steps: asking, writing: false, thinkingMs: 0).waiting)
         // While the answer is written after the steps, the row says what was done.
         XCTAssertEqual(StepMerge.workLabel(stepsSummary: "", live: true, steps: done, writing: true, thinkingMs: 0),
                        StepMerge.WorkLabel(text: "Searched the web", live: false))

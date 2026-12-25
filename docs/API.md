@@ -1068,6 +1068,26 @@ somebody answers it or the reply is stopped (since 3.7; before, 10 minutes witho
 `stepsSummary` adds `Looked in your folders`, `Changed 2 files`, `Moved a file`, `Deleted a file`.
 A folder is never used while screen control is on in the chat, or by council seats.
 
+## Ask or Auto
+
+Listed in `Status.features` as `"approvals"` (3.7). Who answers when a reply asks before a folder
+change or a program: the person every time, or Oracle where little can go wrong.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| PUT | `/api/approvals` | `{"mode": "ask" \| "auto"}` | `{"mode"}`, the mode that holds now; `400` for another value |
+
+* `Status.approvals`: `{"mode"}`. The mode belongs to the machine that keeps the chats and holds for
+  every device, so every device shows the same one. Any paired device may change it, as any may
+  answer the questions themselves: Auto never allows more than a person on that device could.
+* The rules are in one place, `oracle/autopilot.py`; a client never decides by itself. Auto allows
+  small changes in folders shared for editing and programs that only calculate. Deleting, sending,
+  screen control, other programs, and what looks like trading or money always ask.
+* `Step.auto` is `true` on a step that Auto allowed ("Allowed by Auto"). `Step.autoWhy` is on a
+  waiting step that Auto left to the person: show "Auto is asking because {autoWhy}.". Both are
+  absent otherwise. `stepsSummary` adds `Auto allowed 1 action` or `Auto allowed 3 actions`.
+* A question waits until somebody answers it or the reply is stopped. It never runs out by itself.
+
 ## Oracle's own tools (2.6)
 
 Listed in `Status.features` as `"ownTools"`. In every ordinary chat (not a project chat or a

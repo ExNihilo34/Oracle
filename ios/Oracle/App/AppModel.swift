@@ -914,6 +914,17 @@ final class AppModel {
     /// Reads the settings the app shows (it changes none): the name for the greeting, the web
     /// search switches for the tools sheet, and the council's (the button, the style of new chats,
     /// who sits in each style's seats).
+    /// Switches between Ask and Auto for every device. The PC's answer counts, not what was asked for.
+    func setAuto(_ on: Bool) async {
+        guard let api else { return }
+        do {
+            let now = try await api.send(ApprovalsStatus.self, "PUT", "/api/approvals", body: ApprovalsStatus(mode: on ? "auto" : "ask"))
+            status?.approvals = now
+        } catch {
+            report(error)
+        }
+    }
+
     func loadSettings() async {
         guard let api else { return }
         if let settings = try? await api.get(OracleSettings.self, "/api/settings") {
