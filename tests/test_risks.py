@@ -696,7 +696,43 @@ def test_a_trading_program_is_asked_about_however_its_start_is_written(tmp_path:
     assert [line for line in lines if r.command(line, here) not in r.ALWAYS] == []
 
 
-def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path):
+SHELL_SETTINGS = """case $- in *i*) ;; *) return;; esac
+[ -x /usr/bin/lesspipe ] && eval "$(SHELL=/bin/sh lesspipe)"
+alias ll='ls -alF'
+eval "$(starship init zsh)"
+eval "$(fzf --zsh)"
+__conda_setup="$('/opt/conda/bin/conda' 'shell.zsh' 'hook' 2> /dev/null)"
+eval "$__conda_setup"
+export PATH="$HOME/bin:$PATH"
+"""
+
+
+def own_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, more: str = "") -> Path:
+    """A home folder of the test's own: what a developer has in theirs must not decide."""
+    home = put(tmp_path / "home", {name: SHELL_SETTINGS + more for name in (".bashrc", ".zshrc")})
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    return home
+
+
+def test_the_settings_of_the_shell_say_nothing_about_the_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    here = str(put(tmp_path / "p", {**GARDEN, **STAND_IN}))
+    lines = ("source ~/.zshrc", ". ~/.bashrc && node --version", "source ~/.bashrc; git status")
+    home = own_home(tmp_path, monkeypatch)
+    assert [r.command(line, here) for line in lines] == [""] * 3
+    # A trading program that they start themselves is asked about, and so is one that the line starts.
+    put(home, {"larkbot.py": STAND_IN["larkbot.py"], "engine.py": STAND_IN["engine.py"]})
+    own_home(tmp_path, monkeypatch, "python ~/larkbot.py\n")
+    assert [r.command(line, here) for line in lines] == ["money"] * 3
+    own_home(tmp_path, monkeypatch)
+    assert r.command("source ~/.zshrc; python larkbot.py", here) == "money"
+    # Any other script with such a line is still a riddle.
+    put(tmp_path / "p", {"set.sh": 'eval "$(cat list.txt)"\n'})
+    assert r.command("source ./set.sh", here) == "money"
+
+
+def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    own_home(tmp_path, monkeypatch)
     plain, mixed = str(put(tmp_path / "plain", GARDEN)), str(put(tmp_path / "mixed", {**GARDEN, **STAND_IN}))
     lines = commands("everyday.txt")
     assert len(lines) > 400

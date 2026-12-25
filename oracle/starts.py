@@ -157,6 +157,9 @@ _VARIED = re.compile(r"%\w+:[^%\n]*[~=][^%\n]*%|!\w+:[^!\n]*[~=][^!\n]*!|(?<![\w
 # The first words of tools whose next word is one of their own, not a file: ``npm run dev``.
 _OWN_WORDS = re.compile(r"^(?:npm|npx|yarn|pnpm|bun|bunx|deno|docker(?:-compose)?|podman|kubectl|cargo|rustup|dotnet|go|gradlew?|mvnw?|swift|git|gh|conda|poetry|pdm|hatch|"
                         r"rye|tox|nox|flask|celery|django-admin|vite|next|turbo|g?make|just|task|invoke|pre-commit|streamlit|wrangler|ng|nx|hugo|terraform|aws|az|gcloud|ollama|tailscale|systemctl|service|brew|adb|flutter)$", re.I)
+# The shell's own settings in the home folder. An ``eval "$(starship init zsh)"`` in them says nothing about this project;
+# a program that they name is still looked at.
+_SHELL_SETTINGS = frozenset({".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin"})
 _INTO_START = re.compile(r"startup|launchagents|launchdaemons|autostart|cron|systemd|init\.d|profile|bash_?rc|zsh_?rc|zshenv", re.I)
 _QUOTE_IN = re.compile(r"(?<![^\s;|&({=])(?=[^\s\"']{0,200}[./\\])[\w./\\~]{1,200}(?:\"[\w./\\]+\"|'[\w./\\]+')[\w./\\]*")
 _BRACES = re.compile(r"(?<![^\s\"'])([\w./\\~-]{0,100}[./\\][\w./\\~-]{0,100})\{([\w./-]*(?:,[\w./-]*){1,20})\}([\w./-]*)")
@@ -894,7 +897,7 @@ class _Walk:
             if first or named:
                 self.hidden.append(Path(word))
             return True
-        if (named or first) and re.search(r"[*?]", word):
+        if (named or (first and (sure or re.search(r"[/\\]", word)))) and re.search(r"[*?]", word):  # (not the ``*)`` of a ``case``)
             with contextlib.suppress(OSError, ValueError, NotImplementedError):
                 if self.add([path for path in sorted(bases[-1].glob(word.replace("\\", "/")))[:50] if path.is_file()], full):
                     return True
@@ -995,7 +998,8 @@ class _Walk:
         if kind in PYTHON:
             self.python(body, home, roots, full)
         elif kind in SHELL or path.name in ("Makefile", "Dockerfile"):
-            self.line(body, [home, *([home.parent] if ".." in body else []), self.base], full and kind in SHELL)
+            self.line(body, [home, *([home.parent] if ".." in body else []), self.base], full and kind in SHELL,
+                      sure=not (path.name.lower() in _SHELL_SETTINGS and home == Path.home()))
         elif kind in WEB:
             self.web(body, home)
         elif kind in OTHER:
