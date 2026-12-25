@@ -119,7 +119,7 @@ public partial class MainWindow
         if (chat.ServiceId is not { Length: > 0 } id) return;
         int index = Array.FindIndex(summaries, c => c.Id == id);
         var next = new OracleChatSummary(id, chat.Title, chat.ProjectId, chat.Updated, chat.Pinned,
-            index >= 0 ? summaries[index].Kind : "", chat.Generating);
+            index >= 0 ? summaries[index].Kind : "", chat.Generating, chat.Asking);
         if (index >= 0) summaries[index] = next;
         else summaries = [next, .. summaries];
     }

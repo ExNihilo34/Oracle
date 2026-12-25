@@ -228,7 +228,7 @@ public partial class MainWindow
         var run = Begin("Connecting to Oracle…");
         // The service transport owns its timeout and distinguishes it from a confirmed Stop.
         run.CancelAfter(Timeout.InfiniteTimeSpan);
-        bool accepted = false;
+        accepted = false;
         bool completedSafely = false, lost = false;
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         LiveReply? live = null;
@@ -289,7 +289,7 @@ public partial class MainWindow
         {
             completedSafely = failure is OperationCanceledException && (run.IsCancellationRequested || stopping);
             lost = accepted && !completedSafely && failure is Notice { Transient: true };
-            if (!exiting)
+            if (!exiting && !leaving)
             {
                 string explanation = failure is Notice ? Friendly(failure) : run.IsCancellationRequested ?
                     "Stop requested. Press F5 to check this chat." : Friendly(failure);
@@ -310,10 +310,10 @@ public partial class MainWindow
                 if (current == chat)
                 {
                     EndSharedProgress(live);
-                    if (follow && spoken == null) Draft.Focus();
+                    if (follow && spoken == null && !leaving) Draft.Focus();
                     // Stay with the chat: the next message goes out by itself, and a reply that
                     // waits for an answer is still there after the connection comes back.
-                    if (chat.ServiceId is { Length: > 0 } id && (completedSafely && (nextExpected || chat.Turns.LastOrDefault() is { InProgress: true }) && !run.IsCancellationRequested || lost))
+                    if (chat.ServiceId is { Length: > 0 } id && (completedSafely && (nextExpected || chat.Turns.LastOrDefault() is { InProgress: true }) && !run.IsCancellationRequested || lost || leaving))
                         FollowNext(chat, id);
                 }
                 await RefreshIndex(quiet: true);

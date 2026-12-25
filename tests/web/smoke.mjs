@@ -6365,6 +6365,25 @@ async function ownPart(browser, base, P) {
     await shot(page, S, '4-ran');
   });
 
+  await step(page, P, 'own: a question in a chat that isn\'t open can\'t be missed: a notice stays, the list marks the chat, Open chat goes there', async () => {
+    await sendMessage(page, 'Calculate it once more please');
+    await lastAssistant(page).locator('.step-actions').waitFor({ timeout: 15000 });
+    const notice = page.locator('.toast', { hasText: 'needs your answer' });
+    assert(!(await notice.count()), 'the open chat shows the question already: no notice is needed');
+    await newChatButton(page, phone);
+    await notice.waitFor({ timeout: 25000 }); // (the preview's list is read every quarter minute)
+    const labels = (await notice.locator('button').allInnerTexts()).map((t) => t.trim());
+    assert(JSON.stringify(labels) === JSON.stringify(['Open chat', 'Later']), `the notice has the buttons ${labels.join(', ')}`);
+    if (!phone) assert((await page.locator('.chat-row .chat-asks').allInnerTexts()).join() === 'Needs you', 'the sidebar does not mark the chat');
+    await shot(page, S, '4-needs-you');
+    await tap(notice.getByRole('button', { name: 'Open chat' }));
+    const ask = lastAssistant(page).locator('.step-actions');
+    await ask.waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => ![...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('needs your answer')));
+    await tap(ask.getByRole('button', { name: 'Don’t run' }));
+    await waitReplyDone(page);
+  });
+
   await step(page, P, 'own: Don\'t run leaves the program alone', async () => {
     await sendMessage(page, 'Calculate it once more please');
     const ask = lastAssistant(page).locator('.step-actions');

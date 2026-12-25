@@ -254,6 +254,7 @@
                                         <DockPanel>
                                             <TextBlock x:Name="PinGlyph" Style="{StaticResource Glyph}" Visibility="Collapsed" FontSize="13" Foreground="{StaticResource Mint}" Text="&#xE718;" Margin="0,0,4,0"/>
                                             <TextBlock x:Name="DraftTag" DockPanel.Dock="Right" Visibility="Collapsed" Text="Draft" Foreground="{StaticResource Warn}" FontSize="12" Margin="5,0,0,0"/>
+                                            <TextBlock x:Name="AskingTag" DockPanel.Dock="Right" Visibility="Collapsed" Text="Needs you" Foreground="{StaticResource Warn}" FontWeight="SemiBold" FontSize="12" Margin="5,0,0,0"/>
                                             <StackPanel>
                                                 <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
                                                 <DockPanel x:Name="ProjectTag" Margin="0,3,0,1">
@@ -270,6 +271,11 @@
                                     <DataTrigger Binding="{Binding Active}" Value="True"><Setter TargetName="HistoryLink" Property="Background" Value="{StaticResource Raised}"/></DataTrigger>
                                     <DataTrigger Binding="{Binding Pinned}" Value="True"><Setter TargetName="PinGlyph" Property="Visibility" Value="Visible"/></DataTrigger>
                                     <DataTrigger Binding="{Binding Draft}" Value="True"><Setter TargetName="DraftTag" Property="Visibility" Value="Visible"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Asking}" Value="True">
+                                        <Setter TargetName="AskingTag" Property="Visibility" Value="Visible"/>
+                                        <Setter TargetName="DraftTag" Property="Visibility" Value="Collapsed"/>
+                                        <Setter TargetName="HistoryLink" Property="AutomationProperties.HelpText" Value="Needs your answer"/>
+                                    </DataTrigger>
                                 </DataTemplate.Triggers>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -586,7 +592,25 @@
         </Grid>
         <ContentControl x:Name="Pages" Grid.Column="1" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
         <!-- Over the chat and over every page, until it is closed on one of the devices. -->
-        <Border x:Name="ReminderBar" Grid.Column="1" Visibility="Collapsed" VerticalAlignment="Top" HorizontalAlignment="Center" MaxWidth="620" Margin="14,66,14,0"
+        <StackPanel Grid.Column="1" VerticalAlignment="Top" HorizontalAlignment="Center" MaxWidth="620" Margin="14,66,14,0">
+        <Border x:Name="AskingBar" Visibility="Collapsed" Margin="0,0,0,8"
+                CornerRadius="14" BorderThickness="1" BorderBrush="#8A7440" Background="#F52A2416" Padding="13,9,8,9" AutomationProperties.Name="A chat needs your answer">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Foreground="{StaticResource Warn}" FontSize="19" Text="&#xE9CE;" VerticalAlignment="Center" Margin="0,0,11,0"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="AskingLater" Click="PutOffAsking" Content="Later" FontSize="13" MinHeight="34" Padding="10,4" Margin="3,0" Style="{StaticResource Quiet}"
+                            ToolTip="Hide this notice. The chat list still shows which chats wait."/>
+                    <Button x:Name="AskingOpen" Click="OpenAsking" Content="Open chat" FontSize="13" MinHeight="34" MinWidth="70" Padding="11,4" Margin="3,0"
+                            ToolTip="Open the chat that waits longest and review its request"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,9,0">
+                    <TextBlock x:Name="AskingText" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Ink}" TextWrapping="Wrap" MaxHeight="62" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.LiveSetting="Assertive"/>
+                    <TextBlock x:Name="AskingDetail" FontSize="13" Foreground="{StaticResource Soft}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <Border x:Name="ReminderBar" Visibility="Collapsed"
                 CornerRadius="14" BorderThickness="1" BorderBrush="#3E7F72" Background="#F5142A28" Padding="13,9,8,9" AutomationProperties.Name="Reminder">
             <DockPanel>
                 <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Foreground="{StaticResource Mint}" FontSize="19" Text="&#xEA8F;" VerticalAlignment="Center" Margin="0,0,11,0"/>
@@ -603,6 +627,7 @@
                 </StackPanel>
             </DockPanel>
         </Border>
+        </StackPanel>
         <Border x:Name="Scrim" Grid.ColumnSpan="2" Background="#88000000" Visibility="Collapsed" Panel.ZIndex="2" MouseLeftButtonDown="DismissSidebar"/>
     </Grid>
 </Window>

@@ -3984,6 +3984,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
                     break
             out.append({"id": c["id"], "title": c["title"], "updatedAt": c["updatedAt"], "preview": preview,
                         "generating": c["id"] in self.tasks, "messages": len(c["messages"]), "starred": c["starred"]})
+            if any(cid == c["id"] for cid, _step in self.folder_answers):
+                out[-1]["asking"] = True  # (its reply waits for an answer)
             if c.get("projectId") in self.projects:
                 out[-1]["projectId"] = c["projectId"]
                 if c.get("kind"):  # the project's own chat, or one of its threads

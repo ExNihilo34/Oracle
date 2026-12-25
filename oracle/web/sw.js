@@ -64,6 +64,7 @@ const SHELL = [
   '/assets/ui/ownstate.js',
   '/assets/ui/programs.js',
   '/assets/ui/reminders.js',
+  '/assets/ui/asking.js',
   '/assets/ui/livestate.js',
   '/assets/ui/live.js',
   '/assets/ui/googlestate.js',

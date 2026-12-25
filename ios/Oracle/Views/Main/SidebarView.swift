@@ -333,7 +333,13 @@ private struct ChatRow: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: Theme.Space.xs)
-            if chat.generating {
+            if chat.asking {
+                Text("Needs you")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+                PulsingDot(color: Theme.warning, size: 6)
+                    .accessibilityHidden(true)
+            } else if chat.generating {
                 PulsingDot(color: Theme.accent, size: 6)
                     .accessibilityLabel("Writing a reply")
             }

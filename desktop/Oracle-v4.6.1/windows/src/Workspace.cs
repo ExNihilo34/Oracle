@@ -65,6 +65,7 @@ internal sealed class Conversation
     [System.Text.Json.Serialization.JsonIgnore] public string EarlierSource { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore] public string? ServiceId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public bool Generating { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool Asking { get; set; } // its reply waits for an answer
     [System.Text.Json.Serialization.JsonIgnore] internal WaitingMessage[] Waiting { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore] internal int Folders { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] internal string Effort { get; set; } = "auto";

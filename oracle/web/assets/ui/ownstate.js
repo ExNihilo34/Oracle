@@ -121,3 +121,18 @@ export function runningPrograms(data) {
   const list = Array.isArray(data?.programs) ? data.programs : [];
   return list.filter((p) => p && typeof p.id === 'string' && typeof p.command === 'string' && p.running === true);
 }
+
+/**
+ * The chats whose reply waits for the person's answer (ChatSummary.asking, Oracle 3.9) and that
+ * need a notice: not the open one (its question is on the screen), and not the one in which
+ * screen control runs (ui/screen.js shows its question over every page).
+ */
+export function waitingChats(chats, { open = '', screen = '' } = {}) {
+  return (Array.isArray(chats) ? chats : []).filter((c) => c?.asking === true && c.id !== open && c.id !== screen);
+}
+
+/** The notice about them. */
+export function waitingText(titles) {
+  if (titles.length === 1) return `“${titles[0]}” needs your answer: it waits until you allow or refuse its next step.`;
+  return `${titles.length} chats need your answer. They wait until you allow or refuse their next step.`;
+}

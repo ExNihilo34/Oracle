@@ -50,4 +50,16 @@ final class LiveNewsTests: XCTestCase {
         XCTAssertEqual(KnowledgeRules.due(state.shown).map(\.id), ["d1", "d3"])
         XCTAssertEqual(KnowledgeRules.due(state.shown).map(\.chatId), ["", "8f3c"])
     }
+
+    func testAChatThatWaitsForAnAnswerIsShownUnlessItIsOpen() throws {
+        let chats = try JSON.decode([ChatSummary].self, from: Data("""
+        [{"id":"a1","title":"Sums","generating":true,"asking":true},{"id":"b2","generating":true},
+         {"id":"c3","title":"","generating":true,"asking":true},{"id":"d4","asking":"odd"}]
+        """.utf8))
+        XCTAssertEqual(LiveNews.waiting(chats, open: nil, later: []).map(\.id), ["c3", "a1"])
+        XCTAssertEqual(LiveNews.waiting(chats, open: "c3", later: []).map(\.id), ["a1"])
+        XCTAssertEqual(LiveNews.waiting(chats, open: "c3", later: ["a1"]).map(\.id), [])
+        XCTAssertEqual(LiveNews.waitingText([chats[0]]), "\u{201C}Sums\u{201D} needs your answer")
+        XCTAssertEqual(LiveNews.waitingText([chats[2], chats[0]]), "2 chats need your answer")
+    }
 }

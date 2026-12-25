@@ -35,4 +35,17 @@ enum LiveNews {
         guard let listed else { return false }
         return listed != shown && listed != caughtUp
     }
+
+    /// Chats whose reply waits for the person's answer and that need a notice, the one that waits
+    /// longest first: not the open one (its question is on screen) and not those put off here.
+    static func waiting(_ chats: [ChatSummary], open: String?, later: Set<String>) -> [ChatSummary] {
+        chats.filter { $0.asking && $0.id != open && !later.contains($0.id) }.reversed()
+    }
+
+    static func waitingText(_ chats: [ChatSummary]) -> String {
+        if chats.count == 1 {
+            return "\u{201C}\(chats[0].displayTitle)\u{201D} needs your answer"
+        }
+        return "\(chats.count) chats need your answer"
+    }
 }

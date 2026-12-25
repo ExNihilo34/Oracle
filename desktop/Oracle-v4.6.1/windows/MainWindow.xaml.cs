@@ -169,7 +169,8 @@ public partial class MainWindow : Window
     void Controls()
     {
         if (!loaded) return;
-        Models.IsEnabled = Refresh.IsEnabled = Plus.IsEnabled = Remove.IsEnabled = NewButton.IsEnabled = !Busy;
+        Models.IsEnabled = Refresh.IsEnabled = Plus.IsEnabled = Remove.IsEnabled = !Busy;
+        NewButton.IsEnabled = !Busy || UsingService && responding;
         Rename.IsEnabled = !Busy;
         LibraryButton.IsEnabled = !Busy;
         Connect.Visibility = Models.Items.Count == 0 && !Busy ? Visibility.Visible : Visibility.Collapsed;
@@ -298,15 +299,17 @@ public partial class MainWindow : Window
     }
     void NewChatShortcut(bool repeat)
     {
-        if (repeat || Busy || !loaded) return;
+        if (repeat || !loaded) return;
         // A temporarily unavailable project must never fall through to a general chat.
         if (OnPage && Pages.Content is ProjectPage { SelectedId.Length: > 0 } project)
-            project.StartChat();
+        {
+            if (!Busy) project.StartChat();
+        }
         else NewChat(null, null);
     }
     void NewChat(object? sender, RoutedEventArgs? e)
     {
-        if (Busy || !loaded) return;
+        if (!loaded || !Free(() => NewChat(sender, e))) return;
         if (!OnPage && !current.Temporary && current.Turns.Count == 0 && current.ServiceId == null && (!connected || session != null)) { Draft.Focus(); return; }
         Scope.SelectedIndex = 0; Filter.Clear();
         if (compact) SetPanel(false);

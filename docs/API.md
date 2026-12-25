@@ -241,7 +241,7 @@ same answer.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/chats` | `[]ChatSummary`, newest first. A chat in a project has `projectId`. |
+| GET | `/api/chats` | `[]ChatSummary`, newest first. A chat in a project has `projectId`. `asking: true` (Oracle 3.9; absent otherwise): its reply waits for the person's answer to a question, for more than three seconds now. |
 | POST | `/api/chats` | `{"title":"","systemPrompt":""}` → `Chat`. May carry `"projectId":"<id>"` and `"tools":{"web":bool,"screen":bool}`. With a `tools` object that has no `web` the chat gets the setting `webSearchDefault`; without `tools` (apps from before 2.0, which can't show web search) web search stays off, so a 2.0 app always sends `tools`, `{}` at least. 404 `That project doesn't exist any more.` |
 | GET | `/api/chats/{id}` | `Chat` (an in-progress reply is included with `pending:true`; a reply that was cut off because the model's context filled up while it was written has `truncated:true` and no `error`: its text is a normal reply, and clients show a note under it) |
 | PATCH | `/api/chats/{id}` | any of `{"title":"...","systemPrompt":"...","starred":true,"projectId":"<id>","tools":{...},"effort":"low"}` → `Chat`. Absent keys are left as they are; `"projectId":""` takes the chat out of its project; in `tools` only the keys given change. `tools.screen: true` is for the PC only (403) and gets 409 with a plain reason when screen control can't be switched on in this chat. |
@@ -573,8 +573,8 @@ in the middle; 508 when a request has passed three Oracles (machines set to show
 chats in a circle).
 
 `Status.chats`: `{"version": 12}`, changes whenever the list of chats or projects does (a chat
-added, removed, renamed, starred, moved, given a message; a reply started or ended; any project
-change). Clients ask for the lists again when it changes.
+added, removed, renamed, starred, moved, given a message; a reply started, ended, or waits for
+an answer (`ChatSummary.asking`) or no longer; any project change). Clients ask for the lists again when it changes.
 
 While linked, `Status` takes `model`, `threads`, `memory`, `lessons`, `reminders`, `workFolders`
 and `chats` from the home, and `firstRun` is false. `features` is the home's (what the chats can

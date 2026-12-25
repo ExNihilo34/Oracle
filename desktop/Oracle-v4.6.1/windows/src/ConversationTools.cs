@@ -11,8 +11,9 @@ internal sealed record HistoryRow(Conversation Chat, string Heading, bool Active
     public string ProjectLabel => Chat.ProjectId == "" ? "" :
         Chat.ProjectName.Length == 0 ? "Project chat" : Chat.ProjectName;
     public bool Pinned => Chat.Pinned;
+    public bool Asking => Chat.Asking;
     public bool Draft => Chat.Draft.Length > 0 || Chat.PendingImage != null;
-    public string Detail => Chat.ServiceId != null
+    public string Detail => Chat.Asking ? "This chat waits for your answer." : Chat.ServiceId != null
         ? $"{(Chat.ProjectName.Length == 0 ? "Oracle" : Chat.ProjectName)}   ·   {Chat.Updated.LocalDateTime:g}"
         : $"{Chat.EarlierSource}   {Chat.Turns.Count} messages   ·   {Chat.Updated.LocalDateTime:g}".Trim();
 }

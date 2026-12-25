@@ -44,7 +44,7 @@ public partial class MainWindow
     string ProjectName(string id) => projects.FirstOrDefault(p => p.Id == id)?.Name ?? "";
     void ProjectClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string id } && loaded && !Busy) ShowProjects(id);
+        if (sender is Button { Tag: string id } && loaded) OpenProject(id);
     }
     void ArrangeProjects(double height)
     {
@@ -65,7 +65,7 @@ public partial class MainWindow
         foreach (var id in shared.Keys.ToList())
         {
             var old = shared[id];
-            if (!keep.Contains(id)) old.Generating = false;
+            if (!keep.Contains(id)) old.Generating = old.Asking = false;
             if (old != current && !keep.Contains(id) && old.Draft == "" && old.PendingImage == null) shared.Remove(id);
         }
         foreach (var row in summaries)
@@ -73,7 +73,7 @@ public partial class MainWindow
             if (!shared.TryGetValue(row.Id, out var c))
                 shared[row.Id] = c = new() { ServiceId = row.Id, Search = false };
             c.Title = row.Title; c.ProjectId = row.ProjectId; c.ProjectName = ProjectName(row.ProjectId);
-            c.Pinned = row.Starred; c.Updated = row.Updated; c.Generating = row.Generating;
+            c.Pinned = row.Starred; c.Updated = row.Updated; c.Generating = row.Generating; c.Asking = row.Asking;
         }
         ResumeSharedDrafts();
         ProjectLinks();
@@ -85,6 +85,7 @@ public partial class MainWindow
         : new();
     void OpenRow(Conversation chat)
     {
+        if (Busy && chat == current || !Free(() => OpenRow(chat))) return;
         if (chat.ServiceId is { Length: > 0 } id) OpenShared(id);
         else OpenConversation(chat);
     }
@@ -123,6 +124,7 @@ public partial class MainWindow
     {
         chat.ServiceId = data.Id;
         chat.Generating = data.Pending;
+        chat.Asking &= data.Pending;
         chat.Title = data.Title; chat.ProjectId = data.ProjectId; chat.ProjectName = ProjectName(data.ProjectId);
         chat.Turns.Clear(); chat.Turns.AddRange(data.Turns);
         chat.Waiting = data.Waiting; chat.Folders = data.Folders; chat.Effort = data.Effort; chat.Council = data.Council;
@@ -183,7 +185,7 @@ public partial class MainWindow
         var model = connected ? toolsState?.Current : null;
         ServiceLabel.Text = model?.Name ?? (connected ? "Choose a model" : "Models & tools");
         ServiceChoice.ToolTip = model == null ? "Open models and tools" : $"{model.Name}   ·   {model.Destination}\n{model.Details}";
-        ServiceChoice.IsEnabled = !Busy;
+        ServiceChoice.IsEnabled = !Busy || responding;
         Connect.Visibility = SelectHint.Visibility = Suggestions.Visibility = Setup.Visibility = Visibility.Collapsed;
         Starters.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         Welcome.Text = current.ProjectName != "" ? current.ProjectName : "How can I help?";
@@ -202,6 +204,7 @@ public partial class MainWindow
         if (loaded) Draft.Focus();
         if (modelsChanged && !exiting) _ = RefreshIndex();
         else _ = CatchUp(); // (What came while the page was in front of the chat.)
+        ShowAsking();
     }
     void ShowContent(UserControl page)
     {
@@ -212,6 +215,7 @@ public partial class MainWindow
         if (focusMode) ToggleFocus(null, null);
         Stage.Visibility = Visibility.Collapsed;
         Pages.Content = page; Pages.Visibility = Visibility.Visible;
+        ShowAsking();
         page.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
     }
     void ParallelSearch()
@@ -228,7 +232,7 @@ public partial class MainWindow
     {
         if (!loaded) { deferredPage = page; return; }
         if (page == "search") { ParallelSearch(); return; }
-        if (Busy) { SetStatus("Wait for the reply or stop it before switching pages."); return; }
+        if (!Free(() => Navigate(page))) return;
         if (page == "machines")
         {
             var panel = new MachinePage(service, Back, () => Navigate("tools"), () => NewChat(null, null), () =>
@@ -252,6 +256,7 @@ public partial class MainWindow
             ShowContent(tools); tools.Resume();
         }
     }
+    void OpenProject(string id) { if (Free(() => ShowProjects(id))) ShowProjects(id); }
     void ShowProjects(string id)
     {
         var page = new ProjectPage(projects, summaries, id, Back, CreateProject, OpenShared,

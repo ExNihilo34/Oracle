@@ -592,6 +592,8 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
     var updatedAt: Date?
     var preview = ""
     var generating = false
+    /// Its reply waits for the person's answer (Oracle 3.9).
+    var asking = false
     var messages = 0
     var starred = false
     /// The project this chat belongs to ("" = none).
@@ -632,7 +634,7 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         )
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, messages, starred, projectId, kind, thread }
+    enum CodingKeys: String, CodingKey { case id, title, updatedAt, preview, generating, asking, messages, starred, projectId, kind, thread }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -641,6 +643,7 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
         updatedAt = c.date(.updatedAt)
         preview = c.value(.preview, default: "")
         generating = c.value(.generating, default: false)
+        asking = c.value(.asking, default: false)
         messages = c.value(.messages, default: 0)
         starred = c.value(.starred, default: false)
         projectId = c.value(.projectId, default: "")

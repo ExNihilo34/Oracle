@@ -82,6 +82,8 @@ change (synchronized folders); a new target or folder outside them needs the sam
   written or typed out on screen). The poll every 20 seconds stays as a net. When `Status.reminders`
   has `unseen` ones, `GET /api/reminders` is read and the oldest is shown over the chat
   (`Views/Main/ReminderNotice.swift`) until "Got it" (`POST /api/reminders/{id}/seen`) on any device.
+  A chat whose reply waits for an answer (`ChatSummary.asking`, Oracle 3.9) is marked in the lists
+  and, while it isn't the open one, gets a notice in the same place ("Open chat", "Later").
 * **What Oracle knows** (Settings; hidden for a PC that lists none of `memory`, `lessons`, `ownTools`):
   the notes Oracle keeps (read, add, change, delete), its lessons (keep, pause, resume, add, delete)
   and the reminders (see, delete). A note is read again before it is saved: what Oracle learned

@@ -69,14 +69,20 @@ public partial class MainWindow
             Add("Project files and instructions…", "\uE8A5", "add upload document pdf knowledge edit prompt rename", () => ManageProject(current.ProjectId));
         if (CanChooseFolders)
             Add("Folders for this chat…", "\uE8B7", "share files directory access read edit work", ChooseFolders);
+        if (MayOpen) Add("New chat", "\uE710", "new conversation saved start", () => NewChat(null, null), Key.N);
         if (!Busy)
         {
-            Add("New chat", "\uE710", "new conversation saved start", () => NewChat(null, null), Key.N);
             Add("Local model speed…", "\uE945", "benchmark eco standard fast turbo adaptive performance",
                 async () => await ChooseSpeed());
+            Add("Local models", "\uE950", "library gguf offline load engine on this pc vision", () => Library(null, null), Key.M);
+        }
+        if (MayOpen)
+        {
             Page("New Oracle chat", "\uE8BD", "service", "saved shared service paired project library");
             Page("New direct chat", "\uE896", "local", "local server connection model on this pc");
-            Add("Local models", "\uE950", "library gguf offline load engine on this pc vision", () => Library(null, null), Key.M);
+            if (!current.Temporary)
+                Add("Temporary chat", "\uE72E", "private incognito unsaved no history", () => BeginTemporary(null, null), Key.N, true);
+            Add("Models and tools", "\uE8A7", "workspace oracle service web screen", () => Navigate("tools"), Key.O, true);
         }
         Add("Find a conversation", "\uE721", "search chat history sidebar", () => Browse(), Key.K);
         Add("Session monitor", "\uE9D9", "cpu ram performance memory usage activity status", () => MonitorSession(null, null), Key.J);
@@ -84,8 +90,6 @@ public partial class MainWindow
             "full screen reading distraction free", () => ToggleFocus(null, null), Key.F11);
         if (!Busy)
         {
-            if (!current.Temporary)
-                Add("Temporary chat", "\uE72E", "private incognito unsaved no history", () => BeginTemporary(null, null), Key.N, true);
             if (current.Turns.Count != 0)
                 Add("Find in this chat", "\uE773", "search message text conversation", FindInChat, Key.F);
             if (writable)
@@ -94,7 +98,6 @@ public partial class MainWindow
                 Add("Insert text from file…", "\uE8A5", "open import document notes markdown", InsertFile, Key.I, true);
             }
             Add("Settings", "\uE713", "direct connection preferences port privacy web reading font size", () => Settings(null, null), Key.OemComma);
-            Add("Models and tools", "\uE8A7", "workspace oracle service web screen", () => Navigate("tools"), Key.O, true);
         }
         if (!Busy && !current.Temporary && current.Turns.Count != 0)
         {
@@ -128,6 +131,9 @@ public partial class MainWindow
             Add("Refresh models", "\uE72C", "reload reconnect server list", () => Reload(null, null), Key.F5);
             if (api.Java && !UsingService)
                 Add("Java machines", "\uE772", "paired helpers devices network", () => Machines(null, null), Key.D8);
+        }
+        if (MayOpen)
+        {
             Page("Projects", "\uE8B7", "projects", "folders");
             Page("Machines", "\uE772", "machines", "delphi mac mini macbook pc paired devices add pair server ctrl+8", Key.D);
         }

@@ -294,6 +294,7 @@ static class Layout
             Endurance.Run(0);
             ExchangeChecks.Run();
             OtherDeviceChecks.Run(output);
+            LeaveReplyChecks.Run(output);
             MenuChecks.Run(output);
             var longChat = new Conversation
             {

@@ -107,11 +107,15 @@ public partial class MainWindow
 
     void ShowActiveReplies()
     {
-        int count = summaries.Count(row => row.Generating);
+        ShowAsking();
+        // (The reply this window is waiting for is on the screen already.)
+        int count = summaries.Count(row => row.Generating && !(Busy && row.Id == current.ServiceId));
+        int asking = summaries.Count(row => row.Asking && !(Busy && row.Id == current.ServiceId));
         bool open = CurrentScope == HistoryScope.InProgress;
-        ActiveReplies.Visibility = open || count > 0 && !Busy && Filter.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ActiveReplyLabel.Text = open ? "Back to General chats" : count == 1 ? "1 reply in progress" : $"{count:N0} replies in progress";
-        ActiveReplies.ToolTip = open ? "Return to General chats" : "Find active replies across projects and general chats. Open one to check for a tool request.";
+        ActiveReplies.Visibility = open || count > 0 && Filter.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ActiveReplyLabel.Text = open ? "Back to General chats" : asking == 1 ? "1 reply needs your answer" : asking > 0 ? $"{asking:N0} replies need your answer" : count == 1 ? "1 reply in progress" : $"{count:N0} replies in progress";
+        ActiveReplies.ToolTip = open ? "Return to General chats" : "Find active replies across projects and general chats. Those that wait for your answer say so.";
+        ActiveReplyLabel.Foreground = B(!open && asking > 0 ? "Warn" : "Mint");
         System.Windows.Automation.AutomationProperties.SetName(ActiveReplies, ActiveReplyLabel.Text);
     }
 
@@ -281,7 +285,7 @@ public partial class MainWindow
         }
         if (current.ProjectId != "" && current.ProjectName != "")
         {
-            Item("Open project", () => ShowProjects(current.ProjectId), "", !Busy);
+            Item("Open project", () => OpenProject(current.ProjectId), "", MayOpen);
             Item("Project files and instructions…", () => ManageProject(current.ProjectId), "", !Busy && connected);
         }
         if (current.ServiceId is { Length: > 0 })
@@ -310,16 +314,16 @@ public partial class MainWindow
             }
             menu.Items.Add(new Separator());
         }
-        Item("New chat", () => NewChat(null, null), "Ctrl+N", !Busy);
+        Item("New chat", () => NewChat(null, null), "Ctrl+N", MayOpen);
         Item("Quick actions", () => QuickActions(null, null), "Ctrl+Shift+P");
         Item(focusMode ? "Exit focus" : "Focus mode", () => ToggleFocus(null, null), "F11");
-        if (!current.Temporary) Item("Temporary chat", () => BeginTemporary(null, null), "Ctrl+Shift+N", !Busy);
+        if (!current.Temporary) Item("Temporary chat", () => BeginTemporary(null, null), "Ctrl+Shift+N", MayOpen);
         Item("Local models", () => Library(null, null), "Ctrl+M", !Busy);
         Item("Session monitor", () => MonitorSession(null, null), "Ctrl+J");
-        Item("Machines", () => Navigate("machines"), "Ctrl+D", !Busy);
+        Item("Machines", () => Navigate("machines"), "Ctrl+D", MayOpen);
         Item("Parallel search", ParallelSearch);
-        Item("New Oracle chat", () => Navigate("service"), "", !Busy);
-        Item("New direct chat", () => Navigate("local"), "", !Busy);
+        Item("New Oracle chat", () => Navigate("service"), "", MayOpen);
+        Item("New direct chat", () => Navigate("local"), "", MayOpen);
         Item("Models & tools", () => Full(null, null), "Ctrl+Shift+O");
         Item("Settings", () => Settings(null, null), "Ctrl+,", !Busy);
         Item("Help & shortcuts", Help, "F1");
@@ -374,7 +378,7 @@ public partial class MainWindow
     }
     void BeginTemporary(object? sender, RoutedEventArgs? e)
     {
-        if (Busy || !loaded) return;
+        if (!loaded || !Free(() => BeginTemporary(sender, e))) return;
         if (current.Temporary) { NewChat(null, null); return; }
         OpenConversation(new Conversation { Temporary = true, Search = false });
         if (current.Temporary) SetStatus("Temporary chat   ·   No local history. The selected server may keep records.");

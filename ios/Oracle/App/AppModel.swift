@@ -166,6 +166,9 @@ final class AppModel {
     /// Reminders that came due and were not closed on any device yet, the oldest first.
     private(set) var dueReminders: [OracleReminder] = []
 
+    /// Chats that wait for an answer and were put off here with "Later" (until they got it).
+    private var laterChats: Set<String> = []
+
     @ObservationIgnored private(set) var api: APIClient? = nil
     @ObservationIgnored private var started = false
     @ObservationIgnored private var eventsTask: Task<Void, Never>? = nil
@@ -365,6 +368,16 @@ final class AppModel {
         }
     }
 
+    /// Chats whose reply waits for the person's answer, apart from the one on screen.
+    var waitingChats: [ChatSummary] {
+        LiveNews.waiting(chats, open: surface == .pc ? chat.chatId : nil, later: laterChats)
+    }
+
+    /// "Later": the notice goes away; the chat list still marks these chats.
+    func putOff(_ waiting: [ChatSummary]) {
+        laterChats.formUnion(waiting.map(\.id))
+    }
+
     /// The chat a reminder was set in can be opened: it still exists and isn't on screen already.
     func canOpenChat(of reminder: OracleReminder) -> Bool {
         chats.contains(where: { $0.id == reminder.chatId }) && !(surface == .pc && chat.chatId == reminder.chatId)
@@ -453,6 +466,7 @@ final class AppModel {
         newsTask = nil
         dueReminders = []
         closedReminders = []
+        laterChats = []
         chat.detach()
         api?.invalidate()
         api = nil
@@ -539,6 +553,7 @@ final class AppModel {
         do {
             let list = try await api.get([ChatSummary].self, "/api/chats")
             chats = list.filter { !projects.hidesChat($0.id) }
+            laterChats.formIntersection(chats.filter(\.asking).map(\.id))
             chatsLoaded = true
             chatsError = nil
             chat.syncSummary(from: list)

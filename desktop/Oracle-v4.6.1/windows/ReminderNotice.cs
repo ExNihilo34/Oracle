@@ -54,7 +54,7 @@ public partial class MainWindow
     void OpenReminder(object sender, RoutedEventArgs e)
     {
         if (reminders.Length == 0) return;
-        if (Busy) { SetStatus("Oracle is still working here. Open the chat when it’s done, or stop it first."); return; }
+        if (!Free(() => OpenReminder(sender, e)) || reminders.Length == 0) return;
         string chat = reminders[0].ChatId;
         CloseReminder(sender, e);
         OpenShared(chat);

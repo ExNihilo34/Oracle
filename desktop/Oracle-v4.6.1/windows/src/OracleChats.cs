@@ -9,7 +9,7 @@ namespace OracleWindows;
 // Service records stay in memory. Never resubmit an old transcript, reasoning,
 // screen steps, project instructions or attachments as part of a new message.
 internal sealed record OracleChatSummary(string Id, string Title, string ProjectId, DateTimeOffset Updated,
-    bool Starred, string Kind, bool Generating = false);
+    bool Starred, string Kind, bool Generating = false, bool Asking = false);
 internal sealed record OracleProject(string Id, string Name, string Description, int Files, int Chats,
     DateTimeOffset Updated, bool Starred);
 internal sealed record OracleChat(string Id, string Title, string ProjectId, Turn[] Turns, bool Web,
@@ -192,7 +192,7 @@ internal sealed partial class OracleChats : IDisposable
     public Task<OracleChatSummary[]> Chats(CancellationToken token) =>
         Request(HttpMethod.Get, "api/chats", null, root => Rows(root, 20000).Select(item => new OracleChatSummary(
             Id(Text(item, "id")), Label(item, "title", 500, "New chat"), ProjectId(item), Stamp(item),
-            Flag(item, "starred"), Label(item, "kind", 32), Flag(item, "generating"))).ToArray(), token, 16 << 20);
+            Flag(item, "starred"), Label(item, "kind", 32), Flag(item, "generating"), Flag(item, "asking"))).ToArray(), token, 16 << 20);
 
     public Task<OracleProject[]> Projects(CancellationToken token) =>
         Request(HttpMethod.Get, "api/projects", null, root => Rows(root, 200).Select(Project).ToArray(), token);

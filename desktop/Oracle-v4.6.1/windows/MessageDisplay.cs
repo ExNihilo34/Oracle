@@ -81,9 +81,9 @@ public partial class MainWindow
     Button PageButton(string label, int boundary, bool newer)
     {
         var button = new Button { Content = label, Margin = new Thickness(0, 8, 0, 14) };
-        // Navigation and New chat share the busy gate. Finish() re-enables both
-        // even when cancellation or a network error leaves the last page intact.
-        button.SetBinding(IsEnabledProperty, new Binding(nameof(Button.IsEnabled)) { Source = NewButton });
+        // Turning pages and the model library share the busy gate (New chat may leave a reply).
+        // Finish() re-enables both even when cancellation or a network error leaves the last page intact.
+        button.SetBinding(IsEnabledProperty, new Binding(nameof(Button.IsEnabled)) { Source = LibraryButton });
         button.Click += (_, _) =>
         {
             if (Busy) return;

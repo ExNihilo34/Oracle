@@ -187,8 +187,9 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     // A chat in a project: the project's name as a quiet suffix.
     const project = c.projectId ? state.projects.find((p) => p.id === c.projectId) : null;
     const link = h('a', { class: 'chat-link', href: `#/chat/${c.id}`, 'aria-current': current ? 'page' : undefined, draggable: 'false' },
-      h('span', { class: `chat-title${project ? ' has-project' : ''}` }, title),
-      project ? h('span', { class: 'chat-project' }, projectName(project)) : null,
+      h('span', { class: `chat-title${project || c.asking ? ' has-project' : ''}` }, title),
+      c.asking ? h('span', { class: 'chat-project chat-asks' }, 'Needs you')
+        : project ? h('span', { class: 'chat-project' }, projectName(project)) : null,
       snippet ? h('span', { class: 'chat-snippet' }, snippet) : null);
     link.addEventListener('click', () => closeDrawer());
     link.addEventListener('dblclick', (e) => {
@@ -198,7 +199,8 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
       renderList();
     });
     rowEl.appendChild(link);
-    if (c.generating) rowEl.appendChild(h('span', { class: 'dot ok pulse gen-dot', role: 'img', 'aria-label': 'Writing a reply' }));
+    if (c.asking) rowEl.appendChild(h('span', { class: 'dot warn pulse gen-dot', role: 'img', 'aria-label': 'Needs your answer', title: 'Needs your answer' }));
+    else if (c.generating) rowEl.appendChild(h('span', { class: 'dot ok pulse gen-dot', role: 'img', 'aria-label': 'Writing a reply' }));
     const more = iconButton('more', `More options for ${title}`, { size: 16, cls: 'sm chat-more', tip: 'More options', attrs: { 'aria-haspopup': 'menu' } });
     more.addEventListener('click', (e) => {
       e.preventDefault();

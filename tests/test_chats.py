@@ -1542,6 +1542,61 @@ async def follow(mgr: ChatManager, chat_id: str) -> asyncio.Task:
     return task
 
 
+async def test_the_chat_list_says_which_reply_waits_for_an_answer(store: ChatStore, make_tool_manager: Any,
+                                                                  monkeypatch: Any) -> None:
+    """A question never runs out, so nobody may miss it: a chat whose reply has waited a moment says so
+    in the list of chats (and the list's number changes, so every device reads it again)."""
+    monkeypatch.setattr(chats, "ASKING_AFTER", 0.05)
+    answers: list[asyncio.Future] = []
+
+    async def ask(ctx: ToolContext, **more: Any) -> None:
+        ctx.update_step(status="waiting", ask="Run this?", askId=f"q{len(answers)}", **more)
+        answers.append(asyncio.get_running_loop().create_future())
+        await answers[-1]
+        ctx.update_step(status="running", ask="", askId="")
+
+    class Asks(EchoTool):
+        async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+            await ask(ctx)
+            await ask(ctx)
+            return ToolResult(text="Done.")
+
+    told: list[tuple[str, bool, bool]] = []
+    comp = Scripted(turn(calls=[tool_call()]), turn("Finished."), turn(calls=[tool_call()]))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(Asks())),
+                            on_asking=lambda *a: told.append(a))
+    chat, other = store.create(), store.create()
+
+    def asking() -> list[str]:
+        assert all(c.get("asking") in (True, None) for c in store.list())
+        return [c["id"] for c in store.list() if c.get("asking")]
+
+    await mgr.send(chat["id"], "Go on")
+    await wait_until(lambda: len(answers) == 1)
+    assert asking() == [], "most questions are answered at once: the list doesn't flicker for them"
+    before = store.version
+    await wait_until(lambda: asking() == [chat["id"]])
+    assert store.version == before + 1 and other["id"] not in asking()
+    assert told == [(chat["id"], True, False)], "nobody has the chat open"
+    reader = await follow(mgr, chat["id"])
+
+    answers[0].set_result(None)
+    await wait_until(lambda: len(answers) == 2)
+    assert asking() == [], "it was answered; the next question has its own moment"
+    await wait_until(lambda: asking() == [chat["id"]])
+    answers[1].set_result(None)
+    await reader
+    assert asking() == [] and told[1:] == [(chat["id"], False, True), (chat["id"], True, True), (chat["id"], False, True)]
+
+    # A reply that is stopped while it asks leaves nothing behind.
+    await mgr.send(chat["id"], "Again")
+    await wait_until(lambda: len(answers) == 3)
+    await wait_until(lambda: asking() == [chat["id"]])
+    await mgr.stop(chat["id"])
+    await wait_until(lambda: chat["id"] not in mgr._gens)
+    assert asking() == [] and "asking" not in read_file(store, chat["id"])
+
+
 async def test_reply_with_a_tool_keeps_steps_sources_notices_and_summary(store: ChatStore,
                                                                         make_tool_manager: Any) -> None:
     tool = EchoTool(result=ToolResult(text="1. Router mode - example.org", summary="1 result", sources=[dict(PAGE)]),

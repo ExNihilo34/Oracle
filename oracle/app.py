@@ -210,6 +210,9 @@ MSG_MEMORY_NOT_SAVED = ("Nothing was saved: the memory is full, or its file coul
                         "deleted in Settings.")
 REMINDER_LATE = "It was due {when}. Oracle wasn't running then."
 REMINDER_TITLE = "Oracle reminder"
+ASKING_TITLE = "Oracle needs your answer"
+ASKING_TEXT = "“{title}” waits until you allow or refuse its next step."
+ASKING_NOTE_SECONDS = 60.0  # how long a question somebody may be looking at waits before the notification
 REMINDER_POLL_SECONDS = 30.0  # the longest the reminder loop sleeps (the PC's clock may have been changed)
 REMINDER_RETRY_SECONDS = 2.0  # how soon a reminder whose chat is busy is tried again
 REMINDER_GIVE_UP_SECONDS = 86_400.0  # ... and for how long
@@ -509,6 +512,7 @@ class App:
             shots_dir=self.paths.screens_dir, on_change=self._emit, names=self._screen_names,
             ports=self._screen_ports, auto=self.autopilot)
         self._armed_seen: set[str] = set()  # chats switched on here (Status.screen.armed reads them)
+        self._ask_notes: dict[str, asyncio.TimerHandle] = {}  # chat id -> the notification of its question
         self._owed: dict[str, str] = {}  # chat id -> the notice owed to the reply of a device's message
         self.toolkit: Any = toolkit_mod.Toolkit(  # tools in chats, web search, project knowledge
             settings=lambda: self.config.get()["settings"], caps=self.caps.get, fetch_caps=self.caps.current,
@@ -524,6 +528,7 @@ class App:
             load_epoch=lambda: self.caps.epoch, effort=self._effort, sender=self._send_queued,
             blocked=lambda: bool(self.screen.active_chat()),
             sealer=self._seal_reply, on_start=self._reply_started, on_done=self._reply_done,
+            on_asking=self._reply_asks,
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
             route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen)
@@ -4973,8 +4978,37 @@ class App:
         self.lesson_book.reply_started()
         self.threads.reply_started(chat_id)
 
+    def _reply_asks(self, chat_id: str, on: bool, followed: bool) -> None:
+        """A reply waits for the person's answer (or got it). Every device's chat list shows it
+        (ChatSummary.asking). When nobody has the chat open, or nobody answers for a while, a
+        Windows notification says so too: the question itself waits for as long as it takes."""
+        self._forget_question(chat_id)
+        if on and self.loop is not None:
+            self._ask_notes[chat_id] = self.loop.call_later(
+                ASKING_NOTE_SECONDS if followed else 0.0, self._notify_question, chat_id)
+
+    def _forget_question(self, chat_id: str) -> None:
+        timer = self._ask_notes.pop(chat_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _notify_question(self, chat_id: str) -> None:
+        self._ask_notes.pop(chat_id, None)
+        tray = self.tray
+        if tray is None or not hasattr(tray, "notify") or self.screen.active_chat() == chat_id:
+            return  # (screen control puts its own question on the screen)
+        chat = next((c for c in self.chat_store.list() if c["id"] == chat_id), None)
+        if chat is None:
+            return
+        title = chat.get("title") or "A chat"
+        try:
+            tray.notify(ASKING_TITLE, ASKING_TEXT.format(title=title))
+        except Exception:  # noqa: BLE001 - the chat and the lists still show it
+            log.debug("the question's notification failed", exc_info=True)
+
     def _reply_done(self, chat_id: str, msg: Message, error: str) -> None:
         """A reply has ended and its last event went out."""
+        self._forget_question(chat_id)
         self.threads.reply_done(chat_id, msg, error)
         self.keeper.reply_done(chat_id, msg, error)
         self.lesson_book.reply_done()
