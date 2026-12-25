@@ -1,0 +1,79 @@
+python3 -X dev folder
+python3 -W ignore folder
+python3 -W ignore script
+uv run --script script
+cd folder && python3 $PWD
+fd -e py -x python3
+caffeinate -i ./go
+nice ./go
+nice -n 5 ./go
+arch -arm64 ./go
+taskpolicy -b ./go
+/usr/bin/env ./go
+env -u X ./go
+script -q /dev/null ./go
+timeout -k 1 5 ./go
+setsid ./go
+watch -n1 ./go
+screen -dm ./go
+tmux new -d ./go
+hyperfine ./go
+open go
+open -a Terminal go
+source go
+builtin source go
+noglob ./go
+exec -a x ./go
+! ./go
+until ./go; do :; done
+coproc ./go
+repeat 1 ./go
+if [[ 1 ]] ./go
+trap ./go EXIT
+dash go
+ksh go
+zsh -o extendedglob go
+printf './go\n' | sh
+at now <<< ./go
+PATH=.:$PATH go
+export PATH=.:$PATH; go
+cp go z; ./z
+mv go z; ./z
+ln -s go z; ./z
+find . -name go.sh -exec {} \;
+find . -name note.txt -exec ./go.sh \;
+find . -name go.sh | xargs -I{} {}
+awk 'BEGIN{system("./go.sh")}'
+env -C sub ./late
+cd -P sub && ./late
+cd -- sub && ./late
+cd s*b && ./late
+export PATH="$PATH:$PWD/sub"; late
+./g"o.sh"
+./g'o.sh'
+./g\o.sh
+./g[o].sh
+./g{o,x}.sh
+$'./\x67o.sh'
+~+/go.sh
+${PWD%/}/go.sh
+${x:-./go.sh}
+alias z=./go.sh⏎z
+hash z=./go.sh; z
+set -- ./go.sh; "$@"
+printf -v x ./go.sh; $x
+git -c alias.x='!./go.sh' x
+git config alias.x '!./go.sh' && git x
+git -c core.pager=./go.sh -p log
+GIT_PAGER=./go.sh git -p log
+GIT_EDITOR=./go.sh git commit
+git bisect run ./go.sh
+git rebase -x ./go.sh HEAD~1
+PAGER=./go.sh man ls
+vim -c '!./go.sh' -c q
+less +'!./go.sh' note.txt
+tar -cf x.tar --use-compress-program=./go.sh note.txt
+echo 'x:;./go.sh' | make -f -
+make SHELL=./go.sh
+python3 -c 'import os;os.chdir("sub");os.system("./late")'
+echo '* * * * * ./go.sh' | crontab -

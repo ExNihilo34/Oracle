@@ -815,11 +815,47 @@ def test_a_program_that_may_lie_in_a_network_folder_of_the_path_is_asked_about(t
     assert r.command("$env:PATH += ';\\\\server\\tools'; larktool", here) == "hidden"
 
 
+GO = "#!/bin/sh\npython3 larkbot.py\n"
+HANDED = {"run.bat": "@echo off\npython larkbot.py\n", "go.ps1": "python larkbot.py\n", "go.sh": GO, "go": GO, "sub/late": GO.replace("lark", "../lark"),
+          "sub/late.bat": "@python ..\\larkbot.py\n", "mod.psm1": "python larkbot.py\n", "folder/__main__.py": "import engine\nengine.main()\n",
+          "folder/engine.py": STAND_IN["engine.py"], "larkbot/__main__.py": "import engine\nengine.main()\n", "script": STAND_IN["larkbot.py"], "note.txt": "hello"}
+
+
+@pytest.mark.parametrize("name", ["handed_on_mac", pytest.param("handed_on_windows", marks=pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs"))])
+def test_a_program_of_this_folder_is_seen_whatever_command_it_is_given_to(tmp_path: Path, name: str):
+    """Behind another command, after a switch, without its ending, in a variable, as the pager of git."""
+    lines = commands(name + ".txt")
+    here = str(put(tmp_path / "p", {**STAND_IN, **HANDED}))
+    assert len(lines) > 50
+    assert [line for line in lines if r.command(line, here) not in r.ALWAYS] == []
+
+
+def test_a_word_that_is_no_program_here_is_not_asked_about(tmp_path: Path):
+    here = str(put(tmp_path / "p", {**STAND_IN, **HANDED, "hello.py": "print(1)\n"}))
+    for line in ("uv run hello.py", "make run", "npm run go", "nice -n 5 ls", "python hello.py --mode late", "git log --oneline",
+                 'git commit -m "run ./go.sh"', "Get-Content run.bat", "cat go", "ls ./folder", "find . -name '*.txt' -exec grep x {} +"):
+        assert r.command(line, here) not in ("money", "listed"), line
+
+
+def test_a_copy_alone_starts_nothing(tmp_path: Path):
+    here = str(put(tmp_path / "p", {**STAND_IN, **HANDED}))
+    for line in ("copy larkbot.py larkbot.bak", "cp larkbot.py backup.py", "mv larkbot.py old.py", "Copy-Item run.bat run.bak", "sed -n 1,5p larkbot.py",
+                 "rsync larkbot.py z/", "git status; cp larkbot.py z.py"):
+        assert r.command(line, here) not in r.ALWAYS, line
+    for line in ("cp larkbot.py z.py; python z.py", "cp go z; ./z", "Copy-Item go.ps1 z.ps1; .\\z.ps1", "cp go.sh /etc/cron.daily/z",
+                 'copy run.bat "C:\\Users\\alex\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\z.bat"'):
+        assert r.command(line, here) in r.ALWAYS, line
+    assert r.program("import os\nos.system('cp larkbot.py z.py')\nos.system('python z.py')\n", here) in r.ALWAYS
+
+
 def test_a_long_odd_line_is_read_quickly(tmp_path: Path):
     begun = time.monotonic()
-    for text in ("cmd /c " * 5000, "\\a" * 9000, "$a[1]" * 5000, "cmd /c " + ">a " * 5000, "timeout " + "-a " * 5000, "PATH=" * 5000):
-        for name in ("_SHELL_PATH", "_REDIRECT_FIRST", "_TIMED", "_PATH_SET", "_CMD_GLUED", "_CMD_SPACES", "_CMD_QUOTED", "_CMD_IF", "_KEEPS"):
+    for text in ("cmd /c " * 5000, "\\a" * 9000, "$a[1]" * 5000, "cmd /c " + ">a " * 5000, "timeout " + "-a " * 5000, "PATH=" * 5000,
+                 "git " * 5000, "`a" * 5000, "a{a," * 5000, 'a/"a"' * 4000, "<#" * 5000, "$'\\" * 5000, "%a:" * 5000, "a." * 9000, "find -exec " * 2000):
+        for name in ("_SHELL_PATH", "_REDIRECT_FIRST", "_TIMED", "_PATH_SET", "_CMD_GLUED", "_CMD_SPACES", "_CMD_QUOTED", "_CMD_IF", "_KEEPS",
+                     "_HANDS_ON", "_VARIED", "_QUOTE_IN", "_BRACES"):
             getattr(starts, name).sub("", text)
+        starts._plain_signs(text)
     assert time.monotonic() - begun < 5
 
 
