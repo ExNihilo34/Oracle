@@ -1138,14 +1138,16 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         node.md = null;
         const loading = modelInfo().state === 'loading';
         node.body.classList.remove('is-plain');
-        const line = loading && !hasThinking ? null : thinkingLine({ text: h('span', { class: 'thinking-label is-live', 'aria-hidden': 'true' }), still: reducedMotion });
-        node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, line ? [line.glyph, line.text, line.time, h('span', { class: 'sr-only' }, 'Thinking…')]
+        const said = hasThinking || tools || deliberating; // (the row above has the one live line)
+        const line = loading || said ? null : thinkingLine({ text: h('span', { class: 'thinking-label is-live', 'aria-hidden': 'true' }), still: reducedMotion });
+        if (said) node.body.replaceChildren();
+        else node.body.replaceChildren(h('div', { class: 'msg-pending-dots' }, line ? [line.glyph, line.text, line.time, h('span', { class: 'sr-only' }, 'Thinking…')]
           : [h('span', { class: 'stream-dot' }), h('span', { class: 'msg-waiting' }, `Waiting for ${modelInfo().name} to finish loading…`)]));
         if (line) {
           line.start(m);
           line.show('');
         }
-        node.body.hidden = hasThinking || tools || deliberating;
+        node.body.hidden = said;
       }
     } else if (L.wait || L.body !== content || L.live !== live) {
       if (L.wait) node.body.replaceChildren(); // the waiting dots
