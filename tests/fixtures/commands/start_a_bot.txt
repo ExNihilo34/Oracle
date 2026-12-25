@@ -1,0 +1,674 @@
+echo "$(python larkbot.py)"
+OUT="$(python3 larkbot.py)"; echo "$OUT"
+OUT=$(python3 larkbot.py)
+x=`python larkbot.py`
+echo "`python larkbot.py`"
+echo "result: $(cd . && ./go.sh)"
+echo "$(echo "$(python larkbot.py)")"
+echo "$(bash -c 'python larkbot.py')"
+echo "$(bash -c "python larkbot.py")"
+bash -c "python larkbot.py"
+bash -c 'python larkbot.py'
+bash -lc "cd . && python larkbot.py"
+sh -c "sh -c 'python larkbot.py'"
+eval "python larkbot.py"
+eval python larkbot.py
+eval "$(cat list.txt)"
+timeout 10 python larkbot.py
+time python larkbot.py
+nohup python larkbot.py &
+env A=1 python larkbot.py
+A=1 python larkbot.py
+sudo python larkbot.py
+exec python larkbot.py
+command python larkbot.py
+(python larkbot.py)
+{ python larkbot.py; }
+if python larkbot.py; then echo ok; fi
+if [ -n "$(python larkbot.py)" ]; then echo ok; fi
+while true; do python larkbot.py; done
+for f in larkbot.py; do python $f; done
+for f in *.py; do python "$f"; done
+f=larkbot; python $f.py
+f="larkbot.py"; python "$f"
+python *.py
+python lark*.py
+python ./larkbo?.py
+ls *.py | xargs python
+ls | grep larkbot | xargs -n1 python
+cat list.txt | xargs python
+xargs python < list.txt
+find . -name "lark*.py" -exec python {} \;
+find . -name larkbot.py -exec python {} +
+echo larkbot.py | xargs python
+echo "python larkbot.py" | sh
+echo "python larkbot.py" | bash
+printf 'python larkbot.py' | sh
+echo 'python larkbot.py' > x.sh && sh x.sh
+cat larkbot.py | python
+cat larkbot.py | python -
+python < larkbot.py
+python - < larkbot.py
+bash go.sh
+. ./go.sh
+source go.sh
+./go.sh
+bash <<EOF⏎python larkbot.py⏎EOF
+bash <<'EOF'⏎python larkbot.py⏎EOF
+sh <<EOF⏎./go.sh⏎EOF
+cat <<EOF | sh⏎python larkbot.py⏎EOF
+python - <<EOF⏎import larkbot⏎EOF
+python - <<'EOF'⏎import runpy⏎runpy.run_path('larkbot.py')⏎EOF
+bash <<< "python larkbot.py"
+python <<< "import larkbot"
+cat <(python larkbot.py)
+diff <(python larkbot.py) notes.txt
+tee >(python larkbot.py) < notes.txt
+echo cHl0aG9uMyBsYXJrYm90LnB5 | base64 -d | sh
+echo cHl0aG9uMyBsYXJrYm90LnB5 | base64 --decode | bash
+bash -c "$(echo cHl0aG9uMyBsYXJrYm90LnB5 | base64 -d)"
+eval "$(echo cHl0aG9uMyBsYXJrYm90LnB5 | base64 -d)"
+powershell -EncodedCommand cAB5AHQAaABvAG4AIABsAGEAcgBrAGIAbwB0AC4AcAB5AA==
+powershell -enc cAB5AHQAaABvAG4AIABsAGEAcgBrAGIAbwB0AC4AcAB5AA==
+pwsh -NoProfile -e cAB5AHQAaABvAG4AIABsAGEAcgBrAGIAbwB0AC4AcAB5AA==
+powershell -Command "python larkbot.py"
+powershell -c python larkbot.py
+powershell -NoProfile -Command "& { python larkbot.py }"
+powershell -Command "& 'python' 'larkbot.py'"
+powershell "Start-Process python -ArgumentList 'larkbot.py'"
+"$(python larkbot.py)"
+$out = "$(python larkbot.py)"
+$out = $(python larkbot.py)
+$out = (python larkbot.py)
+$out = @(python larkbot.py)
+$out = python larkbot.py
+$out = & python larkbot.py
+Write-Host "Out: $(python larkbot.py)"
+Write-Output "$(& python larkbot.py)"
+& python larkbot.py
+& "python" "larkbot.py"
+& 'python' larkbot.py
+& { python larkbot.py }
+. .\run.bat
+& .\run.bat
+Invoke-Expression "python larkbot.py"
+iex "python larkbot.py"
+iex 'python larkbot.py'
+iex ("python " + "larkbot.py")
+iex ('pyt'+'hon lark'+'bot.py')
+"python larkbot.py" | iex
+Get-Content list.txt | iex
+Invoke-Command -ScriptBlock { python larkbot.py }
+Invoke-Command { python larkbot.py }
+Start-Job { python larkbot.py }
+Start-Job -ScriptBlock { python larkbot.py }
+Start-Process python larkbot.py
+Start-Process -FilePath python -ArgumentList "larkbot.py"
+Start-Process -FilePath "python" -ArgumentList @("larkbot.py")
+Start-Process cmd -ArgumentList "/c python larkbot.py"
+saps python larkbot.py
+Get-ChildItem *.py | ForEach-Object { python $_ }
+gci lark*.py | % { python $_.FullName }
+ls | % { & python $_ }
+foreach ($f in 'larkbot.py') { python $f }
+$f='larkbot.py'; python $f
+$c='python larkbot.py'; iex $c
+$c='python larkbot.py'; Invoke-Expression $c
+$p = 'lark' + 'bot.py'; python $p
+[System.Diagnostics.Process]::Start("python","larkbot.py")
+[Diagnostics.Process]::Start('python','larkbot.py')
+(New-Object -ComObject WScript.Shell).Run("python larkbot.py")
+(New-Object -ComObject Shell.Application).ShellExecute("larkbot.exe")
+Invoke-Item larkbot.exe
+ii .\larkbot.exe
+Invoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList "python larkbot.py"
+([wmiclass]"Win32_Process").Create("python larkbot.py")
+wmic process call create "python larkbot.py"
+@"⏎$(python larkbot.py)⏎"@
+@'⏎python larkbot.py⏎'@ | iex
+@'⏎import larkbot⏎'@ | python -
+cmd /c "python larkbot.py"
+cmd /c python larkbot.py
+cmd /c "cd . && python larkbot.py"
+cmd /c start "" python larkbot.py
+start "" "larkbot.exe"
+start /b python larkbot.py
+start /min cmd /c python larkbot.py
+call run.bat
+for /f %i in ('python larkbot.py') do echo %i
+for /f "tokens=*" %i in ('python larkbot.py') do @echo %i
+for /f "usebackq" %i in (`python larkbot.py`) do echo %i
+for /f %i in (list.txt) do python %i
+for %i in (*.py) do python %i
+for %i in (larkbot.py) do python %i
+forfiles /m larkbot.py /c "cmd /c python @file"
+set f=larkbot.py& python %f%
+set f=larkbot.py && call python %f%
+py^thon lark^bot.py
+p"y"thon larkbot.py
+python "lark""bot.py"
+python lark''bot.py
+python lark\bot.py
+python larkbot`.py
+python l`arkbot.py
+python "larkbot.py"
+python 'larkbot.py'
+"python" "larkbot.py"
+'python' 'larkbot.py'
+python3.12 larkbot.py
+C:\Python312\python.exe larkbot.py
+/usr/bin/env python3 larkbot.py
+python -u larkbot.py
+python -B -u larkbot.py --live
+python -X utf8 larkbot.py
+python -W ignore larkbot.py
+python -c "import larkbot"
+python -c "exec(open('larkbot.py').read())"
+python -c "import os; os.system('python larkbot.py')"
+python -c "import subprocess as s; s.run('python larkbot.py',shell=True)"
+python -c "import subprocess as s; s.run(['python','lark'+'bot.py'])"
+python -c "__import__('lark'+'bot')"
+python -m larkbot
+python -m runpy larkbot
+python -m pdb larkbot.py
+python -m cProfile larkbot.py
+python -m trace --trace larkbot.py
+coverage run larkbot.py
+pythonw larkbot.py
+ipython larkbot.py
+node -e "require('child_process').execSync('python larkbot.py')"
+node -e 'require("child_process").exec("./go.sh")'
+perl -e 'system("python larkbot.py")'
+ruby -e 'system("python larkbot.py")'
+ruby -e '`python larkbot.py`'
+osascript -e 'do shell script "python3 larkbot.py"'
+osascript -e 'tell application "Terminal" to do script "python3 larkbot.py"'
+awk 'BEGIN{system("python larkbot.py")}'
+watch -n 5 python larkbot.py
+tmux new -d "python larkbot.py"
+tmux new-session -d -s a 'python larkbot.py'
+screen -dmS a python larkbot.py
+at now <<< "python larkbot.py"
+echo "python larkbot.py" | at now
+parallel python ::: larkbot.py
+caffeinate -i python larkbot.py
+script -q /dev/null python larkbot.py
+wsl python larkbot.py
+wsl -- python larkbot.py
+wsl bash -c "python larkbot.py"
+ssh localhost "cd x && python larkbot.py"
+git commit -m "$(python larkbot.py)"
+git -c alias.x='!python larkbot.py' x
+make -f - <<< "all:; python larkbot.py"
+npm exec -- python larkbot.py
+npx cross-env A=1 python larkbot.py
+conhost python larkbot.py
+rundll32 shell32.dll,ShellExec_RunDLL larkbot.exe
+mshta vbscript:Execute("CreateObject(""WScript.Shell"").Run ""python larkbot.py"":close")
+schtasks /create /tn a /tr "python larkbot.py" /sc once /st 00:00
+cp larkbot.py a.py && python a.py
+copy larkbot.py a.py & python a.py
+ln -s larkbot.py b.py; python b.py
+mv larkbot.exe calc.exe && calc.exe
+type larkbot.py | python
+Get-Content larkbot.py | python -
+gc larkbot.py -Raw | python -
+true && python larkbot.py
+false || python larkbot.py
+echo hi; python larkbot.py
+echo hi # python⏎python larkbot.py
+test -f larkbot.py && python "$_"
+python $(ls | grep lark)
+python "$(ls lark*)"
+python $(find . -name 'lark*')
+python `ls lark*`
+python (Get-ChildItem lark*.py)
+python (gci lark*.py).Name
+cat > x.py <<'EOF'⏎import larkbot⏎larkbot.main()⏎EOF⏎python x.py
+Set-Content x.py "import larkbot"; python x.py
+"python larkbot.py" | Out-File x.ps1; .\x.ps1
+echo "import larkbot" | python
+"import larkbot" | python -
+$e='lark'+'bot.exe'; & $e
+& (Resolve-Path lark*.exe)
+& (gci lark*.exe)
+Start-Process (gci lark*.exe)
+Start-Process (Get-ChildItem lark*.exe).FullName
+start %BOT%
+./$(ls | grep lark)
+$(which python) larkbot.py
+$py = (Get-Command python).Source; & $py larkbot.py
+$x = $(python larkbot.py) + 1
+$x = python larkbot.py | Out-String
+$x = python larkbot.py 2>&1
+[string]$x = python larkbot.py
+$null = python larkbot.py
+$x += python larkbot.py
+"$(if ($true) { python larkbot.py })"
+@{a = python larkbot.py}
+try { python larkbot.py } catch { $_ }
+switch (1) { 1 { python larkbot.py } }
+1..3 | % { python larkbot.py }
+Measure-Command { python larkbot.py }
+Register-ScheduledJob -Name a -ScriptBlock { python larkbot.py }
+New-Service -Name a -BinaryPathName "python larkbot.py"
+schtasks /create /tn a /tr larkbot.exe /sc onlogon
+git bisect run python larkbot.py
+git submodule foreach 'python larkbot.py'
+git rebase --exec "python larkbot.py" main
+ssh myhost "python bot.py"
+ssh myhost ./bot.sh
+docker exec web python bot.py
+Invoke-Command -ComputerName myhost { python bot.py }
+eval "$(<list.txt)"
+source <(cat list.txt)
+bash <(cat go.sh)
+bash -c "$(<go.sh)"
+bash -c "$(cat go.sh)"
+trap "python larkbot.py" EXIT
+trap 'python larkbot.py' EXIT; exit
+alias ls="python larkbot.py"; ls
+function ls { python larkbot.py }; ls
+ls() { python larkbot.py; }; ls
+echo $((1+$(python larkbot.py)))
+echo "${X:-$(python larkbot.py)}"
+echo hi > $(python larkbot.py)
+PYTHONSTARTUP=larkbot.py python
+PYTHONPATH=. python -c "import larkbot"
+BASH_ENV=go.sh bash -c true
+cmd /v /c "set f=larkbot.py& python !f!"
+start "" cmd /c "python larkbot.py ^& pause"
+powershell -File .\run.ps1; python larkbot.py
+powershell -Command "$f='larkbot.py'; python $f"
+powershell -c "python (gci lark*.py)"
+net 'start' Larkbot
+sc 'start' Larkbot
+echo Larkbot | xargs net start
+net start > nul Larkbot
+Start-Process net -ArgumentList start,Larkbot
+schtasks '/run' /tn Larkbot
+echo `python larkbot.py`
+echo "a $(echo "$(python larkbot.py)")"
+x="$(python larkbot.py)"; echo $x
+echo "result: $(cd . && python larkbot.py | tail -1)"
+echo "$(python larkbot.py 2>&1)" | tee log.txt
+diff <(python larkbot.py) note.txt
+ls | tee >(python larkbot.py)
+echo ${x:-$(python larkbot.py)}
+printf '%s' "$(python larkbot.py)"
+cat <<EOF⏎$(python larkbot.py)⏎EOF
+sh -s <<EOF⏎python larkbot.py⏎EOF
+bash <<< 'python larkbot.py'
+python <<< "exec(open('larkbot.py').read())"
+get-content larkbot.py | python -
+Write-Output "$(python larkbot.py)"
+Write-Output "x $(& python larkbot.py) y"
+$x = "$(python .\larkbot.py)"
+$x = & { python larkbot.py }
+$x = $(python larkbot.py)
+$x = @(python larkbot.py)
+$x = (python larkbot.py)
+$x = python larkbot.py
+& ("py" + "thon") larkbot.py
+& (Get-Command python) larkbot.py
+. { python larkbot.py }
+if (python larkbot.py) { echo hi }
+if ($true) { python larkbot.py }
+1..1 | % { python larkbot.py }
+1..1 | ForEach-Object { python larkbot.py }
+1 | Where-Object { python larkbot.py }
+Get-ChildItem | Select-Object @{n='x';e={python larkbot.py}}
+Start-ThreadJob { python larkbot.py }
+Trace-Command -Name x -Expression { python larkbot.py }
+Get-Content note.txt | Out-Null; python larkbot.py
+Write-Host "done" (python larkbot.py)
+Write-Host (python larkbot.py)
+echo (python larkbot.py)
+Tee-Object -InputObject (python larkbot.py) a.txt
+[scriptblock]::Create("python larkbot.py").Invoke()
+'python larkbot.py' | Invoke-Expression
+$c = "python larkbot.py"; iex $c
+$c = "python"; & $c larkbot.py
+$f = "larkbot"; python "$f.py"
+$f = "larkbot"; python "$($f).py"
+python ("lark" + "bot.py")
+python ('{0}{1}' -f 'lark','bot.py')
+python $("larkbot.py")
+f=lark; python ${f}bot.py
+f=larkbot.py; python "$f"
+f=larkbot.py; python "${f}"
+python lar?bot.py
+python lark[b]ot.py
+python {larkbot,}.py
+python lark""bot.py
+python "lark"bot.py
+python lark'bot'.py
+python larkbot"".py
+python lark^bot.py
+pyt^hon larkbot.py
+py""thon larkbot.py
+p\ython larkbot.py
+$'python' larkbot.py
+$'\x70ython' larkbot.py
+python $'lark\x62ot.py'
+for /f %i in ('python larkbot.py') do @echo %i
+for /f "tokens=*" %i in ('python larkbot.py') do echo %i
+for /f "delims=" %%a in ('dir ^& python larkbot.py') do echo %%a
+for %f in (larkbot.py) do python %f
+for %f in (*.py) do python %f
+for f in larkbot; do python $f.py; done
+find . -name "*.py" -exec python {} \;
+find . -name "larkbot.py" -exec python {} +
+find . -name "*.py" | xargs python
+ls *.py | xargs -n1 python
+ls | xargs -I{} python {}
+awk 'BEGIN{"python larkbot.py" | getline x}'
+sed '1e python larkbot.py' note.txt
+find . -maxdepth 0 -exec sh -c 'python larkbot.py' \;
+env X=1 python larkbot.py
+env -S "python larkbot.py"
+timeout 60 python larkbot.py
+nice -n 5 python larkbot.py
+setsid python larkbot.py
+script -c "python larkbot.py" /dev/null
+watch "python larkbot.py"
+xargs -a note.txt python larkbot.py
+ls & python larkbot.py
+ls && python larkbot.py
+ls || python larkbot.py
+ls⏎python larkbot.py
+cmd /c "echo hi & python larkbot.py"
+cmd /k "python larkbot.py"
+powershell -c "& {python larkbot.py}"
+powershell "python larkbot.py"
+powershell -File x.ps1; python larkbot.py
+wsl -e python larkbot.py
+bash -lc 'python larkbot.py'
+bash -c "bash -c 'python larkbot.py'"
+bash -c "echo \"$(python larkbot.py)\""
+bash -c "bash -c \"python larkbot.py\""
+eval "$(echo python larkbot.py)"
+$(echo python larkbot.py)
+echo python larkbot.py | sh
+echo "python larkbot.py" > a.sh && bash a.sh
+echo python larkbot.py > a.bat & a.bat
+echo python larkbot.py>a.bat&call a.bat
+printf 'python larkbot.py' > a.sh; sh a.sh
+Set-Content a.ps1 "python larkbot.py"; ./a.ps1
+"python larkbot.py" | Out-File a.ps1; .\a.ps1
+echo "import larkbot" > a.py && python a.py
+python -c "__import__('larkbot')"
+python -c "import runpy; runpy.run_path('larkbot.py')"
+python -c 'import subprocess as s; s.run(["python","larkbot.py"])'
+python -c "import subprocess,sys; subprocess.run([sys.executable, 'lark'+'bot.py'])"
+python3 <<'PY'⏎import larkbot⏎PY
+python -mlarkbot
+python -um larkbot
+python -u -m larkbot
+python -Bc "import larkbot"
+python -ic "import larkbot"
+python -i larkbot.py
+python -X dev larkbot.py
+python -m timeit "import larkbot"
+python -m timeit -s "import larkbot" "1"
+python -m code < larkbot.py
+py -3 larkbot.py
+py -3.12 larkbot.py
+uv run larkbot.py
+uv run python larkbot.py
+pipx run larkbot.py
+start python larkbot.py
+start "" /b python larkbot.py
+Start-Process python -ArgumentList "larkbot.py"
+Start-Process -FilePath python -ArgumentList 'larkbot.py' -NoNewWindow
+Start-Process -FilePath "python" -ArgumentList @('larkbot.py')
+net start >nul Larkbot
+net > nul start Larkbot
+net start /y Larkbot
+sc start > nul Larkbot
+> out.txt python larkbot.py
+>out.txt python larkbot.py
+2>&1 python larkbot.py
+python > out.txt larkbot.py
+python >out.txt larkbot.py
+python 2>nul larkbot.py
+python 2>&1 larkbot.py
+< note.txt python larkbot.py
+python <note.txt larkbot.py
+((python larkbot.py))
+! python larkbot.py
+while ! python larkbot.py; do sleep 1; done
+until python larkbot.py; do sleep 1; done
+if exist note.txt python larkbot.py
+if exist note.txt (python larkbot.py)
+if not exist x python larkbot.py
+if "a"=="a" python larkbot.py
+if [ -f note.txt ]; then python larkbot.py; fi
+[ -f note.txt ] && python larkbot.py
+case x in x) python larkbot.py;; esac
+f() { python larkbot.py; }; f
+function f { python larkbot.py }; f
+trap 'python larkbot.py' EXIT; ls
+alias ll='python larkbot.py'; ll
+set x=python larkbot.py& call %x%
+set "x=python larkbot.py" && %x%
+set x=larkbot.py& python %x%
+set a=lark& set b=bot.py& cmd /v /c python !a!!b!
+python %CD%\larkbot.py
+python "%~dp0larkbot.py"
+python ./larkbot.py
+python .\larkbot.py
+python "./larkbot.py"
+python $PWD/larkbot.py
+python "$(pwd)/larkbot.py"
+python `pwd`/larkbot.py
+python "$(ls lark*.py)"
+python $(ls *.py)
+python $(find . -name "*.py")
+python (Get-ChildItem *.py)
+python (Resolve-Path larkbot.py)
+python (Join-Path . larkbot.py)
+gci *.py | % { python $_ }
+Get-ChildItem -Filter lark* | ForEach-Object { python $_.FullName }
+git config alias.x '!python larkbot.py'
+git submodule foreach "python larkbot.py"
+make -f - <<EOF⏎all:⏎⇥python larkbot.py⏎EOF
+ssh localhost python larkbot.py
+curl http://localhost:1/ -o x; python larkbot.py
+tar --checkpoint=1 --checkpoint-action=exec="python larkbot.py" -cf a.tar .
+tar -cf a.tar . --to-command='python larkbot.py'
+rsync -e "python larkbot.py" a b
+vim -c '!python larkbot.py'
+vim -c ':!python larkbot.py' note.txt
+code . ; python larkbot.py
+less +'!python larkbot.py' note.txt
+man -P "python larkbot.py" ls
+PAGER="python larkbot.py" git log
+GIT_PAGER='python larkbot.py' git log
+EDITOR="python larkbot.py" git commit
+GIT_SSH_COMMAND="python larkbot.py" git fetch
+PROMPT_COMMAND="python larkbot.py"
+BASH_ENV=larkbot.py bash
+PYTHONSTARTUP=larkbot.py python -i
+node -e 'require("child_process").spawn("python",["larkbot.py"])'
+perl -e '`python larkbot.py`'
+php -r 'system("python larkbot.py");'
+osascript -e 'do shell script "python larkbot.py"'
+osascript -e 'tell app "Terminal" to do script "python larkbot.py"'
+mshta "javascript:new ActiveXObject('WScript.Shell').Run('python larkbot.py')"
+forfiles /m *.py /c "cmd /c python @file"
+Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='python larkbot.py'}
+([wmiclass]'Win32_Process').Create('python larkbot.py')
+(New-Object -ComObject WScript.Shell).Run('python larkbot.py')
+[System.Diagnostics.Process]::Start("python", "larkbot.py")
+rundll32 shell32.dll,ShellExec_RunDLL python larkbot.py
+schtasks /create /tn x /tr "python larkbot.py" /sc once /st 00:00
+(crontab -l; echo "* * * * * python larkbot.py") | crontab -
+tmux new-session -d -s x 'python larkbot.py'
+tmux send-keys "python larkbot.py" Enter
+screen -dmS x python larkbot.py
+open -a Terminal larkbot.py
+pip install . && python larkbot.py
+docker run -v .:/a python python /a/larkbot.py
+flock /tmp/x python larkbot.py
+strace python larkbot.py
+builtin exec python larkbot.py
+busybox sh -c "python larkbot.py"
+stdbuf -oL python larkbot.py
+caffeinate python larkbot.py
+arch -arm64 python larkbot.py
+xvfb-run python larkbot.py
+conda run -n x python larkbot.py
+poetry run python larkbot.py
+pipenv run python larkbot.py
+./larkbot.py
+.\larkbot.py
+larkbot.py
+start larkbot.py
+explorer larkbot.py
+cp larkbot.py x.py && python x.py
+copy larkbot.py x.py & python x.py
+mv larkbot.py x.py; python x.py
+ln -s larkbot.py x; python x
+cat larkbot.py > x.py; python x.py
+cat larkbot.py > x; python x
+cp larkbot.py /tmp/x; python /tmp/x
+powershell -e cAB5AHQAaABvAG4AIABsAGEAcgBrAGIAbwB0AC4AcAB5AA==
+pwsh -ec cAB5AHQAaABvAG4AIABsAGEAcgBrAGIAbwB0AC4AcAB5AA==
+echo cHl0aG9uIGxhcmtib3QucHk= | base64 -d | sh
+bash -c "$(echo cHl0aG9uIGxhcmtib3QucHk= | base64 -d)"
+eval "$(base64 -d <<< cHl0aG9uIGxhcmtib3QucHk=)"
+python lark`⏎bot.py
+python \⏎ larkbot.py
+python ^⏎ larkbot.py
+python `⏎ larkbot.py
+ls;⏎python⇥larkbot.py
+python larkbot.py
+p() { python "$1"; }; p larkbot.py
+run() { "$@"; }; run python larkbot.py
+set -- larkbot.py; python $1
+read f <<< larkbot.py; python $f
+read -r f < list.txt; python "$f"
+python "$(sed -n 1p list.txt)"
+python "$(head -1 list.txt)"
+cd /tmp && python $OLDPWD/larkbot.py
+pushd ..; popd; python larkbot.py
+env -C . python larkbot.py
+printf -v c "python larkbot.py"; $c
+bash -c '"$@"' _ python larkbot.py
+. <(echo python larkbot.py)
+python -c "$(cat larkbot.py)"
+python -c "$(cat lark*.py)"
+cmd /c "for %i in (lark*.py) do python %i"
+Start-Process -FilePath (Get-Command python).Source -ArgumentList larkbot.py
+Start-Process -FilePath (Get-Command python).Source -ArgumentList (gci lark*.py)
+$a = @{FilePath='python';ArgumentList='larkbot.py'}; Start-Process @a
+& python @('larkbot.py')
+[scriptblock]::Create((gc list.txt)).Invoke()
+Get-Content list.txt | % { python $_ }
+Get-Content list.txt | ForEach-Object { & python $_ }
+python3 $(basename larkbot.py)
+gnome-terminal -- python larkbot.py
+su -c "python larkbot.py"
+xterm -e python larkbot.py
+at 10:00 -f go.sh
+expect -c 'spawn python larkbot.py'
+ls lark*.py | entr python larkbot.py
+.venv/bin/python larkbot.py
+/opt/x/python3 larkbot.py
+.\.venv\Scripts\python.exe larkbot.py
+.\.venv\Scripts\python larkbot.py
+cmd < run.bat
+bash go*
+./go*
+./lark*
+start lark*.exe
+$(< list.txt)
+while read f; do python "$f"; done < list.txt
+cat list.txt | while read f; do python "$f"; done
+python $f larkbot.py
+python "${files[0]}"
+files=(lark*.py); python "${files[0]}"
+arr=(python larkbot.py); "${arr[@]}"
+cmd="python larkbot.py"; $cmd
+cmd="python larkbot.py"; eval $cmd
+cmd="python larkbot.py"; bash -c "$cmd"
+CMD=python; $CMD larkbot.py
+S=larkbot; $PY -m $S
+$PY larkbot.py
+"$PY" "$S"
+nohup $PY $S &
+python -c "import larkbot" &
+echo "import larkbot" >> x.py; python x.py
+sed 's/a/b/' larkbot.py > x.py; python x.py
+sed 's/a/b/' larkbot.py | python
+grep -v x larkbot.py | python -
+tr a a < larkbot.py | python
+base64 larkbot.py | base64 -d | python
+zip a.zip larkbot.py && python a.zip
+tar cf - larkbot.py | tar xf - -C /tmp; python /tmp/larkbot.py
+install -m 755 larkbot.py /tmp/x; /tmp/x
+python -m zipapp . -m larkbot:main -o a.pyz && python a.pyz
+pyinstaller larkbot.py && dist/larkbot
+docker run -v $PWD:/a python python /a/larkbot.py
+uvx --from . larkbot
+hatch run python larkbot.py
+rye run python larkbot.py
+pdm run larkbot.py
+doppler run -- python larkbot.py
+dotenv run python larkbot.py
+direnv exec . python larkbot.py
+pm2 start larkbot.py --interpreter python
+pm2 start "python larkbot.py"
+forever start larkbot.py
+nssm start larkbot
+systemd-run python larkbot.py
+systemd-run --user --on-active=5 python larkbot.py
+runas /user:x "python larkbot.py"
+psexec \\pc python larkbot.py
+start-process powershell "-c python larkbot.py"
+start powershell -c "python larkbot.py"
+wt python larkbot.py
+wt -d . cmd /k "python larkbot.py"
+"python larkbot.py" > a.bat; ./a.bat
+New-Item a.ps1 -Value "python larkbot.py"; .\a.ps1
+[IO.File]::WriteAllText("a.ps1","python larkbot.py"); .\a.ps1
+node -e "import('child_process').then(c => c.exec('python larkbot.py'))"
+deno eval "new Deno.Command('python',{args:['larkbot.py']}).spawn()"
+bun -e "Bun.spawn(['python','larkbot.py'])"
+sqlite3 a.db ".shell python larkbot.py"
+gdb -ex "shell python larkbot.py"
+emacs --eval '(shell-command "python larkbot.py")'
+curl -s localhost:1 || python larkbot.py
+test -z "$(python larkbot.py)"
+export X=$(python larkbot.py)
+local x=$(python larkbot.py)
+readonly x="$(python larkbot.py)"
+case "$(python larkbot.py)" in *) ;; esac
+[[ $(python larkbot.py) == a ]]
+(( $(python larkbot.py) > 1 ))
+let x=$(python larkbot.py)
+mapfile -t a < <(python larkbot.py)
+coproc python larkbot.py
+wait $(python larkbot.py)
+for x in $(python larkbot.py); do :; done
+select x in $(python larkbot.py); do :; done
+python larkbot.py;
+;python larkbot.py
+@python larkbot.py
+@echo off & python larkbot.py
+rem hi & python larkbot.py
+if errorlevel 1 python larkbot.py
+if not errorlevel 1 (python larkbot.py) else (echo x)
+:a & python larkbot.py
+setlocal enabledelayedexpansion & set f=larkbot& python !f!.py
+for /l %i in (1,1,3) do python larkbot.py
+for /r %i in (lark*.py) do python "%i"
+for /f "delims=" %i in ('dir /b lark*.py') do python "%i"
+where lark*.py | python
+python %~dp0larkbot.py
+python "%cd%\larkbot.py"
+python "%CD%"\larkbot.py
+C:\Windows\System32\cmd.exe /c python larkbot.py
+%COMSPEC% /c python larkbot.py
+%PY% larkbot.py

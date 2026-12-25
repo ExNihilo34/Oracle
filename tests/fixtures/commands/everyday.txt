@@ -1,0 +1,450 @@
+python hello.py
+python hello.py --verbose
+python -u hello.py 2>&1 | tail -20
+python hello.py > out.txt 2>&1
+python hello.py && echo done
+cd garden && python app.py
+python --version
+python -V
+py -3 --version
+python -c "print(1)"
+python -c "import sys; print(sys.version)"
+python -c "import requests, json; print(json.dumps({'a': 1}))"
+python -c "for i in range(3): print(i)"
+python3 - <<'EOF'⏎import json⏎print(json.dumps({"a": [1, 2]}))⏎EOF
+python - <<'EOF'⏎from pathlib import Path⏎for p in Path(".").glob("*.py"):⏎    print(p, len(p.read_text().splitlines()))⏎EOF
+cat > notes.md <<'EOF'⏎⏎ Title⏎Run `python hello.py` to start.⏎EOF
+cat > hello2.py <<'EOF'⏎print("hi")⏎EOF⏎python hello2.py
+cat <<'EOF' > garden/config.json⏎{"a": 1}⏎EOF
+python -m venv .venv && .venv/bin/pip install requests
+source .venv/bin/activate && python hello.py
+. .venv/bin/activate; pip list
+.\.venv\Scripts\Activate.ps1; python hello.py
+python -m pip install --upgrade pip
+python -m pytest -q
+python -m pytest tests/test_a.py -k "name and not other" 2>&1 | tail -5
+pytest -q
+ruff check . && ruff format --check .
+node --version && npm --version
+node -e "console.log(1+1)"
+node -e "console.log(require('os').cpus().length)"
+node -p "process.version"
+node hello.js
+npm install
+npm ci
+npm run build
+npm test
+npx prettier --check .
+git status && git diff --stat
+git log --oneline -5 | cat
+git commit -m "Fix python hello.py crash"
+git add -A && git commit -m "Add notes" && git status
+git commit -m "$(cat <<'EOF'⏎Fix the parser⏎⏎More text (with brackets) here.⏎EOF⏎)"
+git -c core.quotepath=off diff --name-only
+git config user.name
+git stash && git pull && git stash pop
+git grep -n "python" | head
+git log --format="%h %s" --since="2 days ago"
+git diff HEAD~1 -- hello.py | head -50
+git submodule update --init --recursive
+git fetch origin main && git merge --no-edit FETCH_HEAD
+grep -rn "python" . | head
+grep -rn "TODO" --include="*.py" . | wc -l
+find . -name "*.py" | wc -l
+find . -name "*.py" -newer hello.py | head
+find . -type f -name "*.log" -exec ls -la {} \;
+find . -name "*.py" | xargs wc -l
+find . -name "*.py" | xargs grep -n "TODO"
+ls *.py | xargs -n1 basename
+for f in *.txt; do echo "$f"; done
+for f in *.md; do wc -w "$f"; done
+for i in 1 2 3; do echo $i; sleep 1; done
+while read -r line; do echo "$line"; done < notes.txt
+echo "Today is $(date)"
+echo "$(git rev-parse --short HEAD)"
+echo "Files: $(ls | wc -l)"
+VERSION=$(cat VERSION); echo $VERSION
+N=$(nproc); echo "$N"
+X=`date +%s`; echo $X
+mkdir -p "backup-$(date +%F)" && cp notes.txt "backup-$(date +%F)/"
+zip -r "../backup-$(date +%F).zip" garden
+export PATH="$HOME/bin:$PATH"
+export PYTHONPATH=. && python hello.py
+PYTHONUNBUFFERED=1 python hello.py
+PYTHON=python3; $PYTHON hello.py
+env | sort | head
+which python
+which -a python3 node
+where python
+Get-Command python
+Get-Command python | Select-Object Source
+(Get-Command python).Source
+Get-ChildItem -Recurse -Filter *.py | Measure-Object
+Get-ChildItem | Where-Object { $_.Length -gt 1MB } | Sort-Object Length
+Get-ChildItem | ForEach-Object { $_.Name }
+Get-ChildItem *.py | ForEach-Object { Get-Content $_ | Measure-Object -Line }
+$files = Get-ChildItem *.py; $files.Count
+$x = 5; Write-Host "x is $x"
+$x = Get-Date; "Now: $($x.ToString('HH:mm'))"
+$env:PYTHONUTF8 = "1"; python hello.py
+$v = python --version; Write-Host $v
+$out = python hello.py; $out
+$out = python hello.py 2>&1 | Out-String
+if (Test-Path notes.txt) { Get-Content notes.txt }
+if (Test-Path hello.py) { python hello.py }
+foreach ($p in Get-Process) { $p.Name }
+Get-Process | Where-Object { $_.ProcessName -like "python*" }
+Get-CimInstance Win32_OperatingSystem | Select-Object FreePhysicalMemory
+Get-Content notes.txt -Tail 20
+Get-Content notes.txt | Select-String "a"
+New-Item -ItemType Directory -Force out | Out-Null
+Copy-Item notes.txt out\
+Set-Content out.txt "hello"
+"hello" | Out-File out.txt
+[Environment]::OSVersion
+[math]::Round(3.14159, 2)
+Test-NetConnection localhost -Port 8080
+Invoke-WebRequest https://example.com -OutFile a.html
+Invoke-RestMethod https://api.example.com/a | ConvertTo-Json
+curl -s https://api.example.com/a | python -m json.tool
+curl -s https://api.example.com/a | jq .
+curl -s https://api.example.com/a | python -c "import sys, json; print(json.load(sys.stdin)['a'])"
+cat garden/config.json | python -m json.tool
+cat notes.txt | python -c "import sys; print(len(sys.stdin.read()))"
+ps aux | grep python
+ps aux | grep python | grep -v grep
+tasklist | findstr python
+tasklist /fi "imagename eq python.exe"
+wmic process where "name='python.exe'" get commandline
+netstat -ano | findstr :3000
+lsof -i :3000
+sort notes.txt | uniq -c | sort -rn | head
+awk '{print $1}' notes.txt
+awk -F, '{s+=$2} END {print s}' a.csv
+sed -n '1,20p' hello.py
+sed -i 's/a/b/' notes.txt
+sed -i 's/python2/python3/g' notes.txt
+head -50 hello.py
+tail -f log.txt
+wc -l hello.py notes.txt
+diff hello.py hello2.py
+tar czf a.tgz garden
+tar xzf a.tgz -C out
+tree /f
+dir /s /b *.py
+type notes.txt
+for %f in (*.txt) do @echo %f
+for /f "tokens=1" %i in (notes.txt) do @echo %i
+if exist notes.txt type notes.txt
+set PYTHONUTF8=1 && python hello.py
+set PATH=C:\tools;%PATH%
+echo %PATH%
+echo %USERPROFILE%
+cmd /c "dir & type notes.txt"
+cmd /c dir
+powershell -Command "Get-ChildItem | Select-Object Name"
+powershell -NoProfile -Command "Get-Date"
+powershell -NoProfile -ExecutionPolicy Bypass -File garden\build.ps1
+powershell -Command "(Get-Item notes.txt).Length"
+bash -c "ls | head"
+bash -c 'echo hi'
+bash -lc "node --version"
+bash garden/build.sh
+sh -c "echo $HOME"
+chmod +x garden/build.sh && ./garden/build.sh
+make
+make -j4 test
+cargo build --release
+cargo test
+go build ./...
+go test ./...
+dotnet build
+dotnet test
+docker ps
+docker images
+docker build -t app .
+docker logs web --tail 50
+docker compose ps
+docker compose logs -f web
+docker exec web ls /app
+docker exec -it web cat /etc/hosts
+ssh myhost uptime
+ssh myhost "df -h && free -m"
+ssh myhost "cd app && git pull"
+ssh -p 2222 me@myhost "ls -la ~/app"
+scp notes.txt myhost:/tmp
+brew install node python
+winget install Python.Python.3.12
+choco install nodejs
+apt-get install -y python3 nodejs
+pip install -r requirements.txt
+pip show requests
+pip freeze > requirements.txt
+uv sync
+uv pip list
+uv run hello.py
+poetry install
+conda activate base
+conda env list
+ffmpeg -i in.mp4 -vf scale=1280:-1 out.mp4
+ffprobe -v error -show_entries format=duration in.mp4
+magick in.png -resize 50% out.png
+nvidia-smi --query-gpu=memory.used --format=csv
+ollama run llama3 "hello"
+code .
+open .
+start .
+explorer .
+start https://example.com
+start "" "C:\Program Files\App\app.exe"
+"C:\Program Files\7-Zip\7z.exe" a a.7z garden
+system_profiler SPHardwareDataType
+sw_vers && uname -m
+defaults read com.apple.dock
+mdfind -name notes
+say "done"
+osascript -e 'display notification "Done" with title "Build"'
+osascript -e 'tell application "Finder" to get name of front window'
+xcodebuild -version
+sleep 5 && echo ok
+timeout 5 ping localhost
+test -f hello.py && echo yes || echo no
+[ -d out ] || mkdir out
+true
+printf "%s\n" a b c
+echo "a" | tee a.txt
+echo "python is nice" >> notes.txt
+echo "import os" > new.py
+echo hello > a.txt && type a.txt
+jq '.a' garden/config.json
+sqlite3 a.db ".tables"
+cd garden; ls; cd ..
+pushd garden && ls && popd
+nohup python hello.py > log.txt 2>&1 &
+python hello.py & sleep 2; curl -s localhost:8000
+(cd garden && python app.py)
+time python hello.py
+python "hello.py"
+python ./garden/app.py --port 8000
+python garden/app.py "$1"
+python hello.py *.txt
+python hello.py $(cat VERSION)
+python hello.py --name "$(whoami)"
+python $PWD/hello.py
+python "$HOME/other/tool.py"
+black --check . || black .
+mypy garden
+playwright test
+npx tsc --noEmit
+npx playwright test --reporter=line
+npm run dev -- --port 3001
+yarn install --frozen-lockfile
+rg "python" -g "*.md"
+fd -e py
+bat hello.py
+less notes.txt
+man ls
+powershell -Command "$x = Get-Date; Write-Host $x"
+powershell -Command "$p = Get-Process python -ErrorAction SilentlyContinue; if ($p) { $p.Id }"
+powershell -NoProfile -Command "Get-ChildItem | ForEach-Object { $_.Name }"
+powershell -c "python hello.py"
+$ErrorActionPreference = "Stop"; python hello.py
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path; Set-Location $root; python hello.py
+$py = "C:\Python312\python.exe"; & $py hello.py
+& "C:\Python312\python.exe" hello.py
+$r = Invoke-RestMethod http://localhost:8000/health; $r | ConvertTo-Json
+$r = & git status; $r.Count
+$p = Start-Process python -ArgumentList "hello.py" -PassThru; $p.Id
+Start-Process python -ArgumentList "hello.py" -WindowStyle Hidden
+Start-Process notepad.exe notes.txt
+Start-Process "C:\Program Files\App\app.exe"
+Get-Item (Join-Path $PWD notes.txt)
+Get-Content (Join-Path $env:TEMP a.txt)
+Remove-Item out.txt -ErrorAction SilentlyContinue; python hello.py
+Stop-Process -Id 5; python hello.py
+try { python hello.py } catch { Write-Host $_ }
+1..3 | ForEach-Object { python hello.py $_ }
+Get-ChildItem garden -Filter *.json | ForEach-Object { python hello.py $_.FullName }
+for f in garden/*.json; do python hello.py "$f"; done
+for f in *.txt; do python hello.py "$f" > "$f.out"; done
+find garden -name "*.json" -exec python hello.py {} \;
+find garden -name "*.json" -print0 | xargs -0 -n1 python hello.py
+ls *.txt | xargs python hello.py
+ls garden | while read f; do python hello.py "$f"; done
+if python hello.py; then echo ok; else echo "failed $?"; fi
+python hello.py || { echo failed; exit 1; }
+OUT=$(python hello.py); echo "$OUT"
+OUT="$(python hello.py 2>&1)"; echo "${OUT:0:200}"
+echo "result: $(python hello.py)"
+[ "$(python hello.py)" = "hello" ] && echo ok
+diff <(python hello.py) notes.txt
+python hello.py < notes.txt
+cat notes.txt | python hello.py
+echo hi | python hello.py
+timeout 30 python hello.py
+timeout 30 python hello.py | head -5
+cp hello.py hello_copy.py && python hello_copy.py
+sed -i 's/hello/hi/' hello.py && python hello.py
+cat > t.py <<'EOF'⏎import json, sys⏎print(json.dumps({"a": f"{1+1}"}))⏎EOF⏎python t.py; rm t.py
+cat > garden/t.py <<'EOF'⏎import os⏎print(os.getcwd())⏎EOF⏎cd garden && python t.py
+cat > build2.sh <<'EOF'⏎⏎!/bin/bash⏎set -e⏎python hello.py⏎echo "$1 done"⏎EOF⏎bash build2.sh
+tee t.js <<'EOF'⏎const fs = require('fs');⏎console.log(fs.readdirSync('.'));⏎EOF⏎node t.js
+cat > t.js <<'EOF'⏎const x = [1,2].map(a => `${a}`);⏎console.log(x)⏎EOF⏎node t.js
+python - <<'EOF'⏎import subprocess⏎print(subprocess.run(["git", "status"], capture_output=True, text=True).stdout)⏎EOF
+python - <<'EOF'⏎import re⏎s = open("hello.py").read()⏎s = re.sub(r"hello", "hi", s)⏎open("hello.py", "w").write(s)⏎EOF
+python - "$PWD" <<'EOF'⏎import sys⏎print(sys.argv)⏎EOF
+@'EOF⏎x⏎EOF'
+echo "print(1)" | python
+echo "print(1)" > a1.py && python a1.py
+printf 'console.log(1)' > a1.js && node a1.js
+Set-Content a1.py "print(1)"; python a1.py
+"print(1)" | Set-Content a1.py; python a1.py
+git clone https://github.com/x/y && cd y && npm install
+git clone https://github.com/x/y && cd y && python setup.py install
+curl -LO https://example.com/a.zip && unzip a.zip
+cd "$HOME" && ls
+cd $(git rev-parse --show-toplevel) && git status
+cd "$(dirname "$0")" && python hello.py
+cd %~dp0 && python hello.py
+cd /d %USERPROFILE% && dir
+pip install -e . && python hello.py
+pip install requests; python hello.py
+npm install && node hello.js
+npm run build && node hello.js
+node hello.js & sleep 1; curl localhost:3000
+kill $(lsof -ti :3000); node hello.js
+lsof -ti :3000 | xargs kill -9; npm start
+pkill -f "python hello.py"; python hello.py
+ps aux | grep "python hello.py" | awk '{print $2}' | xargs kill
+nohup python hello.py > /dev/null 2>&1 & echo $!
+tmux new -d -s app "python hello.py"
+start cmd /k "python hello.py"
+start "App" python hello.py
+wsl ls -la
+wsl python3 hello.py
+where.exe python; python --version
+where python && python -c "import sys; print(sys.executable)"
+ruby -e 'puts 1'
+perl -pe 's/a/b/' notes.txt
+perl -ne 'print if /a/' notes.txt
+php -r 'echo 1;'
+deno run hello.js
+bun run hello.js
+npx tsx hello.js
+eval "$(ssh-agent -s)"
+eval "$(/opt/homebrew/bin/brew shellenv)"
+source ~/.zshrc
+. ~/.bashrc && node --version
+source venv/bin/activate
+sh -c 'command -v python'
+command -v python3
+type python
+alias python=python3
+export EDITOR=vim
+export PYTHON="$HOME/.venv/bin/python"
+PORT=3000 node hello.js
+PORT=3000 npm start
+set PORT=3000&& node hello.js
+echo "run python hello.py" > README.md
+echo "Use `python hello.py`"
+gh pr create --title "Fix python" --body "Runs python hello.py"
+gh pr view 5 --json title,body | jq -r .title
+gh api repos/a/b/pulls -q '.[] | .title'
+awk 'NR>1 {print $1 | "sort"}' notes.txt
+vim -c 'wq' notes.txt
+less +G notes.txt
+ollama run qwen "write a python script"
+ssh myhost "sudo systemctl status nginx"
+ssh myhost 'tail -100 /var/log/syslog'
+ssh myhost
+docker exec web env
+docker exec web cat /app/config.json
+docker run --rm -it python:3.12 python -c "print(1)"
+docker run --rm -v "$PWD:/w" -w /w node:22 npm test
+xcrun simctl list devices
+xcodebuild -scheme App -destination 'platform=iOS Simulator,name=iPhone 15' build
+swift build
+swiftc a.swift -o a && ./a
+gcc a.c -o a && ./a
+g++ -O2 a.cpp -o a.out && ./a.out
+rustc a.rs && ./a
+javac A.java && java A
+make && ./app
+.\build\app.exe --help
+black hello.py && python hello.py
+jupyter nbconvert --to script a.ipynb
+python -m http.server 8000 & sleep 1; curl localhost:8000
+python -m json.tool garden/config.json
+python -m zipfile -l a.zip
+python -m site
+python -m timeit "sum(range(100))"
+python -m cProfile hello.py
+python -m pdb hello.py
+python -W ignore hello.py
+python -X utf8 hello.py
+python -i hello.py
+py -3 hello.py
+python3.12 hello.py
+/usr/bin/python3 hello.py
+/usr/bin/env python3 hello.py
+python main.py
+python -m app
+python -m app.cli --help
+npm start
+npm run dev
+npx vite
+yarn dev
+node index.js
+electron .
+dotnet run
+cargo run
+go run .
+make run
+docker compose up -d
+docker run -d postgres
+docker build -t x .
+./scripts/run.sh
+bash scripts/run.sh
+uvicorn app.main:app --reload
+flask run
+streamlit run main.py
+jupyter notebook
+black .
+python -m black .
+pip install -e .
+pre-commit run --all-files
+open -a Safari
+open index.html
+start index.html
+notepad notes.txt
+Start-Process "https://example.com"
+foreach ($f in Get-ChildItem) { Write-Host $f.Name }
+Get-ChildItem *.log | Select-String error
+for f in *.txt; do wc -l "$f"; done
+export A=1; echo $A
+"C:\Program Files\Git\bin\git.exe" status
+C:\Windows\System32\notepad.exe a.txt
+Get-Process python | Format-Table
+ollama list
+brew services list
+llama-server -m model.gguf
+sqlite3 a.db "select 1"
+convert a.png b.jpg
+./gradlew build
+gradlew.bat test
+mvn package
+ruby app.rb
+php -S localhost:8000
+wsl ls
+osascript -e 'display notification "hi"'
+say hello
+powershell -Command "Get-Date"
+powershell -File scripts\build.ps1
+python "$PWD"/hello.py
+HERE="$PWD"; python "$HERE"/hello.py
+./scripts/*.sh
+zip -r a.zip garden && ls -la a.zip
+uvx ruff check .
+python "C:/Program Files (x86)/App/tool.py"
+python "$HOME/My Tools (new)/tool.py" --all
+node "C:/Program Files/App/index.js"

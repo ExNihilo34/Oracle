@@ -114,8 +114,13 @@ _BROKERS = (
 _NEAR = re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(name) for name in _BROKERS) + r")", re.I)
 
 
+def _names_a_broker(text: str) -> bool:
+    plain = text.lower()  # (looking for the names one by one is 20 times as fast as the pattern: whole projects are read)
+    return any(name in plain for name in _BROKERS) and bool(_NEAR.search(text))
+
+
 def is_money(text: str) -> bool:
-    return bool(_MONEY.search(text) or _NEAR.search(text))
+    return bool(_MONEY.search(text)) or _names_a_broker(text)
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +290,6 @@ _IWR = re.compile(r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b([^\n;|]*
 _IWR_SENDS = re.compile(r"\s-(?:method\s+[\"']?(?!get\b|head\b)\w|infile\b|body\b|form\b)", re.I)
 _SAVED = re.compile(r"\s(?:-o|--output|-outfile|-O)[ =]+[\"']?([^\s\"';&|]+)", re.I)
 
-_MESSAGE = re.compile(r"(\bgit\b[^\n;&|]*?\s(?:-\w*m|--message)[ =])(?:\"[^\"$`]*\"|'[^']*')", re.I)
 _REBUILT = re.compile(r"\b(?:rm|rimraf)\s+(?:-\w+\s+)*(?:[\"']?(?:\./)?(?:node_modules|__pycache__|\.pytest_cache|\.mypy_cache|"
                       r"\.ruff_cache|\.next)/?[\"']?(?:\s+|(?=[;&|\n]|$)))+(?=[;&|\n]|$)", re.I)
 
@@ -295,7 +299,7 @@ _GIT_LOOKS = frozenset({"status", "log", "diff", "show", "rev-parse", "ls-files"
 
 
 def _only_looks(command: str) -> bool:
-    if re.search(r"[>`{(]|\$\(|-urlcache|-decode|-encode", command):
+    if re.search(r"[>`{(!]|\$\(|-urlcache|-decode|-encode|--pre\b", command):
         return False
     for part in re.split(r"[\n;|&]+", command):
         words = part.split()
@@ -334,7 +338,7 @@ _RUNNABLE = frozenset({".exe", ".msi", ".bat", ".cmd", ".ps1", ".sh", ".py", ".j
 
 def _shell(text: str) -> str:
     """The risk of shell text (a command, or a shell script), money aside."""
-    text = _REBUILT.sub("true", _MESSAGE.sub(r"\1''", text))
+    text = _REBUILT.sub("true", starts.MESSAGE.sub(r"\1''", text))
     # A caret, a backtick or quotes in the middle of a word are ways to write the same command.
     plain = re.sub(r"(?<=\w)(?:[\^`]|\"\"|'')(?=\w)", "", text)
     for risk, patterns in _RULES:
@@ -376,7 +380,7 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             continue
         name = found.path.name
         if found.near:  # (it is only in the same project: a word in it proves nothing, a broker does)
-            if _NEAR.search(found.text) or _NEAR.search(name):
+            if _names_a_broker(found.text) or _names_a_broker(name):
                 return "money"
             continue
         # (Where the line itself is started was looked at already: ``command``.)
@@ -446,7 +450,7 @@ _PYTHON_RULES = (
     ("sends", re.compile(r"\bsmtplib\b|\bftplib\b|\bparamiko\b|\btelnetlib\b|discord(?:app)?\.com/api/webhooks|hooks\.slack\.com")),
 )
 _POSTS = re.compile(r"\b(?:requests|httpx|session|client|aiohttp)\.(?:post|put|patch|delete)\(([^\n]*)|\bmethod\s*=\s*[\"'](?:POST|PUT|PATCH|DELETE)")
-_STARTS_PROGRAMS = re.compile(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|startfile)\b|\bpty\.spawn\b|\bcreate_subprocess")
+_STARTS_PROGRAMS = re.compile(r"\bsubprocess\b|\bfrom\s+os\s+import\s[^\n]*\b(?:system|popen|exec\w*|spawn\w*|startfile)\b|\bos\.(?:system|popen|exec\w*|spawn\w*|startfile)\b|\bpty\.spawn\b|\bcreate_subprocess")
 
 
 def _python(code: str) -> str:

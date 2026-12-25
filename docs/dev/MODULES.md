@@ -917,6 +917,14 @@ part as `Found(path, text, full, near, hidden)`; `risks.py` decides what is risk
   shortcuts (`oracle/shortcuts.py`), `.url`, `.desktop` and `.plist` files.
 * `full`: the line itself starts it, so all it does counts. For parts (imports, settings) only `money`, `listed`
   and `hidden` count.
+* **Commands inside commands**: `$(...)`, `<(...)`, backticks, also in quotes; `bash -c`, `powershell -Command`,
+  `cmd /c`; what `git`, `find`, `awk`, `vim` and the like are told to run (`_CARRIERS`); base64 is decoded.
+* **What a line starts without naming it** (`_open`: `xargs python`, `& $tool`, `python $(ls bot*)`, a file that the
+  line downloads first): nobody knows which program that is, so the whole project is looked through (`unsure`). It
+  is asked about only if a broker, an exchange or an order stands in it, so an ordinary project never notices.
+* **Files a line writes and then runs** (`cat > a.py <<EOF`, `echo "..." > a.sh`): their text is read (`body`).
+* **Other computers** (`ssh`, `docker exec`, `Invoke-Command -ComputerName`): `hidden`, unless it only shows
+  something or is as harmless as `git pull` (`_harmless`).
 * `near`: a file of the same project, read when what a program loads is only known while it runs, or when
   the line runs a project or its tests. Only a broker, an exchange or an order in it counts (`risks._BROKERS`).
 * A program that can't be read (.exe, .jar, a Mac app) is judged by the names inside it (`names`) and by the
@@ -928,7 +936,9 @@ part as `Found(path, text, full, near, hidden)`; `risks.py` decides what is risk
   installed programs. A new tool that everybody has belongs in `_TOOLS`, or the person is asked about it.
 
 It finds what an ordinary project does, not what a program hides on purpose: `alwaysAsk` is for the programs
-the person knows. `tests/test_risks.py` has the cases, for both sides: what must be asked about and what must not.
+the person knows. `tests/test_risks.py` has the cases, for both sides; the long lists are in
+`tests/fixtures/commands`: `start_a_bot.txt` (every line must be asked about in every mode) and `everyday.txt` (none
+may be, in a project without trading). A new way to write a command belongs in one of them first.
 
 ## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
 Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
