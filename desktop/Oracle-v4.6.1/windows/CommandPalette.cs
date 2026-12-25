@@ -54,6 +54,15 @@ public partial class MainWindow
             Add("Thinking level…", "\uE945", "effort reasoning think harder faster off low medium high", ChooseThinking);
         if (CanChooseFolders && toolsState?.Council == true)
             Add("Council for this chat…", "\uE902", "several models together merge review debate route triumvirate magi seats vote", ChooseCouncil);
+        if (CanShowKnowledge)
+            foreach (var (part, title, icon, keywords) in new[]
+            {
+                (KnowledgeSheet.Memory, "What Oracle remembers…", "\uE8F1", "memory notes facts know about me forget"),
+                (KnowledgeSheet.Learning, "What Oracle has learned…", "\uEA80", "learning lessons feedback thumbs rules"),
+                (KnowledgeSheet.Reminders, "Reminders…", "\uE787", "remind me due alarm calendar"),
+                (KnowledgeSheet.Personality, "Oracle’s personality…", "\uE77B", "system prompt behave tone instructions character")
+            })
+                if (KnowledgeParts.Contains(part)) Add(title, icon, keywords, () => ShowKnowledge(part));
         if (current.ProjectId != "" && !Busy && connected)
             Add("Project files and instructions…", "\uE8A5", "add upload document pdf knowledge edit prompt rename", () => ManageProject(current.ProjectId));
         if (CanChooseFolders)

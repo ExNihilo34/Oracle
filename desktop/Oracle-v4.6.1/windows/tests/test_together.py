@@ -362,3 +362,62 @@ async def test_a_council_chosen_on_windows_answers_on_every_device(make_app, tmp
             assert {k: v for k, v in after.items() if k != "merge"} == {k: v for k, v in before.items() if k != "merge"}
         assert await windows("council", chat, "off") == "off"
         assert "council" not in await phone("GET", f"/api/chats/{chat}")
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_what_oracle_knows_is_the_same_on_every_device(make_app, tmp_path, linked):
+    async with everything(make_app, tmp_path, linked=linked) as (mac, pc, windows, _page, phone):
+        assert await windows("knows") == ["Memory", "Learning", "Reminders", "Personality"]
+
+        # Memory: written on Windows, read on the phone, and never saved over what came meanwhile.
+        note = await windows("save-note", "", "The garden", "The beds face south.\r\nWater early.")
+        assert (await phone("GET", f"/api/memory/notes/{note['Id']}"))["text"] == "- The beds face south.\n- Water early."
+        assert [(n["Name"], n["Facts"]) for n in (await windows("memory"))["Notes"]] == [("The garden", 2)]
+        await phone("PATCH", f"/api/memory/notes/{note['Id']}", {"text": "- The beds face north."})
+        assert (await windows("note", note["Id"]))["Text"] == "- The beds face north."
+        await windows("save-note", note["Id"], "The garden", "The beds face north.\nWater late.")
+        assert "Water late" in (await phone("GET", f"/api/memory/notes/{note['Id']}"))["text"]
+        again = await windows.ask("save-note", "", "The garden", "Twice.")
+        assert "ok" not in again, again
+        await windows("delete-note", note["Id"])
+        assert (await phone("GET", "/api/memory"))["notes"] == []
+
+        # Lessons: followed, paused, reworded, dropped, and put back.
+        await windows("add-lesson", "Keep answers short unless asked for detail.")
+        [lesson] = (await windows("lessons"))["Lessons"]
+        assert (lesson["Status"], lesson["Mine"]) == ("on", True)
+        await windows("follow-lesson", lesson["Id"], "off")
+        assert (await phone("GET", "/api/lessons"))["lessons"][0]["status"] == "off"
+        await windows("follow-lesson", lesson["Id"], "on")
+        await windows("reword-lesson", lesson["Id"], "Keep every answer short, please.")
+        assert (await phone("GET", "/api/lessons"))["lessons"][0]["text"] == "Keep every answer short, please."
+        await windows("delete-lesson", lesson["Id"])
+        known = await windows("lessons")
+        assert known["Lessons"] == [] and known["History"][0]["Verb"] == "Deleted" and known["History"][0]["Undoable"]
+        await windows("undo-lesson", known["History"][0]["Id"])
+        assert len((await phone("GET", "/api/lessons"))["lessons"]) == 1
+
+        # Reminders of the machine that keeps the chats.
+        mac.reminder_store.add("Call the dentist", 4102444800, chat_title="Dentist")
+        [reminder] = await windows("reminders")
+        assert (reminder["Message"], reminder["Chat"], reminder["Shown"]) == ("Call the dentist", "Dentist", False)
+        await windows("delete-reminder", reminder["Id"])
+        assert (await phone("GET", "/api/reminders"))["waiting"] == []
+
+        # Its personality and switches are settings of the machine the app runs on. With another
+        # machine's chats the app offers none of them.
+        assert bool(await windows("home")) == linked
+        if not linked:
+            usual = await windows("personality")
+            assert usual["On"] and usual["Text"] == usual["Usual"]
+            await windows("save-personality", "Speak like a careful gardener.", "off")
+            saved = await phone("GET", "/api/settings")
+            assert (saved["personality"], saved["personalityOn"]) == ("Speak like a careful gardener.", False)
+            await windows("save-personality", usual["Usual"], "on")
+            saved = await phone("GET", "/api/settings")
+            assert (saved["personality"], saved["personalityOn"]) == ("", True)
+            await windows("set-knowledge", "memoryAuto", "off")
+            await windows("set-knowledge", "selfImprove", "ask")
+            saved = await phone("GET", "/api/settings")
+            assert (saved["memory"], saved["memoryAuto"], saved["selfImprove"]) == (True, False, "ask")
+            assert (await windows("memory"))["Auto"] is False and (await windows("lessons"))["Mode"] == "ask"

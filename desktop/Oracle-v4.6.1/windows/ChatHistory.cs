@@ -448,6 +448,16 @@ public partial class MainWindow
                 council.Click += (_, _) => ChooseCouncil();
                 menu.Items.Add(council);
             }
+            if (KnowledgeParts is { Length: > 0 } parts)
+            {
+                var knows = new MenuItem
+                {
+                    Header = "What Oracle knows…", Padding = new Thickness(8), IsEnabled = CanShowKnowledge,
+                    ToolTip = "Its memory, what it has learned, your reminders and its personality"
+                };
+                knows.Click += (_, _) => ShowKnowledge(parts[0]);
+                menu.Items.Add(knows);
+            }
         }
         if (UsingService && current.PendingImage == null)
         {

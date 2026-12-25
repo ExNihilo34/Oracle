@@ -227,6 +227,7 @@ static partial class Tests
         await SharedFoldersTests();
         await CouncilTests();
         await ProjectFilesTests();
+        await KnowledgeTests();
         var turns = new List<Turn> { new("user", "How tall is the peak?") };
         var plain = new Options();
         int probes = 0;
