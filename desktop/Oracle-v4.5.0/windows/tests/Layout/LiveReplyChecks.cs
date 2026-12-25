@@ -198,7 +198,7 @@ internal static class LiveReplyChecks
         using var bytes = new System.IO.MemoryStream();
         encoder.Save(bytes);
         string picture = Privacy.ImagePrefix + Convert.ToBase64String(bytes.ToArray());
-        var chat = new Conversation { Title = "Holiday photos", Turns =
+        var chat = new Conversation { Title = "Holiday photos", ServiceId = "c0ffee01", Turns =
             [new Turn("user", "Which one is the lighthouse?", Image: picture) { MorePhotos = [picture, picture, picture, "broken"] },
              new Turn("assistant", "The second one.") { Version = new("a0000001", 0, 2) }] };
         typeof(MainWindow).GetMethod("OpenConversation", Private)!.Invoke(w, [chat]);
