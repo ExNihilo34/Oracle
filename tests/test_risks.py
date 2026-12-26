@@ -786,7 +786,8 @@ def test_a_slow_disk_makes_no_riddle_of_the_programs_of_the_system(tmp_path: Pat
     script = "#!/bin/sh\n" + "".join(f"  *.{n}) if [ -x \"`which {n}`\" ]; then {n} tv \"$1\"\n else echo no; fi ;;\n" for n in names)
     tools = put(tmp_path / "tools", {"lesspipe": script, **{n: PROGRAM for n in names}})
     pipe = (tools / "lesspipe").as_posix()
-    own_home(tmp_path, monkeypatch, f'[ -x {pipe} ] && eval "$(SHELL=/bin/sh {pipe})"\n')
+    # (Without the usual settings: on Linux, the real /usr/bin/lesspipe in them would use up the time.)
+    put(own_home(tmp_path, monkeypatch), {".bashrc": f'[ -x {pipe} ] && eval "$(SHELL=/bin/sh {pipe})"\n'})
     before, look = starts._installed, starts._names_in
     monkeypatch.setattr(starts, "_installed", lambda path: str(path).replace("\\", "/").startswith(tools.as_posix()) or before(path))
     monkeypatch.setattr(starts, "_of_system", lambda path: path.parent == tools)
@@ -812,6 +813,20 @@ def test_a_slow_disk_makes_no_riddle_of_the_programs_of_the_system(tmp_path: Pat
     assert r.command("source ~/.bashrc", here) == ""  # (the last of twenty-one: no time)
     monkeypatch.setattr(starts, "_of_system", lambda path: path.parent == tools and path.name != "ee")
     assert r.command("source ~/.bashrc", here) == "money"
+
+
+def test_where_a_script_lies_says_nothing_about_the_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """``~/.bashrc`` reads /etc/profile, which reads what lies in a folder: that is no reason to look through
+    all of /etc, where some file has a word like "market", and nvm.sh one like "dry run"."""
+    here = str(put(tmp_path / "p", GARDEN))
+    profile = "for i in $(run-parts --list --regex '^[a-zA-Z0-9_][a-zA-Z0-9._-]*\\.sh$' /etc/profile.d); do\n  if [ -r $i ]; then\n    . $i\n  fi\ndone\n"
+    etc = put(tmp_path / "etc", {"profile": profile, "services.conf": "market 1\nprice 2\n", "a.sh": "ccxt.binance\n"})
+    nvm = put(tmp_path / "nvm", {"nvm.sh": 'DRY_RUN="false"\n. "$NVM_DIR/x.sh"\n'})
+    own_home(tmp_path, monkeypatch, f'[ -f {etc.as_posix()}/profile ] && . {etc.as_posix()}/profile\n. {nvm.as_posix()}/nvm.sh\n')
+    for line in ("source ~/.bashrc", ". ~/.bashrc && node --version", "source ~/.zshrc; git status"):
+        assert r.command(line, here) == "", line
+    put(tmp_path / "p", STAND_IN)  # (what it starts could be a program of the folder where it is started)
+    assert r.command(f". {etc.as_posix()}/profile", here) == "money"
 
 
 def test_the_programs_of_the_system():

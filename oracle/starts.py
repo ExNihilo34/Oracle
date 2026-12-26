@@ -210,6 +210,7 @@ _CD = re.compile(r"\b(?:cd|chdir|pushd|set-location|push-location|sl)\s+(?:-(?:l
                  r"|\s(?:-C|--prefix|--directory|--project|--cwd|-workingdirectory|-wd|--chdir)[ =](?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+))"
                  r"|\bforfiles\b[^\n;&|]*?\s/p\s+(?:\"([^\"\n]+)\"|([^\s\"'|;&<>()]+))"
                  r"|\bstart\b[^\n;&|]*?\s/d\s*(?:\"([^\"\n]+)\"|([^\s\"'|;&<>()]+))", re.I)
+_CAME_FROM = re.compile(r"(?:(?<![\w$~\"'])|(?<=\"))(?:\$\{OLDPWD\}|\$OLDPWD|~-)[\\/]+|\"(?:\$\{OLDPWD\}|\$OLDPWD)\"[\\/]+")
 _PIPED = re.compile(r"\|\s*(?:&\s*)?[\"']?(?:[^\s\"'|]*[/\\])?(?:(?:ba|z)?sh|python[\d.]*|py|node|iex|invoke-expression|cmd|powershell|pwsh)\b", re.I)
 _SET = re.compile(r"(?:^|[\n;&|{(])\s*(?:export\s+|set\s+\"?|local\s+|\$(?:env:|script:|global:)?)?([A-Za-z_]\w{0,60})"
                   r"(?:\s*=\s*(?:\"([^\"\n]{1,300})\"|'([^'\n]{1,300})')|=([^\s;&|\"'`(]{1,300}))(?!\s*\+|[\"'\w$(])", re.I)
@@ -604,13 +605,18 @@ class _Walk:
 
     def unsure(self, bases: Sequence[Path], name: str = "") -> None:
         """The line starts something that can't be told from its text: any program of the project, and of
-        every other one that the line was in (``cd /tmp && python $OLDPWD/bot.py``). ``name``: what it
-        starts, as far as it says so."""
+        every other one that the line went to (``cd /tmp && python $ORIG/bot.py``). Not where the script
+        lies that has the line: ``~/.bashrc`` leads to /etc/profile, and /etc has any word somewhere.
+        ``name``: what it starts, as far as it says so."""
         made = not (bases[-1].is_dir() or _ODD.search(str(bases[-1])))
         if made and name and _is_path(name) and not re.match(r"[A-Za-z]:|[\\/~]", name) and ".." not in name:
             return  # (it is in a folder that the line makes itself: ``git clone x && cd x && python setup.py``)
-        if not self.network:
-            self.maybe += [_project(base) for base in dict.fromkeys(bases) if base.is_dir()]
+        if self.network:
+            return
+        went = [base for base in (bases[list(bases).index(self.base):] if self.base in bases else bases) if base.is_dir()]
+        for base in dict.fromkeys(went if self.base in bases else went[-1:]):
+            if base == went[-1] or not base.as_posix().startswith("/etc"):
+                self.maybe.append(_project(base))
 
     def run(self, text: str, python: bool) -> Iterator[Found]:
         if self.network and not all(_stem(part[0][0]).lower() in _QUIET for part in _parts(text) if part):
@@ -719,6 +725,8 @@ class _Walk:
                     elif re.match(r"^[^%$\s]", name) and (target := place(bases[-1], name.strip())) is not None:
                         self.path.append(target)
         bases = list(bases)
+        if _CD.search(text):  # (the folder it was in before: a name is looked for in all of them)
+            text = _CAME_FROM.sub("./", text)
         for groups in _CD.findall(text):
             with contextlib.suppress(OSError, ValueError, RuntimeError):
                 name = next(group for group in groups if group)

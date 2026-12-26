@@ -688,3 +688,14 @@ cd /tmp; python3 "$OLDPWD"/larkbot.py
 tar cf - *.py | tar xf - -C /tmp && python3 /tmp/larkbot.py
 mkdir -p a/b && cd a/b && bash ../../go.sh
 mkdir y && cd y && mkdir z && cd z && python ../../larkbot.py
+cd /tmp; $OLDPWD/go.sh
+cd /tmp && "$OLDPWD/go.sh"
+cd /tmp && "${OLDPWD}"/go.sh
+cd /tmp; ~-/go.sh
+cd /tmp; bash ${OLDPWD}/go.sh
+pushd /tmp; "$OLDPWD"/larkbot.exe
+cd /tmp && . $OLDPWD/go.sh
+O=$PWD; cd /tmp; $O/go.sh
+cd /tmp; popd; ./go.sh
+cd /tmp; cd -; ./go.sh
+cd /tmp && nohup $OLDPWD/go.sh &
