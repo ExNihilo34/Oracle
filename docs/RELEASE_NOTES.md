@@ -39,10 +39,15 @@
   covered until you ask, and characters that are invisible or change the reading order are written out.
 * **"Allow all" for a folder asks once more**, because it can include deleting files.
 * **The window's title says when your answer is needed**, without saying what about.
+* **Three more ways of starting a trading program are noticed**: from the folder that a command was in before, with
+  `..` from a folder that it has just made, and after copying it elsewhere with `tar`.
+* **No needless question on a slow computer** about a command that first reads your own shell settings.
 
 ## Also
 
 * **The sidebar lists only your own chats.** The chats of a project stay on the project's page.
+* **Chats and projects that move to another of your computers stay the same ones**, so programs that opened them
+  still find them. Both computers need this version for it.
 * **A warning before you overwrite** project instructions or a memory note that changed while you were writing.
 
 # What came in 3.9.1
