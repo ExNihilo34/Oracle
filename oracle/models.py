@@ -1990,6 +1990,15 @@ def needed_bytes(size_bytes: int) -> int:
     return int(size_bytes) + min(int(size_bytes * 0.15), _EXTRA_CAP) + GiB
 
 
+def fits_mac_alone(size_bytes: int, hw: Hardware) -> bool:
+    """A Mac whose GPU share holds the model with a short context (16K), though not with the usual
+    spare room: it runs there by itself, and about three times as fast as with memory borrowed from
+    another machine (Gemma 4 E4B BF16 on a 24 GB MacBook Air, 2026-12-25). The room next to it grows
+    with the model (+5%), as its context does."""
+    size = _num(size_bytes)
+    return bool(size) and _is_mac(hw) and _best_gpu_vram(hw) >= size * 1.05 + _TIGHT_EXTRA
+
+
 def fit_verdict(size_bytes: int, moe: bool, hw: Hardware, lent_bytes: int = 0) -> tuple[str, str]:
     """Will a model of ``size_bytes`` run well on this machine (with the memory the user's other
     machines lend it, ``lent_bytes``)?
@@ -2013,7 +2022,7 @@ def fit_verdict(size_bytes: int, moe: bool, hw: Hardware, lent_bytes: int = 0) -
         return "unknown", ""
     # On a Mac the CPU uses the same memory as the GPU: only what the GPU's share leaves over.
     spill = max(0.0, 0.85 * ram - vram) if mac else 0.7 * ram
-    if lent:
+    if lent and not (ram and fits_mac_alone(size_bytes, hw)):
         own = vram if vram else 0.7 * ram
         if own + lent >= need:
             return "pool", FIT_TEXT["pool"]

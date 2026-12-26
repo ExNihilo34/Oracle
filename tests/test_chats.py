@@ -2620,6 +2620,18 @@ async def test_slow_model_is_pointed_out_once_and_its_speed_caps_thinking(store:
     assert 0 < extra["thinking_budget_tokens"] <= int(3.3 * 900 * 0.5)
 
 
+async def test_a_slow_model_that_borrows_memory_is_told_so(store: ChatStore, make_tool_manager: Any) -> None:
+    comp = Scripted(turn("Hi.", completionTokens=100, tokensPerSecond=3.2))
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(EchoTool())),
+                            borrows=lambda mid: "Mac mini" if mid == MODEL[0] else "")
+    chat = store.create()
+    await mgr.send(chat["id"], "One")
+    await finish(mgr, chat["id"])
+    told = store.get(chat["id"])["messages"][-1]["notices"]
+    assert told == [chats.SLOW_BORROWED.format(model=MODEL[1], speed="3.2", machines="Mac mini")]
+    assert "graphics" not in told[0]
+
+
 async def test_a_slow_reply_from_another_machine_does_not_blame_a_graphics_card(store: ChatStore,
                                                                                make_tool_manager: Any) -> None:
     """The model of a Mac was called too big for "your graphics card". And a reply that only went to a

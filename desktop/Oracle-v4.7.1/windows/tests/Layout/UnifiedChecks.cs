@@ -148,6 +148,14 @@ internal static class UnifiedChecks
             w.Scope.SelectedIndex = (int)HistoryScope.All;
             Check(w.History.Items.Count == summaries.Length, "all chats includes project conversations");
             Check(w.ProjectShelf.IsVisible == false && w.ProjectShelf.Visibility == Visibility.Visible && w.RecentProjects.Items.Count == 3, "main project shortcuts");
+            // A screen reader read out "OracleProject { Id = ..." and "HistoryRow { Chat = ..." (Dec 25, 2026).
+            string[] Spoken(System.Windows.Controls.ItemsControl list) =>
+                (System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(list)?.GetChildren() ?? [])
+                    .Select(peer => peer.GetName()).ToArray();
+            Check(w.RecentProjects.Items.Cast<OracleProject>().All(p => p.ToString() == p.Name) &&
+                w.History.Items.Cast<HistoryRow>().All(r => r.ToString() == r.Title) &&
+                !Spoken(w.RecentProjects).Concat(Spoken(w.History)).Any(name => name.Contains(" { ")),
+                "screen readers hear the names of projects and chats");
             Check(w.History.Items[0] is HistoryRow { Chat.Pinned: true, Chat.ProjectName: "Night sky atlas" }, "pinned project chat");
             w.Scope.SelectedIndex = (int)HistoryScope.Pinned;
             Check(w.History.Items.Count == 2, "pinned project chats stay reachable");

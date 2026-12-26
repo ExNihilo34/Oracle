@@ -1,0 +1,60 @@
+powershell -ExecutionPolicy Bypass .\run
+powershell -ex bypass .\go
+powershell -noprofile -ExecutionPolicy Bypass .\run
+cmd /e:on /c run
+cmd /v:on /e:on /c run
+cmd /f:on /c run
+cmd /t:0a /c run
+return .\run
+return .\go
+sal z .\run;z
+nal z .\run;z
+ni alias:z -value .\run;z
+$h=@{a=.\run.bat}
+$h=@{a=.\go.ps1}
+$x=. .\run
+ls *.bat|ii
+& “.\run.bat”
+& “.\go.ps1”
+& ‘.\run’
+cmd /c “run”
+powershell –c .\run
+<# x #> .\run
+cmd <# a #> /c run
+c`md /c run
+cm"d" /c run
+.\g`o.ps1
+.\g"o".ps1
+.\r`un
+& .\su`b\late
+cmd --% /c run
+cmd /c --% run
+cmd "/crun"
+$a='/c','run';cmd $a
+$a='/c','run';cmd @a
+ipmo .\mod
+Import-Module .\mod
+$function:f=(gc go.ps1 -raw);f
+$ExecutionContext.InvokeCommand.InvokeScript((gc go.ps1 -raw))
+(gc go.ps1) | sc z.ps1; .\z.ps1
+pwsh -wd sub -c .\late
+python larkbot.py.
+cmd /c "start /d sub late"
+cmd /c "start /affinity 1 run"
+cmd /c "start/b run"
+cmd /c "call,run"
+cmd /c "call=run"
+cmd /c "run,x"
+cmd /c "run=x"
+cmd /c "cd ^sub&late"
+cmd /c "1>nul 2>&1 run"
+cmd /c "if cmdextversion 1 run"
+cmd /c "for %i in (un) do r%i"
+cmd /c "for /d %i in (s*) do %i\late"
+cmd /c "set x=xrun& call %x:~1%"
+cmd /v:on /c "set x=rxn&!x:x=u!"
+forfiles /p sub /c "cmd /c late"
+python -X dev larkbot
+python -W ignore larkbot
+python -X utf8 larkbot
+python -c "import os;os.chdir('sub');os.system('late')"

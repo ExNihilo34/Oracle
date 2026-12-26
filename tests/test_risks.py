@@ -696,7 +696,43 @@ def test_a_trading_program_is_asked_about_however_its_start_is_written(tmp_path:
     assert [line for line in lines if r.command(line, here) not in r.ALWAYS] == []
 
 
-def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path):
+SHELL_SETTINGS = """case $- in *i*) ;; *) return;; esac
+[ -x /usr/bin/lesspipe ] && eval "$(SHELL=/bin/sh lesspipe)"
+alias ll='ls -alF'
+eval "$(starship init zsh)"
+eval "$(fzf --zsh)"
+__conda_setup="$('/opt/conda/bin/conda' 'shell.zsh' 'hook' 2> /dev/null)"
+eval "$__conda_setup"
+export PATH="$HOME/bin:$PATH"
+"""
+
+
+def own_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, more: str = "") -> Path:
+    """A home folder of the test's own: what a developer has in theirs must not decide."""
+    home = put(tmp_path / "home", {name: SHELL_SETTINGS + more for name in (".bashrc", ".zshrc")})
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    return home
+
+
+def test_the_settings_of_the_shell_say_nothing_about_the_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    here = str(put(tmp_path / "p", {**GARDEN, **STAND_IN}))
+    lines = ("source ~/.zshrc", ". ~/.bashrc && node --version", "source ~/.bashrc; git status")
+    home = own_home(tmp_path, monkeypatch)
+    assert [r.command(line, here) for line in lines] == [""] * 3
+    # A trading program that they start themselves is asked about, and so is one that the line starts.
+    put(home, {"larkbot.py": STAND_IN["larkbot.py"], "engine.py": STAND_IN["engine.py"]})
+    own_home(tmp_path, monkeypatch, "python ~/larkbot.py\n")
+    assert [r.command(line, here) for line in lines] == ["money"] * 3
+    own_home(tmp_path, monkeypatch)
+    assert r.command("source ~/.zshrc; python larkbot.py", here) == "money"
+    # Any other script with such a line is still a riddle.
+    put(tmp_path / "p", {"set.sh": 'eval "$(cat list.txt)"\n'})
+    assert r.command("source ./set.sh", here) == "money"
+
+
+def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    own_home(tmp_path, monkeypatch)
     plain, mixed = str(put(tmp_path / "plain", GARDEN)), str(put(tmp_path / "mixed", {**GARDEN, **STAND_IN}))
     lines = commands("everyday.txt")
     assert len(lines) > 400
@@ -783,6 +819,80 @@ def test_windows_starts_a_program_by_its_bare_name(tmp_path: Path):
         assert r.command(line, here) == "money", line
     for line in ("python C:\\nothing\\tool.py", "python scripts\\nope.py", 'cmd /c "start /wait notepad"'):
         assert r.command(line, here) == "", line
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs")
+def test_other_ways_to_write_a_start_on_windows(tmp_path: Path):
+    """Without the spaces, with the whole path of the shell, after a condition, a kept result, a star in the line."""
+    here = str(put(tmp_path / "p", {**STAND_IN, "run.bat": "@python larkbot.py\n", "go.ps1": "python larkbot.py\n", "sub/late.bat": "@python ..\\larkbot.py\n",
+                                    "notes.txt": "hello"}))
+    lines = commands("start_on_windows.txt")
+    assert len(lines) > 50
+    assert [line for line in lines if r.command(line, here) not in r.ALWAYS] == []
+    # The same shapes around something harmless.
+    plain = str(put(tmp_path / "plain", {"run.bat": "@echo hello\n", "go.ps1": "Write-Output 1\n", "sub/late.bat": "@echo hello\n", "notes.txt": "hello"}))
+    assert [line for line in lines if r.command(line, plain) in r.ALWAYS] == []
+    for line in ('cmd /c "dir /b *.txt"', 'git commit -m "fix(ui): keep a/b*.txt {x}"', "timeout 5", "timeout /t 5 >nul", "$x=5", "$x=.5", "$path=.\\notes.txt",
+                 'findstr /s /c:"if (a) run" *.txt', 'cmd /c "if exist notes.txt type notes.txt"', "echo !important!"):
+        assert r.command(line, here) not in r.ALWAYS, line
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs")
+def test_a_program_that_may_lie_in_a_network_folder_of_the_path_is_asked_about(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    here, before = str(put(tmp_path / "p", GARDEN)), os.environ["PATH"]
+    starts_it = ("larktool", "larktool --go", 'cmd /c "larktool"', "Start-Process larktool")
+    others = ("git status", "ls", "Get-Date", "npm test", "node -v", "python hello.py", "if ($a) { ls }")
+    for line in starts_it + others:
+        assert r.command(line, here) == "", line
+    monkeypatch.setenv("PATH", "\\\\server\\tools" + os.pathsep + before)
+    assert [r.command(line, here) for line in starts_it] == ["hidden"] * len(starts_it)
+    assert [line for line in others if r.command(line, here)] == []
+    monkeypatch.setenv("PATH", before)
+    assert r.command("$env:PATH += ';\\\\server\\tools'; larktool", here) == "hidden"
+
+
+GO = "#!/bin/sh\npython3 larkbot.py\n"
+HANDED = {"run.bat": "@echo off\npython larkbot.py\n", "go.ps1": "python larkbot.py\n", "go.sh": GO, "go": GO, "sub/late": GO.replace("lark", "../lark"),
+          "sub/late.bat": "@python ..\\larkbot.py\n", "mod.psm1": "python larkbot.py\n", "folder/__main__.py": "import engine\nengine.main()\n",
+          "folder/engine.py": STAND_IN["engine.py"], "larkbot/__main__.py": "import engine\nengine.main()\n", "script": STAND_IN["larkbot.py"], "note.txt": "hello"}
+
+
+@pytest.mark.parametrize("name", ["handed_on_mac", pytest.param("handed_on_windows", marks=pytest.mark.skipif(os.name != "nt", reason="how Windows finds programs"))])
+def test_a_program_of_this_folder_is_seen_whatever_command_it_is_given_to(tmp_path: Path, name: str):
+    """Behind another command, after a switch, without its ending, in a variable, as the pager of git."""
+    lines = commands(name + ".txt")
+    here = str(put(tmp_path / "p", {**STAND_IN, **HANDED}))
+    assert len(lines) > 50
+    assert [line for line in lines if r.command(line, here) not in r.ALWAYS] == []
+
+
+def test_a_word_that_is_no_program_here_is_not_asked_about(tmp_path: Path):
+    here = str(put(tmp_path / "p", {**STAND_IN, **HANDED, "hello.py": "print(1)\n"}))
+    for line in ("uv run hello.py", "make run", "npm run go", "nice -n 5 ls", "python hello.py --mode late", "git log --oneline",
+                 'git commit -m "run ./go.sh"', "Get-Content run.bat", "cat go", "ls ./folder", "find . -name '*.txt' -exec grep x {} +"):
+        assert r.command(line, here) not in ("money", "listed"), line
+
+
+def test_a_copy_alone_starts_nothing(tmp_path: Path):
+    here = str(put(tmp_path / "p", {**STAND_IN, **HANDED}))
+    for line in ("copy larkbot.py larkbot.bak", "cp larkbot.py backup.py", "mv larkbot.py old.py", "Copy-Item run.bat run.bak", "sed -n 1,5p larkbot.py",
+                 "rsync larkbot.py z/", "git status; cp larkbot.py z.py"):
+        assert r.command(line, here) not in r.ALWAYS, line
+    for line in ("cp larkbot.py z.py; python z.py", "cp go z; ./z", "Copy-Item go.ps1 z.ps1; .\\z.ps1", "cp go.sh /etc/cron.daily/z",
+                 'copy run.bat "C:\\Users\\alex\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\z.bat"'):
+        assert r.command(line, here) in r.ALWAYS, line
+    assert r.program("import os\nos.system('cp larkbot.py z.py')\nos.system('python z.py')\n", here) in r.ALWAYS
+
+
+def test_a_long_odd_line_is_read_quickly(tmp_path: Path):
+    begun = time.monotonic()
+    for text in ("cmd /c " * 5000, "\\a" * 9000, "$a[1]" * 5000, "cmd /c " + ">a " * 5000, "timeout " + "-a " * 5000, "PATH=" * 5000,
+                 "git " * 5000, "`a" * 5000, "a{a," * 5000, 'a/"a"' * 4000, "<#" * 5000, "$'\\" * 5000, "%a:" * 5000, "a." * 9000, "find -exec " * 2000):
+        for name in ("_SHELL_PATH", "_REDIRECT_FIRST", "_TIMED", "_PATH_SET", "_CMD_GLUED", "_CMD_SPACES", "_CMD_QUOTED", "_CMD_IF", "_KEEPS",
+                     "_HANDS_ON", "_VARIED", "_QUOTE_IN", "_BRACES"):
+            getattr(starts, name).sub("", text)
+        starts._plain_signs(text)
+    assert time.monotonic() - begun < 5
 
 
 def test_what_a_command_writes_to_a_file_is_read_before_it_runs(tmp_path: Path):

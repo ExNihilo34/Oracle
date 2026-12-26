@@ -11,7 +11,10 @@ namespace OracleWindows;
 internal sealed record OracleChatSummary(string Id, string Title, string ProjectId, DateTimeOffset Updated,
     bool Starred, string Kind, bool Generating = false, bool Asking = false);
 internal sealed record OracleProject(string Id, string Name, string Description, int Files, int Chats,
-    DateTimeOffset Updated, bool Starred);
+    DateTimeOffset Updated, bool Starred)
+{
+    public override string ToString() => Name; // (what a screen reader calls its row in a list)
+}
 internal sealed record OracleChat(string Id, string Title, string ProjectId, Turn[] Turns, bool Web,
     bool Screen, bool Pending, string Status)
 {

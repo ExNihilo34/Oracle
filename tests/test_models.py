@@ -1023,6 +1023,14 @@ def test_catalog_entry_and_defaults_match_router_ids() -> None:
     assert models.catalog_entry("local-file") is None
 
 
+def test_a_model_the_mac_holds_with_a_short_context_is_not_shown_as_running_across_machines() -> None:
+    air = {"os": "darwin", "ramBytes": 24 << 30,
+           "gpus": [{"vendor": "apple", "name": "Apple M4", "vramBytes": 18 << 30, "integrated": True}]}
+    size = 16_044_650_176
+    assert models.fit_verdict(size, False, air, 48 << 30) == models.fit_verdict(size, False, air)
+    assert models.fit_verdict(17 << 30, False, air, 48 << 30)[0] == "pool"
+
+
 def test_large_models_run_across_the_machines_that_lend_memory() -> None:
     """A home setup: a Mac mini (64 GB, ~48 GB for its GPU) uses a MacBook Air (16 GB for its
     GPU) and a PC's graphics card (8 GB)."""

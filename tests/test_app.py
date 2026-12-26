@@ -264,6 +264,27 @@ async def test_catalog_defaults_are_sent_with_each_chat_request(make_app) -> Non
     app.supervisor = None
 
 
+async def test_a_big_download_borrows_memory_before_anybody_listed_the_models(make_app, tmp_path, monkeypatch) -> None:
+    """Right after a start Oracle knew no sizes of downloads outside the catalog, and planned a model too
+    big for this machine as if it ran here alone (seen on a Mac mini, 2026-12-25)."""
+    from oracle.split import GiB, Lender
+
+    mid = "someone/Huge-95B-GGUF:Q4_K_M"
+    monkeypatch.setenv("LLAMA_CACHE", str(tmp_path / "hub"))
+    fake_download(tmp_path / "hub", mid)
+    monkeypatch.setattr(models_mod, "hf_cache_size", lambda m, cache_dir=None: 58 * GiB if m == mid else 0)
+    app = (await make_app(backend="cpu")).app
+    app._hw = {"ramBytes": 64 * GiB, "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple",
+                                               "vramBytes": 56 * GiB, "integrated": True}]}
+    air = Lender(id="air", name="MacBook Air", endpoint="127.0.0.1:1", gpu_endpoint="127.0.0.1:1", gpu_bytes=18 * GiB)
+    monkeypatch.setattr(app.cluster, "lenders", lambda: [air])
+    monkeypatch.setattr(app.cluster, "lent_bytes", lambda: air.gpu_bytes)
+    app.config.update(lambda c: c.update(downloaded=[mid]))
+    app._sizes.clear()
+    app._write_presets()
+    assert app._pooled == {mid}
+
+
 async def test_downloaded_model_size_comes_from_the_cache_or_the_catalog(make_app, monkeypatch) -> None:
     ns = await make_app(router=True)
     app = ns.app
@@ -2999,6 +3020,23 @@ async def test_a_model_too_big_for_this_machine_is_refused_before_loading(make_a
     assert app._load_refusal(big.id)
     app.config.update(lambda c: c["models"].setdefault(big.id, {}).update(placement="local"))
     assert app._load_refusal(big.id) is None
+
+
+async def test_a_model_close_to_the_macs_limit_does_not_borrow(make_app) -> None:
+    """Gemma 4 E4B BF16 (14.94 GiB) on a 24 GB MacBook Air (18 GiB for its GPU) borrowed from the Mac mini
+    for want of 0.2 GiB of spare room, and wrote 3.2 tokens a second instead of 9.8 (2026-12-25)."""
+    GiB = 1024 ** 3
+    app = (await make_app()).app
+    size, lent = 16_044_650_176, 48 * GiB
+    app._hw = {"ramBytes": 24 * GiB, "gpus": [{"name": "Apple M4 GPU", "vendor": "apple",
+                                               "vramBytes": 18 * GiB, "integrated": True}]}
+    assert not app._use_pool({}, size, False, lent)
+    assert app._use_pool({"placement": "pool"}, size, False, lent)  # (the person's choice counts)
+    assert app._use_pool({"contextSize": 131072}, size, False, lent)  # (such a context needs the room)
+    assert app._use_pool({}, 17 * GiB, False, lent)  # too close: no room for even a short context
+    # A graphics card shares its memory with the screen: as before.
+    app._hw = {"ramBytes": 32 * GiB, "gpus": [{"name": "RTX", "vendor": "nvidia", "vramBytes": 18 * GiB}]}
+    assert app._use_pool({}, size, False, lent)
 
 
 async def test_reload_model_unloads_and_loads_the_selected_model_again(make_app, monkeypatch,

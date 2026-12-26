@@ -1,4 +1,4 @@
-# Oracle 4.7.0
+# Oracle 4.7.1
 
 Oracle’s Windows desktop application renders its own chat, history, projects, models, tools and machine views in C# with WPF on .NET 10. General chats is the default sidebar. Project conversations remain available from Projects, All chats and search. Shared data stays with the local service. The Windows application uses structured HTTP responses and can also run a local model directly.
 
@@ -19,7 +19,7 @@ python -I -B tests/test_delphi_host.py
 .\Package.ps1
 ```
 
-The build runs isolated tests and publishes to `dist\Oracle-Windows-v4.7.0`. Packaging verifies files and checksums, then creates versioned application, release and separate backup folders next to the source tree. It refuses to overwrite existing releases. Choose a new empty destination with `-OutputRoot` for a packaging rehearsal.
+The build runs isolated tests and publishes to `dist\Oracle-Windows-v4.7.1`. Packaging verifies files and checksums, then creates versioned application, release and separate backup folders next to the source tree. It refuses to overwrite existing releases. Choose a new empty destination with `-OutputRoot` for a packaging rehearsal.
 
 Testing a particular local Gemma installation is optional. The opt-in `-TestGemma` fixture requires matching model files and an approved engine hash. The read-only integration check `dotnet run --project tests/CoreTests.csproj -c Release -- --live-library` prints counts and flags only.
 
@@ -29,7 +29,7 @@ After building on Windows, run this optional check from the repository root with
 
 ```powershell
 $env:ORACLE_NO_LIVE_INFO='1'
-python -m pytest -p tests.conftest -q desktop/Oracle-v4.7.0/windows/tests/service_roundtrip.py
+python -m pytest -p tests.conftest -q desktop/Oracle-v4.7.1/windows/tests/service_roundtrip.py
 ```
 
 ## Delphi helper

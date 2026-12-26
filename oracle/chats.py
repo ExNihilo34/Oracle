@@ -174,6 +174,9 @@ SLOW_MODEL = ("{model} wrote only {speed} tokens a second. That usually means it
 SLOW_ELSEWHERE = ("{model} wrote only {speed} tokens a second. That machine may have been busy with something else, or "
                   "the model doesn't fit in its own memory. If it stays this slow, a smaller model, or a smaller Context "
                   "size, will be much faster.")
+# ... here, with memory borrowed from the person's other machines (oracle.split).
+SLOW_BORROWED = ("{model} wrote only {speed} tokens a second. It borrows memory from {machines}, so every word also "
+                 "travels between the machines. A model that fits on this machine alone will be much faster.")
 CONTEXT_FULL_IN_STEP = ("The chat reached the model's context size before the answer was finished. Start a new "
                         "chat, or raise the context size: Settings → Models → {model} → Context size.")
 
@@ -2472,7 +2475,8 @@ class ChatManager:
                  council: Optional[council_mod.Desk] = None,
                  route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None,
                  bring_up: Optional[Callable[[str], Awaitable[None]]] = None,
-                 unloads: Optional[Callable[[], int]] = None):
+                 unloads: Optional[Callable[[], int]] = None,
+                 borrows: Optional[Callable[[str], str]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -2515,9 +2519,12 @@ class ChatManager:
 
         ``bring_up(model_id)`` (Oracle 3.8.1): make sure that model is loaded, wherever it is (for a
         reply another machine writes). ``unloads()``: a number that changes whenever the person
-        unloads the model themselves: then a reply doesn't load it again to go on."""
+        unloads the model themselves: then a reply doesn't load it again to go on.
+
+        ``borrows(model_id)``: the names of the other machines whose memory that model uses ("": none)."""
         self._bring_up = bring_up
         self._unloads = unloads
+        self._borrows = borrows
         self._store = store
         self._route = route
         self._complete = complete
@@ -3542,8 +3549,9 @@ class ChatManager:
             return
         self._slow_told.add(model_id)
         notices = msg.setdefault("notices", [])
-        slow = SLOW_ELSEWHERE if is_remote(model_id) else SLOW_MODEL
-        text = slow.format(model=msg.get("modelName") or "This model", speed=f"{speed:.1f}")[:MAX_NOTICE_CHARS]
+        machines = self._borrows(model_id) if self._borrows and not is_remote(model_id) else ""
+        slow = SLOW_ELSEWHERE if is_remote(model_id) else SLOW_BORROWED if machines else SLOW_MODEL
+        text = slow.format(machines=machines, model=msg.get("modelName") or "This model", speed=f"{speed:.1f}")[:MAX_NOTICE_CHARS]
         if text not in notices and len(notices) < MAX_NOTICES:
             notices.append(text)
 

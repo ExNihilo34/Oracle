@@ -532,7 +532,8 @@ class App:
             on_asking=self._reply_asks,
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
-            route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen)
+            route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen,
+            borrows=self._borrows_from)
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(
@@ -1946,7 +1947,9 @@ class App:
             if rpc:
                 cat = models_mod.catalog_entry(mid)
                 hit = self._sizes.get(mid)
-                size = hit[1] if hit else int(cat.get("sizeBytes", 0)) if cat else 0
+                # (Nobody has asked for the list of models yet, right after a start: its files say. Without
+                # a size a model too big for this machine would be loaded here alone.)
+                size = hit[1] if hit else models_mod.hf_cache_size(mid) or (int(cat.get("sizeBytes", 0)) if cat else 0)
                 moe = "a3b" in mid.lower() or "moe" in mid.lower() or bool(cat and "moe" in cat.get("tags", []))
                 args = pool(mid, s, size, moe, args)
             if args:
@@ -3093,8 +3096,15 @@ class App:
             return placement == "pool"
         if not size or not self._hw or not lent:
             return False
+        if models_mod.fits_mac_alone(size, self._hw) and not split_mod.roomy((s or {}).get("contextSize")):
+            return False  # (close to the limit: alone is much quicker than over the network)
         here, _ = models_mod.fit_verdict(size, moe, self._hw)
         return not (here == "gpu" or (moe and here in ("partial", "cpu")))
+
+    def _borrows_from(self, model_id: str) -> str:
+        """The machines whose memory a model here uses, for a sentence ("": none)."""
+        plan = self._plans.get(model_id)
+        return split_mod._join([use.name for use in plan.uses]) if plan is not None else ""
 
     def _load_reason(self, model_id: str) -> str:
         """Why llama.cpp couldn't load this model just now, in words for the person ("" when it doesn't say,
