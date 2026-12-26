@@ -348,9 +348,10 @@ class _Sources:
                        and isinstance(s.get("n"), int)}
         self.new: list[Source] = []
 
-    def add(self, url: str, title: str) -> int:
+    def add(self, url: str, title: str, *, found: bool = False) -> int:
         """The source's number, or 0 when it can't be one (not an address a browser may open,
-        or the reply has all the sources it can hold)."""
+        or the reply has all the sources it can hold). ``found``: see Source.found; never for an
+        address made from where the user is or wants to go."""
         try:
             url = str(netguard.check_url(url))
         except (netguard.BlockedAddress, TypeError, AttributeError, ValueError):
@@ -368,6 +369,8 @@ class _Sources:
         self._used.add(n)
         source = Source(n=n, kind="web", title=clean_name(title, MAX_SOURCE_TITLE) or site_of(url), url=url,
                         site=site_of(url), read=False)
+        if found:
+            source["found"] = True
         self.new.append(source)
         self._known[url] = source
         return n
@@ -2383,7 +2386,7 @@ class GetNewsTool(_LiveTool):
         first = 0
         readable = False
         for headline in feed.headlines:
-            n = sources.add(headline.url, headline.title)
+            n = sources.add(headline.url, headline.title, found=True)
             if not n:
                 continue
             first = first or n

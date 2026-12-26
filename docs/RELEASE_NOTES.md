@@ -17,6 +17,7 @@ doesn't answer. And photos that are part of a message.**
   has, to work comparisons out from them, and to say what it couldn't confirm.
 * **More pages can be read.** PDFs, and pages found by a search that need JavaScript or don't answer Oracle.
 * **Places** without opening hours on the map: the model now looks them up on the web when web search is on.
+* **No page can hold Oracle up.** A page made of a very long run of spaces could freeze all of Oracle for half a minute.
 
 ## Photos in messages
 
@@ -39,12 +40,13 @@ doesn't answer. And photos that are part of a message.**
 ## What leaves your computer
 
 * **The search words and your internet address** go to the service that is asked, as with any search page. Your
-  name, your chats and your files don't. For a page Oracle can't read itself, its address goes there too.
+  name, your chats and your files don't. For a found page Oracle can't read itself, its address goes there too.
 * **These services may use searches to improve what they offer.** If you don't want that, switch off **Settings →
   Tools → Search the whole web with Parallel, Exa and Tavily**. Search is then as limited as before, unless you
   run a SearXNG of your own, which is always asked first.
-* **An address you type goes to its own site only**, because it can be a private link. When a site refuses
-  Oracle, nobody else is asked for that page.
+* **Only pages that a public search or the news found** are ever asked for there. An address you type, your Gmail,
+  Calendar and Drive, and the map of a way from your home go to their own site only. When a site refuses Oracle,
+  nobody else is asked for that page.
 
 ## Honest limits
 

@@ -468,7 +468,7 @@ def _clean_sources(raw: Any) -> Optional[list[Source]]:
                 text = _cut(value, limit)
                 if text is not None:
                     source[key] = text
-            elif key in ("read", "cited"):
+            elif key in ("read", "cited", "found"):
                 if value is True:
                     source[key] = True
                 elif value is False and key == "read":

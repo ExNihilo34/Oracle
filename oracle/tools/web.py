@@ -53,7 +53,8 @@ from oracle.schema import MAX_SOURCE_TITLE, MAX_SOURCES, MAX_STEP_DETAIL
 from oracle.tools import Source, ToolContext, ToolResult, ToolSpec, clean_name, wrap_untrusted
 from oracle.tools.prompt import part_chars
 from oracle.websearch import (
-    MAX_RESULTS, ForeignPage, Hit, Search, SearchOutcome, SearchUnavailable, clean_query, clock_time, guarded_session,
+    MAX_RESULTS, SEARXNG_ID, ForeignPage, Hit, Search, SearchOutcome, SearchUnavailable, clean_query, clock_time,
+    guarded_session,
 )
 
 __all__ = [
@@ -671,6 +672,8 @@ class WebSearchTool:
                 source = Source(n=numbers.new(), kind="web",
                                 title=clean_name(hit.title, MAX_SOURCE_TITLE) or site_of(hit.url),
                                 url=hit.url, site=site_of(hit.url), read=False)
+                if SEARXNG_ID not in outcome.provider_id:  # (the user's own search may look into private places)
+                    source["found"] = True
                 new.append(source)
             rows.append((f"[{source['n']}]", hit))
         body = _search_body(header(len(hits)), rows, snippet_chars, cut)
@@ -796,8 +799,11 @@ class ReadPageTool:
             elif len({s.get("n") for s in ctx.reply_sources if isinstance(s, dict)}) >= MAX_SOURCES:
                 return _failed(MSG_TOO_MANY_SOURCES)
         try:
-            # (an address the user typed, now or earlier, may be a private link: only its own site gets it)
-            found = source is not None and _key(address) not in typed_addresses(ctx.user_texts)
+            # Only what a public search found may be asked for at another service (Source.found). A link
+            # to the user's mail or files, a map of the way from their home and an address they typed,
+            # now or earlier, are private: only the page's own site gets those.
+            found = (source is not None and source.get("found") is True
+                     and _key(address) not in typed_addresses(ctx.user_texts))
             page = await self._pages.read(address, found=found)
         except PageError as exc:
             refused = exc.message in (MSG_PRIVATE, MSG_NOT_WEB)

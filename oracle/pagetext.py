@@ -306,18 +306,18 @@ def clean_text(text: str) -> str:
     one blank line in a row."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
     text = _INVISIBLE.sub("", text)
-    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"(?<![ \t])[ \t]+\n", "\n", text)  # (looked at once per run: a page can be all spaces)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
 
 def _tidy(parts: list[str]) -> str:
-    text = re.sub("[ \t]*(?:" + _SOFT_BREAK + "[ \t]*)+", _SOFT_BREAK, "".join(parts))
+    text = re.sub("(?<![ \t])[ \t]*(?:" + _SOFT_BREAK + "[ \t]*)+", _SOFT_BREAK, "".join(parts))
     text = re.sub(_SOFT_BREAK + "(?=\n)|(?<=\n)" + _SOFT_BREAK, "", text).replace(_SOFT_BREAK, "\n")
     text = re.sub(r"[ \t]{2,}", " ", clean_text(text))
     text = re.sub(r"\n[ \t]+(?=\S)", "\n", text)
     text = re.sub(r"(?m)^(#{1,6}|-)[ \t]*$\n?", "", text)  # a heading or list item without words
-    text = re.sub(_PRE_SPACE + r"+(?=\n|$)", "", text).replace(_PRE_SPACE, " ")
+    text = re.sub("(?<!" + _PRE_SPACE + ")" + _PRE_SPACE + r"+(?=\n|$)", "", text).replace(_PRE_SPACE, " ")
     return re.sub(r"\n{3,}", "\n\n", text).strip("\n").rstrip()
 
 

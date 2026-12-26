@@ -311,7 +311,8 @@ because a limit of the reply was reached, the model repeated itself, or no room 
 a tool that does not exist has the kind `"other"` and the title `Tried to use a tool`.
 
 `Source`: `n`, `kind` (`"web"` or `"file"`), `title`, `read` (the model got its text) and `cited`
-(the finished reply contains `[n]`); for the web `url` and `site`; for a file `fileId`, `where`
+(the finished reply contains `[n]`); for the web `url`, `site` and `found` (a public search or news feed gave the
+address; only then may Oracle ask a search service for a page it can't read itself); for a file `fileId`, `where`
 (`"page 3"`, `"sheet Costs"`) and `quote` (the first 200 characters of the passage).
 
 Tool result texts (page text, passages) and screenshots are not part of a message.

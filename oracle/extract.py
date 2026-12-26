@@ -81,6 +81,8 @@ PHOTO = "photo"  # the one kind that gives a picture instead of text (photo_in_c
 PHOTO_SIDE = 1600  # pixels of the longer side, as in the apps (MAX_SIDE in ui/composer.js)
 PHOTO_PIXELS = 120_000_000  # a 48-megapixel iPhone photo and a long panorama fit
 PHOTO_SECONDS = 40.0
+# Only these: Pillow would start another program (Ghostscript) for an EPS file named .heic.
+PHOTO_FORMATS = ("HEIF", "AVIF", "TIFF", "BMP", "JPEG", "MPO", "PNG", "WEBP", "GIF")
 
 KINDS = ("pdf", "docx", "pptx", "xlsx", "epub", "html", "text")  # what extract_file can read
 
@@ -1098,7 +1100,8 @@ def _photo(path: Path) -> str:
         pi_heif.register_heif_opener()
     Image.MAX_IMAGE_PIXELS = PHOTO_PIXELS // 2  # (Pillow refuses twice this number)
     try:
-        with Image.open(path) as opened:
+        Image.init()  # (Pillow fails on a name it doesn't know: HEIF without pi-heif)
+        with Image.open(path, formats=[f for f in PHOTO_FORMATS if f in Image.OPEN]) as opened:
             opened.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))
             picture = ImageOps.exif_transpose(opened)
     except Image.DecompressionBombError:

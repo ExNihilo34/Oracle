@@ -460,3 +460,15 @@ def test_the_second_pass_shares_the_deadline(slow_parser) -> None:
     assert slow_parser.fed == 2
     with pytest.raises(TimeoutError):
         extract(html, deadline=time.monotonic() + 0.05)
+
+
+@pytest.mark.parametrize("filler", [" ", "\t", " \t", "\n", "\n ", " \n", "\xa0", "&nbsp;", "<br>", " <br>", "- ", "#", "<p> ", "\u200b"])
+def test_a_page_of_nothing_but_spaces_is_no_trap(filler: str) -> None:
+    """200,000 spaces once held up all of Oracle for 36 seconds, growing with the square of the
+    size: patterns that start again at every space of a long run."""
+    many = filler * (200_000 // len(filler))
+    started = time.process_time()
+    clean_text("a" + many + "b")
+    for page in (f"<p>a{many}b</p>", f"<pre>a{many}b</pre>", f"<ul><li>a{many}b</ul>"):
+        extract(page)
+    assert time.process_time() - started < 6

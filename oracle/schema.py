@@ -400,6 +400,8 @@ class Source(TypedDict, total=False):
     site: str  # web only: the host without "www."
     read: bool  # the model got its text: read_page opened it, or a file passage was handed over
     cited: bool  # set by the PC when the reply is finished: the text contains [n]
+    found: bool  # web only: a public search or news feed gave this address, so it holds nothing of the
+    #              user's. Without it, read_page never names the address to a search service.
     fileId: str  # file only
     where: str  # file only: "page 3", "slide 2", "sheet Costs", a heading
     quote: str  # file only: the first 200 characters of the passage

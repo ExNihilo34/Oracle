@@ -673,11 +673,11 @@ async def test_the_search_result_text_is_exact() -> None:
     assert result.summary == "3 results · DuckDuckGo"
     assert result.sources == [
         {"n": 1, "kind": "web", "title": "llama-server router mode explained",
-         "url": "https://example.org/blog/router-mode", "site": "example.org", "read": False},
+         "url": "https://example.org/blog/router-mode", "site": "example.org", "read": False, "found": True},
         {"n": 2, "kind": "web", "title": "Server documentation", "url": "https://docs.example.net/server",
-         "site": "docs.example.net", "read": False},
+         "site": "docs.example.net", "read": False, "found": True},
         {"n": 3, "kind": "web", "title": "Router mode: questions & answers",
-         "url": "https://forum.example.com/t/123?page=2", "site": "forum.example.com", "read": False},
+         "url": "https://forum.example.com/t/123?page=2", "site": "forum.example.com", "read": False, "found": True},
     ]
     assert search.calls == [{"query": "llama.cpp router mode", "count": 5, "lang": "en"}]
 

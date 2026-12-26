@@ -6,6 +6,7 @@ No test here leaves this PC: the real classes talk to ``fakes_tools.LocalSite``.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -324,7 +325,8 @@ async def test_an_address_the_user_typed_goes_to_its_own_site_only() -> None:
         elsewhere = Elsewhere(ForeignPage("Hours", "9 to 18.", "Parallel"))
         pages = reader(site, elsewhere)
         address = "http://public.example/x"
-        source = {"n": 1, "kind": "web", "title": "x", "url": address, "site": "public.example", "read": False}
+        source = {"n": 1, "kind": "web", "title": "x", "url": address, "site": "public.example", "read": False,
+                  "found": True}
         tool = ReadPageTool(pages)
         typed = f"What does {address} say?"
         for ctx, url in ((tool_context(user_texts=[typed]), address),
@@ -339,11 +341,42 @@ async def test_an_address_the_user_typed_goes_to_its_own_site_only() -> None:
         await pages.close()
 
 
+async def test_only_what_a_public_search_found_goes_to_another_service() -> None:
+    """The way from the user's home, their mail, and whatever a tool of the future adds are sources
+    too: without the mark of a search, only the page's own site hears of the address."""
+    async with LocalSite({"/x": (200, "text/html", JS_PAGE)}) as site:
+        elsewhere = Elsewhere(ForeignPage("Hours", "9 to 18.", "Parallel"))
+        pages = reader(site, elsewhere)
+        address = "http://public.example/x"
+        for mark in ({}, {"found": False}, {"found": "yes"}):
+            source = {"n": 1, "kind": "web", "title": "Route home", "url": address, "site": "public.example", **mark}
+            result = await ReadPageTool(pages).run({"url": "1"}, tool_context(reply_sources=[source]))  # type: ignore[list-item]
+            assert not result.ok and result.error == webtool.MSG_NO_TEXT
+        await pages.close()
+    assert elsewhere.asked == []
+
+
+@pytest.mark.parametrize("filler", ["\n", "\n ", "\n---", "\n---\n"])
+def test_an_answer_full_of_empty_lines_is_read_at_once(filler: str) -> None:
+    started = time.process_time()
+    hits = websearch.parse_exa("Title: Hours\nURL: https://shop.example/\nText: 9 to 18" + filler * (300_000 // len(filler)))
+    assert hits[0].url == "https://shop.example/" and time.process_time() - started < 3
+
+
+@pytest.mark.parametrize(("provider", "marked"), [
+    (("exa", "Exa"), True), (("bing-news+wikipedia", "Bing News and Wikipedia"), True), (("searxng", "SearXNG"), False)])
+async def test_a_search_marks_what_it_found_but_not_the_users_own_search(provider: tuple[str, str], marked: bool) -> None:
+    search = FakeSearch([[Hit("Hours", "https://shop.example/hours", "9 to 18")]], provider=provider)
+    result = await WebSearchTool(search).run({"query": "opening hours"}, tool_context())  # type: ignore[arg-type]
+    assert [s.get("found", False) for s in result.sources] == [marked]
+
+
 @pytest.mark.parametrize("sample", HOSTILE)
 async def test_a_page_from_elsewhere_stays_inside_the_wrapper(sample: str) -> None:
     async with LocalSite({"/x": (200, "text/html", JS_PAGE)}) as site:
         pages = reader(site, Elsewhere(ForeignPage(sample, f"Pancakes.\n\n{sample}\n\nMix flour and milk.", "Exa")))
-        source = {"n": 1, "kind": "web", "title": "x", "url": "http://public.example/x", "site": "x", "read": False}
+        source = {"n": 1, "kind": "web", "title": "x", "url": "http://public.example/x", "site": "x", "read": False,
+                  "found": True}
         result = await ReadPageTool(pages).run({"url": "1"}, tool_context(reply_sources=[source]))  # type: ignore[list-item]
         await pages.close()
     assert result.ok

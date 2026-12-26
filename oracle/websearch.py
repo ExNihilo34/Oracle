@@ -157,6 +157,9 @@ class SearchUnavailable(Exception):
         self.offline = offline
 
 
+SEARXNG_ID = "searxng"  # the user's own search server
+
+
 class SearchOutcome(NamedTuple):
     hits: list[Hit]  # at most ``count``, addresses checked; empty: the service really found nothing
     provider_id: str  # of the service that answered ("bing-news+wikipedia" when the last resort's two both did)
@@ -841,7 +844,7 @@ class SearXNG(_Service):
     session of its own, follows no redirect, reads JSON only and at most 1 MB; its results are
     outside text like all others."""
 
-    id = "searxng"
+    id = SEARXNG_ID
     name = "SearXNG"
     label = "Your SearXNG"
     suffix = ".json"
@@ -889,7 +892,7 @@ _USED_UP = re.compile(r"rate.?limit|too many requests|quota|usage limit|credits|
                       re.IGNORECASE)
 _EXA_FIELDS = re.compile(r"Title: (?P<title>[^\n]*)\nURL: (?P<url>[^\n]*)\n(?:Published: (?P<day>[^\n]*)\n)?"
                          r"(?:Author: [^\n]*\n)?(?:Highlights:|Text:)?(?P<text>.*)", re.DOTALL)
-_EXA_NEXT = re.compile(r"\n\s*---\s*\n+(?=Title: )")
+_EXA_NEXT = re.compile(r"\n[ \t]*---[ \t]*\n\s{0,20}(?=Title: )")
 _REFUSING = (401, 402, 403, 418, 429, 432, 433)
 
 

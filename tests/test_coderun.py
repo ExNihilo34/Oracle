@@ -71,7 +71,7 @@ async def test_files_the_program_makes_land_in_the_working_folder_and_are_told(t
 
 async def test_a_program_that_runs_too_long_is_stopped_and_what_it_printed_is_kept(tmp_path: Path) -> None:
     code = "import time\nopen('started.txt', 'w').close()\nprint('step 1 done')\ntime.sleep(60)\nprint('never')"
-    result = await _run(code, tmp_path, timeout=8)
+    result = await _run(code, tmp_path, timeout=20)  # (a busy computer needs seconds to start the program)
     assert result.timed_out and not result.ok and result.output == "step 1 done\n"
     assert result.files == ["started.txt"] and _left_over(tmp_path) == []
 

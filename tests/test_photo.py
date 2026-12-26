@@ -44,7 +44,8 @@ async def test_a_large_picture_is_made_smaller_in_a_program_of_its_own():
     assert picture.size == (1600, 800)
 
 
-def test_a_photo_stands_upright_and_see_through_parts_are_white(tmp_path):
+def test_a_photo_stands_upright_and_see_through_parts_are_white(tmp_path, monkeypatch):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)  # (put back: this runs in the tests' own process)
     exif = Image.Exif()
     exif[0x0112] = 6  # taken upright: the camera stores it lying on its side
     source = tmp_path / "photo"
@@ -60,11 +61,23 @@ async def test_what_is_no_picture_gets_a_plain_sentence():
 
 
 def test_a_picture_with_too_many_pixels_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)
     monkeypatch.setattr(extract, "PHOTO_PIXELS", 1000)
     source = tmp_path / "photo"
     source.write_bytes(_bytes(Image.new("RGB", (100, 100), "red")))
     found = extract.extract_file(source, extract.PHOTO)
     assert (found.status, found.note) == ("failed", extract.MSG_PHOTO_HUGE)
+
+
+def test_no_other_program_reads_a_file_that_only_calls_itself_a_photo(tmp_path, monkeypatch):
+    """Pillow hands EPS to Ghostscript when that is installed; the name .heic must not lead there."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)
+    source = tmp_path / "photo"
+    source.write_bytes(_bytes(Image.new("RGB", (20, 20), "red"), "EPS"))
+    from PIL import EpsImagePlugin
+    monkeypatch.setattr(EpsImagePlugin, "Ghostscript", lambda *a, **k: pytest.fail("Ghostscript was started"))
+    found = extract.extract_file(source, extract.PHOTO)
+    assert (found.status, found.note) == ("failed", extract.MSG_PHOTO)
 
 
 def test_a_photo_is_still_no_project_file():
