@@ -4160,6 +4160,9 @@ class App:
     # ------------------------------------------------------------------
 
     async def chats(self) -> list[ChatSummary]:
+        for old in self.chat_store.stale_temporary(TEMPORARY_SECONDS):  # (their page was closed)
+            with contextlib.suppress(NotFound):
+                await self.delete_chat(old)
         out = self.chat_store.list()
         for c in out:
             c["generating"] = self.chat_manager.generating(c["id"])
@@ -4260,9 +4263,6 @@ class App:
             system_prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
         chat = self.chat_store.create(title or "", system_prompt or "", project_id=project_id or "",
                                       tools=switches, by=by, temporary=temporary)
-        for old in self.chat_store.stale_temporary(TEMPORARY_SECONDS) if temporary else ():
-            with contextlib.suppress(NotFound):
-                await self.delete_chat(old)
         if switches is None and isinstance(tools, dict) and self.config.get()["settings"].get("webSearchDefault") is True:
             chat = await self.chat_store.update_async(chat["id"], tools={"web": True}, by="pc")
         settings = self.config.get()["settings"]

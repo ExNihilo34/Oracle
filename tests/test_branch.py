@@ -120,3 +120,14 @@ async def test_the_app_keeps_nothing_of_a_temporary_chat(make_app, monkeypatch):
     await app._seal_reply(app.chat_store.get(chat["id"]), msg)
     assert "artifacts" not in msg
     assert "temporary" not in await app.keep_chat(chat["id"]) and len(await app.chats()) == 1
+
+
+async def test_a_temporary_chat_whose_page_was_closed_goes_after_a_day(make_app, monkeypatch):  # noqa: F811
+    app = (await make_app()).app
+    chat = await app.create_chat(temporary=True)
+    await app.chats()
+    assert app.chat_store.get(chat["id"])
+    monkeypatch.setattr("oracle.app.TEMPORARY_SECONDS", -5.0)
+    assert await app.chats() == []
+    with pytest.raises(NotFound):
+        app.chat_store.get(chat["id"])

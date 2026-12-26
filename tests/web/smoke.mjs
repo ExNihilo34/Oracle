@@ -3189,6 +3189,8 @@ async function tools(browser, base, P) {
     } else {
       assert(await focusIs(page, '.tools-menu [data-focus-key="tool-pictures"]'), 'the menu did not open at "Add pictures"');
       await page.keyboard.press('ArrowDown');
+      assert(await focusIs(page, '.tools-menu [data-focus-key="tool-text"]'), 'Arrow Down did not reach "Add the text of a file"');
+      await page.keyboard.press('ArrowDown');
       assert(await focusIs(page, '.tools-menu [data-focus-key="tool-web"]'), 'Arrow Down did not reach "Web search"');
       await page.keyboard.press('Space');
     }
