@@ -565,6 +565,7 @@ class _Walk:
         self.hidden: list[Path] = []
         self.copied: list[Path] = []  # programs that are only copied or moved
         self.missing = False  # a program is started that isn't there yet
+        self.aside: set[Path] = set()  # installed programs that only the shell's own settings lead to (``/usr/bin/lesspipe``)
         self.ours: list[Path] = []  # folders among the libraries that were made on this computer
         self.ends = time.monotonic() + SECONDS
 
@@ -998,8 +999,11 @@ class _Walk:
         if kind in PYTHON:
             self.python(body, home, roots, full)
         elif kind in SHELL or path.name in ("Makefile", "Dockerfile"):
-            self.line(body, [home, *([home.parent] if ".." in body else []), self.base], full and kind in SHELL,
-                      sure=not (path.name.lower() in _SHELL_SETTINGS and home == Path.home()))
+            aside = path in self.aside or (path.name.lower() in _SHELL_SETTINGS and home == Path.home())
+            before = {given[0] for given in self.todo}
+            self.line(body, [home, *([home.parent] if ".." in body else []), self.base], full and kind in SHELL, sure=not aside)
+            if aside:  # (what the line names itself is in the list already, and stays what it is)
+                self.aside |= {given[0] for given in self.todo if _installed(given[0])} - before
         elif kind in WEB:
             self.web(body, home)
         elif kind in OTHER:

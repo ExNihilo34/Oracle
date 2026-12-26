@@ -731,6 +731,32 @@ def test_the_settings_of_the_shell_say_nothing_about_the_project(tmp_path: Path,
     assert r.command("source ./set.sh", here) == "money"
 
 
+def test_an_installed_program_in_the_settings_of_the_shell_says_nothing_either(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Ubuntu's ~/.bashrc names /usr/bin/lesspipe, a script that can start what it is given."""
+    here = str(put(tmp_path / "p", {**GARDEN, **STAND_IN}))
+    riddle = """#!/bin/sh
+USERFILTER=~/.lessfilter
+"$USERFILTER" "$1" && exit 0
+case `echo "$1" | tr '[:upper:]' '[:lower:]'` in
+    *.a) if [ -x "`which ar`" ]; then ar tv "$1"; fi ;;
+    *) FULLPATH=`cd \\`dirname $0\\`;pwd`/$BASENAME; rm -f $TMPFILE ;;
+esac
+eval "$x"
+"""
+    folder = (tmp_path / "tools").as_posix()
+    tools = put(tmp_path / "tools", {"lesspipe": f"{riddle}{folder}/more\n", "more": riddle, "bad": f"#!/bin/sh\npython {folder}/larkbot.py\n", "larkbot.py": STAND_IN["larkbot.py"]})
+    pipe = (tools / "lesspipe").as_posix()
+    own_home(tmp_path, monkeypatch, f'[ -x {pipe} ] && eval "$(SHELL=/bin/sh {pipe})"\n')
+    assert r.command("source ~/.bashrc", here) == "money"  # (a script that nobody installed is a riddle)
+    before = starts._installed
+    monkeypatch.setattr(starts, "_installed", lambda path: str(path).replace("\\", "/").startswith(tools.as_posix()) or before(path))
+    assert r.command("source ~/.bashrc", here) == ""
+    # The same script, when the line itself starts it, and one that starts a trading program.
+    assert [r.command(line, here) for line in (pipe, f"source ~/.bashrc; {pipe}", f"{pipe}; source ~/.bashrc")] == ["money"] * 3
+    own_home(tmp_path, monkeypatch, (tools / "bad").as_posix() + "\n")
+    assert r.command("source ~/.bashrc", here) == "money"
+
+
 def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     own_home(tmp_path, monkeypatch)
     plain, mixed = str(put(tmp_path / "plain", GARDEN)), str(put(tmp_path / "mixed", {**GARDEN, **STAND_IN}))
