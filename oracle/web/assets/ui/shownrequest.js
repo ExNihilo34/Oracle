@@ -118,3 +118,46 @@ export function shownRequest(raw) {
 
 /** One line of a request (a step's detail or question) with keys covered and unseen characters written out. */
 export const shownLine = (raw) => shownRequest(raw).text;
+
+/** What stands in a reply for a covered key or password. */
+export const DOTS = '••••••••';
+// The end of a reply that is still being written: letters that may grow into a key wait until it is clear.
+const GROWING = new RegExp(`(?:(?<![A-Za-z0-9_-])(?:sk?|sk-[A-Za-z0-9_-]*|gh?|gh[pousr]|gh[pousr]_[A-Za-z0-9]*|git?|gith|githu|github|github_|github_p|github_pa|github_pat|github_pat_[A-Za-z0-9_]*|AK?|AKI|AKIA[0-9A-Z]*)|\\bbearer\\s+[A-Za-z0-9._~+/=-]*|${FIELD}(?:"[^"\\r\\n]*|'[^'\\r\\n]*|[${WORD}]*)|-----[A-Z ]*)$`, 'iu');
+
+/**
+ * A reply with its keys and passwords covered (Oracle 3.10): {text, count}. live: it is still being
+ * written, so an end that may become one is held back. Only what is drawn changes, never the chat.
+ */
+export function coverReply(raw, live = false) {
+  let text = typeof raw === 'string' ? raw : '';
+  const values = secretValues(text);
+  if (live) {
+    const tail = GROWING.exec(text.slice(-600));
+    const cut = tail ? Math.max(0, text.length - 600) + tail.index : text.length;
+    if (cut < text.length && !values.some((v) => v.end > cut)) text = text.slice(0, cut);
+  }
+  if (!values.length) return { text, count: 0 };
+  let out = '';
+  let at = 0;
+  for (const v of values) {
+    out += text.slice(at, v.start) + DOTS;
+    at = v.end;
+  }
+  return { text: out + text.slice(at), count: values.length };
+}
+
+/** {href, host} of an address outside Oracle, or null (a part of this page, mail, a file of Oracle's). */
+export function outside(raw, here = globalThis.location?.origin) {
+  let url;
+  try { url = new URL(raw); } catch { return null; }
+  if (!/^https?:$/.test(url.protocol) || url.origin === here) return null;
+  return { href: url.href, host: url.host };
+}
+
+/** What deserves a warning about an address, or ''. */
+export function doubt({ href, host }) {
+  if (/(?:^|\.)xn--/.test(host)) return 'The name uses letters that can look like others. Check that it is the site you mean.';
+  if (new URL(href).username) return 'The part before the @ is not the site. It really goes to the name shown above.';
+  if (/^(?:[\d.]+|\[.*\])(?::\d+)?$/.test(host)) return 'This is a bare number, not the name of a site.';
+  return href.startsWith('http:') ? 'This connection is not encrypted.' : '';
+}

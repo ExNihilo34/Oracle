@@ -1106,7 +1106,11 @@ The owner wants the classic look, so everything new sits in a menu, a dialog or 
   characters are written out as `⟦U+…⟧`, and a covered part that could be a command must be shown before
   Allow works. `steps.js` draws it.
 * `speed.js`: the rows in a model's settings. `documents.js`: all artifacts, from the quick jump.
-  `textfile.js` (no DOM): a file's words for the message. `draftpics.js`: draft pictures, in IndexedDB.
+* `coverReply` (`shownrequest.js`) covers keys in a reply before it is drawn, also while it is written (an end that
+  may become a key waits); `replyText` in `chat.js` is what Copy and Read aloud use. The chat itself is unchanged.
+* `linkcheck.js`: every link in a reply opens through `openChecked`. `separatesearch.js`: a search outside every
+  chat. `serverstart.js`: the always-on Mac's row in Settings → Machines.
+* `textfile.js` (no DOM): a file's words for the message. `draftpics.js`: draft pictures, in IndexedDB.
 * `frame` in `app.js` is what the quick jump and the shortcuts share. `composer.has(part)` and `press(part)` use
   the message box's own buttons. Ctrl+Shift+Y puts the keyboard on the text of the question or on "Don't
   allow", never on a button that allows.

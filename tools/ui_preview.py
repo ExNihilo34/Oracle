@@ -527,6 +527,8 @@ def rename(folder: str) -> int:
 
 if __name__ == "__main__":
     print(rename("."), "photos renamed")"""
+KEY_REPLY = ("Put this in the settings file:\n\n```ini\napi_key = \"" + "sk-" + "demo0key1" * 3 + "\"\nregion = \"west\"\n```\n\n"
+             "The steps are in [the guide](https://docs.example.com/setup).\n")
 ARTIFACT_CODE_REPLY = ("This script renames every photo in a folder to the date it was taken.\n\n"
                        "Artifact: rename_photos.py\n```python\n" + ARTIFACT_CODE + "\n```\n\nRun it inside the folder with "
                        "`python rename_photos.py`.")
@@ -2908,7 +2910,7 @@ class MachinesFake:
                                 "ramBytes": 32 << 30},
                      "lending": self.settings.get("lendMachine") is True, "lendingError": "",
                      "usedBy": list(self.machine_used_by), "port": 8486,
-                     "addresses": ["192.168.1.20"] if from_pc else [], "cacheBytes": self.machine_cache,
+                     "addresses": ["192.168.1.20"] if from_pc else [], "cacheBytes": self.machine_cache, "serverStart": from_pc,
                      "canLendMemory": True, "lendMemory": self.settings.get("lendMemory") is True,
                      "ramBytes": 32 << 30},
             "machines": copy.deepcopy(self.machine_list),
@@ -3104,7 +3106,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
                          "monitor", "reach", "live", "google", "approvals", "commands", "branch", "temporary",
-                         "speed"]  # see /__preview/features
+                         "speed", "separateSearch"]  # see /__preview/features
         # Oracle 3.8: Ask, Auto or Bypass, with the real rules (oracle.autopilot, oracle.risks).
         self.approvals = "ask"
         self.always_ask = ""
@@ -4173,6 +4175,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
                 text = ARTIFACT_SVG_REPLY
             elif "artifact" in prompt:
                 text = ARTIFACT_PAGE_REPLY
+            elif "sample key" in prompt:  # (Oracle 3.10: covered keys and the link check)
+                text = KEY_REPLY
             elif "nested quote" in prompt:
                 text = DEEP_QUOTE_REPLY
             elif "cut off" in prompt:
@@ -6116,6 +6120,30 @@ def create_app(fake: Fake) -> web.Application:
     async def web_status(_r):
         return web.json_response({"enabled": fake.settings["webSearch"] is True,
                                   **web_providers(fake.web_state, fake.settings["searxngUrl"])})
+
+    # Oracle 3.10: the separate search, and how the always-on Mac starts.
+    @routes.post("/api/web/search")
+    async def web_search(request):
+        query = (await request.json()).get("query", "")
+        hits = [] if query == "nothing" else [
+            {"title": f"All about {query}", "url": "https://example.com/about", "site": "example.com", "snippet": "A page the search found."},
+            {"title": "An odd one", "url": "http://203.0.113.7/x", "site": "203.0.113.7", "snippet": ""}]
+        return web.json_response({"results": hits, "provider": "Startpage", "limited": False})
+
+    start_mode = {"mode": "interactive"}
+
+    def start_out() -> web.Response:
+        return web.json_response({"mode": start_mode["mode"], "keepAwake": True, "startAtLogin": True,
+                                  "openChatOnStartup": start_mode["mode"] == "interactive"})
+
+    @routes.get("/api/server-start/state")
+    async def server_start(_r):
+        return start_out()
+
+    @routes.post("/api/server-start")
+    async def set_server_start(request):
+        start_mode["mode"] = (await request.json())["mode"]
+        return start_out()
 
     @routes.post("/api/web/test")
     async def web_test(request):

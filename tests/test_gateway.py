@@ -2830,7 +2830,8 @@ async def test_status_lists_what_this_oracle_can_do(client, backend):
     st = await (await client.get("/api/status", headers=local(client))).json()
     assert st["features"] == ["tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads",
                               "appUpdate", "voice", "talk", "messages", "council", "context", "folders", "ownTools",
-                              "lessons", "live", "google", "approvals", "commands", "branch", "temporary", "speed"]
+                              "lessons", "live", "google", "approvals", "commands", "branch", "temporary", "speed",
+                              "separateSearch"]
     assert st["screen"]["enabled"] is False and st["screen"]["active"] is False
     backend.features = []
     assert (await (await client.get("/api/status", headers=local(client))).json())["features"] == []
@@ -3610,6 +3611,27 @@ async def test_web_status_is_for_everyone_and_the_test_for_the_pc(client, backen
     r = await client.post("/api/web/test", json={}, headers=bearer(token))
     assert r.status == 403 and (await r.json())["error"] == "Web search can only be tested on the PC itself."
     assert len(backend.called("web_test")) == 1
+
+
+async def test_the_separate_search_is_for_everyone_and_takes_a_short_query(client, backend):
+    token, _ = await paired(client)
+    for headers in (local(client), bearer(token)):
+        r = await client.post("/api/web/search", json={"query": "  high \n tide "}, headers=headers)
+        assert r.status == 200 and (await r.json())["results"][0]["site"] == "example.com"
+    assert (await client.post("/api/web/search", json={"query": "x"})).status in (401, 403)  # nobody signed in
+    for bad in ({}, {"query": "  "}, {"query": 5}, {"query": "x" * 151}):
+        assert (await client.post("/api/web/search", json=bad, headers=local(client))).status == 400
+    assert [c[0] for c in backend.called("web_search")] == ["high tide", "high tide"]
+
+
+async def test_how_the_always_on_mac_starts_is_for_the_pc(client, backend):
+    token, _ = await paired(client)
+    assert (await client.get("/api/server-start/state", headers=bearer(token))).status == 403
+    assert (await client.post("/api/server-start", json={"mode": "server"}, headers=bearer(token))).status == 403
+    assert (await client.post("/api/server-start", json={"mode": "status"}, headers=local(client))).status == 400
+    assert (await (await client.get("/api/server-start/state", headers=local(client))).json())["mode"] == "interactive"
+    r = await client.post("/api/server-start", json={"mode": "server"}, headers=local(client))
+    assert r.status == 200 and [c[0] for c in backend.called("server_start")] == ["status", "server"]
 
 
 # -- live information (Oracle 3.4) ------------------------------------------------------------

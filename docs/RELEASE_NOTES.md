@@ -9,6 +9,10 @@
 * **The native app stays.** It isn't removed or changed, works on the same chats, and has its own shortcut in
   the Start menu: **Oracle native app**. If you point "Oracle" back at it, updates leave it that way.
 
+* **Oracle keeps its own icon in the taskbar.** Its window counted as Microsoft Edge, so a pin turned into Edge's.
+  Now it has Oracle's name and icon, and its pin starts Oracle. If an old pin shows Edge, unpin it and pin
+  Oracle once more.
+
 ## New in the classic Oracle
 
 * **Temporary chats.** **+ → Temporary chat** on a new chat: it isn't saved, nothing in it is remembered, and it
@@ -22,6 +26,12 @@
   permissions, voice, thinking, the Council, the Monitor and **All documents**, a list of everything replies made.
 * **New shortcuts:** Ctrl+Shift+Y goes to the question that waits for you, Ctrl+Shift+A opens permissions,
   Ctrl+Shift+D types by voice, Ctrl+Shift+L starts a conversation and Ctrl+J shows the Monitor.
+
+* **Keys and passwords in replies are covered**, with **Show** below the reply. Copy leaves them covered too.
+* **Links in replies show where they really go** before they open. **Always open this site** skips that for a site.
+* **Separate search** (Ctrl+K) looks something up without a model and outside your chats, also while Oracle works.
+* **How your always-on Mac starts Oracle** (**Settings → Machines**), if one was set up in the native app: with the
+  chat window, or as a server without it.
 
 ## Permission questions
 

@@ -69,6 +69,7 @@ PROBE_TIMEOUT = 2.0  # seconds to wait for whatever holds Oracle's port to say w
 # the "keepAwake" setting is off or the PC runs on battery, while remote access is on or it lends
 # itself to the user's other machines (see winsys.KeepAwake).
 KEEP_AWAKE_CHECK_SECONDS = 5.0
+TASKBAR_CHECK_SECONDS = 3.0  # how soon a window opened by something else gets Oracle's icon
 KEEP_AWAKE_REASON = "Oracle is answering, or can be reached from your other devices"
 
 
@@ -475,14 +476,31 @@ class Runner:
         elif self._should_open_window() and not await self._window_came_back():
             await asyncio.to_thread(self.open_ui, "")
         awake = asyncio.ensure_future(self._keep_awake_loop())
+        icon = asyncio.ensure_future(self._taskbar_loop())
         try:
             await self.app.quit_event.wait()
         finally:
             log.info("Oracle is shutting down")
             self._quit_asked.set()  # (the app can end by itself, for an update)
             awake.cancel()
-            await asyncio.wait({awake})
+            icon.cancel()
+            await asyncio.wait({awake, icon})
             await self.app.stop()
+
+    async def _taskbar_loop(self) -> None:
+        """Keep Oracle's own icon on its windows in the Windows taskbar (oracle/taskbar.py): also on
+        one that Edge or a second start of Oracle opened."""
+        from oracle import taskbar
+
+        if taskbar.installed() is None:
+            return
+        try:
+            await asyncio.to_thread(taskbar.mark_shortcuts)
+            while True:
+                await asyncio.to_thread(taskbar.claim)
+                await asyncio.sleep(TASKBAR_CHECK_SECONDS)
+        except Exception:  # noqa: BLE001 - only an icon
+            log.warning("could not set the taskbar icon", exc_info=True)
 
     async def _keep_awake_loop(self) -> None:
         """Keep the PC awake while it is needed (wants_awake), checked every few seconds."""
@@ -544,6 +562,11 @@ class Runner:
             winsys.open_ui(url, as_app=cfg["settings"].get("openAs", "app") == "app")
         except Exception:  # noqa: BLE001
             log.exception("could not open the chat window")
+            return
+        from oracle import taskbar
+
+        if taskbar.installed() is not None:
+            threading.Thread(target=taskbar.claim_new, name="oracle-taskbar", daemon=True).start()
 
     def pair(self) -> None:
         """The tray's "Connect iPhone…". Normally opens Settings → Connect iPhone, which

@@ -62,8 +62,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 [Icons]
 ; "Oracle" may already open something else, which an update leaves as it is. The one exception is the
 ; native Oracle for Windows app, once: see OneOracle in [Code].
-Name: "{userprograms}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; Check: ShortcutIsFree('{userprograms}\Oracle.lnk')
-Name: "{userdesktop}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; Tasks: desktopicon; Check: ShortcutIsFree('{userdesktop}\Oracle.lnk')
+Name: "{userprograms}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; AppUserModelID: "ExNihilo34.Oracle"; Check: ShortcutIsFree('{userprograms}\Oracle.lnk')
+Name: "{userdesktop}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; AppUserModelID: "ExNihilo34.Oracle"; Tasks: desktopicon; Check: ShortcutIsFree('{userdesktop}\Oracle.lnk')
 
 [Registry]
 ; Oracle registers "start with Windows" itself (Settings → General). Remove it on uninstall.

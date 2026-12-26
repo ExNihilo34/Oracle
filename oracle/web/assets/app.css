@@ -3633,3 +3633,19 @@ p.wf-path { margin: 0 0 var(--s3); }
   .wf-choice:hover { background: var(--hover); }
   .wf-choice[aria-checked="true"]:hover { background: var(--accent-subtle); }
 }
+
+/* Covered keys, the link check and the separate search (Oracle 3.10) */
+.msg-keys { display: flex; gap: var(--s2); align-items: baseline; margin-top: var(--s2); font-size: var(--fs-13); color: var(--text-secondary); }
+.msg-keys[hidden] { display: none; }
+.link-check .link-check-host { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.link-check .link-check-address { font-family: var(--font-mono); font-size: var(--fs-13); overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
+.link-check .link-check-warning { color: var(--warning); }
+.link-check .dialog-actions { flex-wrap: wrap; }
+.sep-search-row { display: flex; gap: var(--s2); }
+.sep-search-row .input { flex: 1; min-width: 0; }
+.sep-search .sep-search-line { margin: var(--s2) 0; }
+.sep-search-results { max-height: 50vh; overflow-y: auto; }
+.sep-search-hit { padding: var(--s2) 0; overflow-wrap: anywhere; }
+.sep-search-hit p { margin: 2px 0 0; font-size: var(--fs-13); color: var(--text-secondary); }
+.sep-search-site { display: flex; gap: 6px; align-items: center; font-size: var(--fs-13); color: var(--text-secondary); }
+.server-start-buttons { display: flex; flex-wrap: wrap; gap: var(--s2); }

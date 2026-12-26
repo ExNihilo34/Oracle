@@ -191,6 +191,7 @@ MSG_PC_ONLY_REMOTE = "For your security, remote access can only be changed on th
 MSG_PC_ONLY_MACHINES = ("For your security, machines can only be added, removed or switched on and off on the "
                         "machine itself.")
 MAX_MACHINE_ADDRESS = 300
+MAX_WEB_QUERY = 150  # characters of a separate search
 MSG_REMOTE_RESOLVE = ("“resolve” must be “replace” (with the “target” the status shows) or “keep-both” "
                       "(without a target), and “mode” must be “tailscale”.")
 REMOTE_TARGET_MAX = 300  # characters of a "replace" target (the status never shows more than 200)
@@ -2074,6 +2075,25 @@ class _Api:
     async def web_status(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.web_status())
 
+    async def web_search(self, request: web.Request) -> web.Response:
+        """Oracle 3.10: the separate search, {"query"}. Nothing of it is kept or logged."""
+        body = await read_json_object(request, MAX_JSON_BODY)
+        query = " ".join((_opt_str(body, "query", MAX_WEB_QUERY) or "").split())
+        if not query:
+            raise UserError("Type what to search for.", 400)
+        return json_response(await self.backend.web_search(query))
+
+    async def server_start(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_MACHINES)
+        return json_response(await self.backend.server_start("status"))
+
+    async def set_server_start(self, request: web.Request) -> web.Response:
+        _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_MACHINES)
+        mode = (await read_json_object(request, MAX_JSON_BODY)).get("mode")
+        if mode not in ("server", "interactive"):
+            raise UserError("“mode” must be “server” or “interactive”.", 400)
+        return json_response(await self.backend.server_start(mode))
+
     async def web_test(self, request: web.Request) -> web.Response:
         # A live query to every search service, with the PC's address: the owner's own decision.
         _require_pc(request[AUTH_RESULT], MSG_PC_ONLY_WEB_TEST)
@@ -2549,6 +2569,9 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
 
     r.add_get("/api/web/status", api.web_status)
     r.add_post("/api/web/test", api.web_test)
+    r.add_post("/api/web/search", api.web_search)
+    r.add_get("/api/server-start/state", api.server_start)
+    r.add_post("/api/server-start", api.set_server_start)
     r.add_get("/api/live/status", api.live_status)
     r.add_post("/api/live/locate", api.live_locate)
     r.add_get("/api/google/status", api.google_status)

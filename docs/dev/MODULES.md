@@ -1795,6 +1795,20 @@ it wrote none, cut off and not valid JSON when `finishReason` is `"length"`. `op
 `tools`, `tool_choice`, `parallel_tool_calls`, `max_tokens`, `chat_template_kwargs` and so on through.
 None of `props`, `tokenize` and `count_tokens` loads a model.
 
+## oracle/taskbar.py  (3.10)
+
+The chat window is Edge's (`winsys.open_ui`), so the taskbar took it for Edge. `claim()` gives Edge's windows of
+this Oracle (their own ID names 127.0.0.1 and the title is Oracle's) the ID `APP_ID` and what a pin starts, shows
+and is called; `claim_new()` does it right after a window opened, and `Runtime._taskbar_loop` every 3 seconds.
+`mark_shortcuts()` gives "Oracle" shortcuts of this Oracle.exe the same ID, as the installer does
+(`AppUserModelID`), so the window sits on its pin. Only in the built Windows app.
+
+## oracle/serverstart.py  (3.10)
+
+`ask("status"|"server"|"interactive")`: how the user's always-on Mac starts Oracle, through the native app's
+helper there and Windows' own ssh.exe. Fixed commands, a private address from the native app's profile, no
+question from SSH, nothing logged. `App.server_start`, `/api/server-start`.
+
 ## oracle/speed.py  (3.10)
 
 The four speed modes of a model (`ModelSettings.speed`) as llama.cpp arguments, which of them a build has

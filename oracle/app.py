@@ -61,12 +61,14 @@ from oracle import selfupdate
 from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
 from oracle import speech as speech_mod
+from oracle import serverstart
 from oracle import speed as speed_mod
 from oracle import split as split_mod
 from oracle import sync as sync_mod
 from oracle import sharedfolder as shared_mod
 from oracle import voice as voice_mod
-from oracle import websearch
+from oracle import netguard, websearch
+from oracle.tools import web as web_tools
 from oracle import workfolders as folders_mod
 from oracle import extract as extract_mod
 from oracle.config import (
@@ -295,6 +297,7 @@ _MODEL_SETTINGS_KEYS = {
     "presencePenalty", "vision", "systemPrompt", "placement", "speed",
 }
 PLACEMENTS = ("auto", "local", "pool")
+MSG_WEB_SEARCH_OFF = "Web search is switched off. Settings → Tools on the PC switches it on."
 TEMPORARY_SECONDS = 24 * 3600.0  # a temporary chat nobody wrote in for a day is deleted
 RPC_RETRY_SECONDS = 600.0  # a llama.cpp build a lending machine couldn't get is tried again after this
 
@@ -979,7 +982,7 @@ class App:
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
             "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google", "approvals", "commands",
-            "branch", "temporary", "speed"]
+            "branch", "temporary", "speed", "separateSearch"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -5402,6 +5405,27 @@ class App:
     async def web_status(self) -> WebStatus:
         return {"enabled": self.config.get()["settings"].get("webSearch") is True,
                 "providers": self.toolkit.search.health()}
+
+    async def web_search(self, query: str) -> dict[str, Any]:
+        """POST /api/web/search: what the person typed, straight to the search services."""
+        if self.config.get()["settings"].get("webSearch") is not True:
+            raise UserError(MSG_WEB_SEARCH_OFF, 409)
+        try:
+            found = await self.toolkit.search.search(query, count=websearch.MAX_RESULTS)
+        except websearch.SearchUnavailable as exc:
+            raise UserError(exc.message, 503) from None
+        results = []
+        for hit in found.hits:
+            try:
+                url = str(netguard.check_url(hit.url))
+            except netguard.BlockedAddress:
+                continue
+            results.append({"title": " ".join(hit.title.split())[:websearch.MAX_TITLE], "url": url,
+                            "site": web_tools.site_of(url), "snippet": " ".join(hit.snippet.split())[:websearch.MAX_SNIPPET]})
+        return {"results": results, "provider": found.provider_name, "limited": found.limited}
+
+    async def server_start(self, verb: str) -> dict[str, Any]:
+        return await serverstart.ask(verb)
 
     async def web_test(self) -> WebStatus:
         providers = await self.toolkit.search.test()

@@ -3,6 +3,7 @@
 // (new chat, download this chat, copy the last reply, ...), models to switch to, and every page
 // of Settings. Arrow keys move, Enter opens, Esc closes. With nothing typed it lists the most
 // recent chats and the common actions. How matches are ordered: ui/paletterank.js.
+import { openSeparateSearch, searchSupported } from './separatesearch.js';
 import { api } from '../api.js';
 import { h, icon, kbd, isPhone, timeAgo, copyText, fitInfo } from './dom.js';
 import { state, navigate } from './store.js';
@@ -223,6 +224,7 @@ function actionItems(ctx) {
     } : null,
     chat ? { key: 'act:star', label: chat.starred ? 'Unstar this chat' : 'Star this chat', icon: chat.starred ? 'starFilled' : 'star', keywords: ['favourite', 'favorite', 'pin'], run: () => setStarred(chat.id, !chat.starred) } : null,
     { key: 'act:temporary', label: 'New temporary chat', icon: 'clock', keywords: ['private', 'incognito', 'unsaved', 'secret'], on: temporarySupported(), run: () => ctx.temporaryChat() },
+    { key: 'act:search', label: 'Separate search', icon: 'globe', keywords: ['web', 'parallel', 'look up', 'internet', 'bing', 'google'], on: searchSupported(), run: () => openSeparateSearch() },
     { key: 'act:question', label: 'Go to the question that waits for you', icon: 'question', kbd: kbd('mod', 'shift', 'Y'), keywords: ['answer', 'allow', 'approve', 'permission'], on: state.chats.some((c) => c.asking === true), suggest: true, run: () => { ctx.question(); } },
     { key: 'act:permissions', label: 'What Oracle may do without asking', icon: 'shieldCheck', kbd: kbd('mod', 'shift', 'A'), keywords: ['permissions', 'ask', 'auto', 'bypass', 'allow'], on: hasApprovals(), run: () => openPermissions() },
     { key: 'act:documents', label: 'All documents', icon: 'fileText', keywords: ['artifacts', 'library', 'files', 'pages', 'code'], on: has('artifacts'), run: () => openDocuments() },

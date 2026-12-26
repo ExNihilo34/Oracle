@@ -6387,7 +6387,71 @@ async function unifyPart(browser, base, P) {
     assert(!(await thumb.count()), 'the picture that was sent came back as a draft');
   });
 
+  await step(page, P, 'unify: a key in a reply is covered, and a link says where it goes', async () => {
+    await newChat(page);
+    await sendMessage(page, 'Show me a sample key');
+    const seen = [];
+    await until(async () => { seen.push(await lastAssistant(page).innerText()); return seen.at(-1).includes('covered'); }, 'the key to be covered');
+    assert(!seen.some((t) => t.includes('sk-demo')), 'a part of the key was on screen');
+    await waitReplyDone(page);
+    const bar = lastAssistant(page).locator('.msg-keys');
+    await shot(page, S, '9-covered');
+    await bar.getByRole('button', { name: 'Show' }).click();
+    assert((await lastAssistant(page).locator('.md-code').innerText()).includes('sk-demo0key1'), 'Show does not show the key');
+    await bar.getByRole('button', { name: 'Cover' }).click();
+    assert(!(await lastAssistant(page).innerText()).includes('sk-demo'), 'Cover does not cover it');
+    await page.evaluate(() => { window.opened = []; window.open = (u) => { window.opened.push(u); return null; }; });
+    const link = lastAssistant(page).getByRole('link', { name: 'the guide' });
+    const dialog = page.locator('.link-check');
+    await link.click();
+    await dialog.waitFor();
+    await page.waitForTimeout(300);
+    assert((await dialog.innerText()).includes('https://docs.example.com/setup'), 'the address is not shown');
+    await shot(page, S, '10-link');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    assert(!(await page.evaluate(() => window.opened.length)), 'Cancel opened the link');
+    await link.click();
+    await dialog.getByRole('button', { name: 'Always open this site' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    await link.click();
+    assert((await page.evaluate(() => window.opened.join())) === 'https://docs.example.com/setup,https://docs.example.com/setup', 'a trusted site does not open at once');
+  });
+
   if (!phone) {
+    await step(page, P, 'unify: the separate search answers outside every chat', async () => {
+      await page.keyboard.press('Control+k');
+      await page.locator('.palette-input').fill('Separate search');
+      await page.locator('.palette .palette-item', { hasText: 'Separate search' }).first().click();
+      const dialog = page.locator('.sep-search');
+      await dialog.locator('input').fill('sk-' + 'demo0key1'.repeat(3));
+      await page.keyboard.press('Enter');
+      await dialog.getByText('it isn’t sent').waitFor();
+      await dialog.locator('input').fill('high tide');
+      await page.keyboard.press('Enter');
+      await dialog.locator('.sep-search-hit').first().waitFor();
+      await page.waitForTimeout(300);
+      await shot(page, S, '11-search');
+      await dialog.getByRole('link', { name: 'An odd one' }).click();
+      await page.locator('.link-check-warning').waitFor();
+      await page.locator('.link-check').getByRole('button', { name: 'Cancel' }).click();
+      await page.locator('.link-check').waitFor({ state: 'detached' });
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await dialog.waitFor({ state: 'detached' });
+    });
+
+    await step(page, P, 'unify: how the always-on Mac starts can be read and changed', async () => {
+      await page.goto(`${base}/?as=pc#/settings/machines`);
+      const r = page.locator('.row', { hasText: 'How your always-on Mac starts Oracle' });
+      await r.getByRole('button', { name: 'Check' }).click();
+      await r.getByText('Interactive: start at login on').waitFor();
+      await r.getByRole('button', { name: 'Use Server' }).click();
+      await page.locator('.dialog').getByRole('button', { name: 'Change' }).click();
+      await r.getByText('Server: start at login on').waitFor();
+      await r.scrollIntoViewIfNeeded();
+      await shot(page, S, '12-start');
+    });
+
     await step(page, P, 'unify: Ctrl+Shift+Y goes to the chat that waits, never onto a button that allows', async () => {
       const settings = await getJSON(base, '/api/settings');
       await callJSON(base, 'PUT', '/api/settings', { ...settings, codeRun: true });

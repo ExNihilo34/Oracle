@@ -52,7 +52,7 @@ from typing import Any, Optional, Union
 import aiohttp
 from aiohttp import web
 
-from oracle import procutil, seal
+from oracle import procutil, seal, serverstart
 from oracle.config import write_bytes_atomic
 from oracle.schema import Hardware, UserError
 
@@ -2731,6 +2731,7 @@ class Cluster:
             "this": {"id": self.store.id, "name": self.name(), "os": os_key(), "memory": mine,
                      "lending": self.lending(), "lendingError": self.lending_error, "usedBy": self.used_by(),
                      "port": self.port, "addresses": [],
+                     "serverStart": from_pc and bool(serverstart.read_host()),
                      "cacheBytes": self.cache_bytes(), "canLendMemory": self.nvidia_cards() > 0,
                      "lendMemory": bool(self.rpc_devices()),
                      "ramBytes": int((self.hardware() or {}).get("ramBytes") or 0),

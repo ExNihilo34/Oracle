@@ -11,6 +11,7 @@
 // the live link rule (`allowed`, from chat.js): a link to an address the chat doesn't hold is
 // shown as "label (address)".
 import { renderMarkdown } from '../markdown.js';
+import { coverReply } from './shownrequest.js';
 import { h, icon, copyText } from './dom.js';
 import { decorate } from './steps.js';
 import { toast } from './toasts.js';
@@ -118,7 +119,7 @@ export function councilCard() {
         row.md = text;
         row.links = links;
         try {
-          row.text.innerHTML = renderMarkdown(turnMarkdown(text, turn.kind));
+          row.text.innerHTML = renderMarkdown(turnMarkdown(coverReply(text, turnActive(turn)).text, turn.kind));
           if (links) decorate(row.text, { allowed: links });
           row.text.classList.remove('is-plain');
         } catch {

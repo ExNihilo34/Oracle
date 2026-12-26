@@ -19,6 +19,7 @@ import { toast } from './toasts.js';
 import { refreshModels, unloadModel, reloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
 import { remindersSettings } from './reminders.js';
 import { speedRows } from './speed.js';
+import { serverStartRow } from './serverstart.js';
 import { programsSettings } from './programs.js';
 import { ownSupported } from './ownstate.js';
 import { liveSettings } from './live.js';
@@ -1218,6 +1219,7 @@ function machinesPage(ctx) {
   let view = null;
   let shown = '';
   let deadline = 0; // when the pairing code shown stops working (Date.now() ms)
+  let startRow = null; // how the always-on Mac starts (kept: it holds what the Mac answered)
   let share = null; // the "Let my other machines work on this one" group (ui/reach.js)
   let work = null; // Oracle 3.5: "Share the work" and the shared folder (ui/cluster.js)
   let codeLeft = null; // the countdown under the code, while one is shown
@@ -1418,6 +1420,7 @@ function machinesPage(ctx) {
     if (pc && lending && me.canLendMemory) rows.push(memoryRow(me));
     if (pc) rows.push(nameRow(me));
     if (pc && (me.cacheBytes || lending)) rows.push(cacheRow(me));
+    if (pc && me.serverStart) rows.push(startRow ||= serverStartRow(row));
     return group('This machine', rows, { note: lending ? `Others see it as “${me.name}”, ${memoryText(me.memory, fmtGB)}.` : undefined });
   }
 

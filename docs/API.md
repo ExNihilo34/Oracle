@@ -66,6 +66,7 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/folders/list` | the names of the PC's folders are shown on the PC only |
 | `POST` / `PATCH /api/chats…` with `"tools": {"screen": true}` | `Screen control can only be switched on at the PC itself.` Switching it off is fine. |
 | `POST /api/web/test` | a live query to every search service |
+| `GET /api/server-start/state`, `POST /api/server-start` | how the user's always-on Mac starts Oracle |
 | `GET /api/screen/search-state`, `POST /api/screen/check`, `POST /api/screen/test`, `DELETE /api/screen/shots` | local search and screen switches, checks and screenshot deletion |
 | `GET /api/chats/{id}/shots/{run}/{n}.jpg` | screenshots show whatever was on the PC's screen |
 | `POST /api/diagnose` | the test report |
@@ -806,6 +807,9 @@ switch is the setting `webSearch`.
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/web/status` | `{"enabled":bool,"providers":[{"id","name","state","message","until"}]}`: `enabled` = the setting `webSearch`; one entry per search service in the order they are tried; `state` = `"ok"`, `"resting"` (it turned Oracle away; tried again at `until`), `"unknown"` or `"error"`; `message` is a plain sentence. |
+| POST | `/api/web/search` | Oracle 3.10 (feature `separateSearch`). `{"query"}` (at most 150 characters) → `{"results":[{"title","url","site","snippet"}],"provider","limited"}`: a search the person typed, outside every chat and model; nothing of it is kept. 409 while the setting `webSearch` is off. |
+| GET | `/api/server-start/state` | Oracle 3.10, PC only. How the always-on Mac starts Oracle: `{"mode":"server"\|"interactive"\|"custom","keepAwake","startAtLogin","openChatOnStartup"}`. 404 when none is set up (`/api/machines` says so: `this.serverStart`), 502 when it doesn't answer. |
+| POST | `/api/server-start` | PC only. `{"mode":"server"\|"interactive"}` → the same shape, read back from the Mac. |
 | POST | `/api/web/test` | PC only. `{}` → the same shape after one live query per service, plus `"offline":bool` (nothing answered at all). |
 
 The services since 3.4, in the order they are tried (`id`): the owner's `searxng` (only when

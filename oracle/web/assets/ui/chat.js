@@ -3,6 +3,8 @@
 // versions, thumbs up and down, read aloud, delete; ui/msgstate.js) and voice conversations (the
 // panel of ui/talk.js takes the place of the message box while one is going on).
 import { api, readSSE } from '../api.js';
+import { coverReply } from './shownrequest.js';
+import { openChecked } from './linkcheck.js';
 import { renderMarkdown, renderMarkdownBlocks, normalizeMarkdown } from '../markdown.js';
 import { PACE, newReveal, feedReveal, revealStep, revealAll, gateAt, gateOpen } from './typewriter.js';
 import { startRain, rainLevel } from '../rain.js';
@@ -850,7 +852,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const notes = h('div', { hidden: true });
     const notice = h('div', { hidden: true });
     const versions = h('div', { class: 'msg-versions-slot', hidden: true });
-    const copyBtn = copyButton(() => node.msg.content || '', 'Copy reply');
+    const copyBtn = copyButton(() => replyText(node.msg), 'Copy reply');
+    const keys = h('div', { class: 'msg-keys', hidden: true });
     const readBtn = iconButton('speaker', MSG_T.readAloud, { size: 16, tip: MSG_T.readAloud, cls: 'read-btn', attrs: { 'aria-pressed': 'false' } });
     const upBtn = iconButton('thumbUp', MSG_T.good, { size: 16, tip: MSG_T.good, cls: 'react-btn react-up', attrs: { 'aria-pressed': 'false' } });
     const downBtn = iconButton('thumbDown', MSG_T.bad, { size: 16, tip: MSG_T.bad, cls: 'react-btn react-down', attrs: { 'aria-pressed': 'false' } });
@@ -863,9 +866,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const actions = h('div', { class: 'msg-actions', hidden: true }, versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, branchBtn, delBtn, searchBtn, time, stats);
     // A reply written by a council (ui/councilpanel.js): its own row above the work row.
     const council = councilCard();
-    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, council.el, thinking, body, sources, notes, notice, actions);
+    const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, council.el, thinking, body, keys, sources, notes, notice, actions);
     const node = {
-      el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, readout, thinkBody, workBody, body, dot, sources, notes, notice, actions,
+      el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, readout, thinkBody, workBody, body, keys, dot, sources, notes, notice, actions,
       versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, branchBtn, delBtn, searchBtn, time, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
     };
     thinkToggle.addEventListener('click', () => {
@@ -903,6 +906,28 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     if (!list) return;
     list.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
     list.querySelector('a, button')?.focus({ preventScroll: true });
+  }
+
+  // Keys and passwords in a reply are covered until the person asks to see them (ui/shownrequest.js).
+  const uncovered = new Set(); // ids of the replies that show them
+  /** What Copy and Read aloud use: the reply as it is on screen. */
+  const replyText = (m) => (uncovered.has(m.id) ? m.content || '' : coverReply(m.content).text);
+
+  function drawKeys(node, m, count) {
+    const shown = uncovered.has(m.id);
+    const key = count ? `${count}|${shown}` : '';
+    if (node.last.keys === key) return;
+    node.last.keys = key;
+    node.keys.hidden = !count;
+    if (!count) { node.keys.replaceChildren(); return; }
+    const what = count === 1 ? '1 key or password' : `${count} keys or passwords`;
+    const btn = h('button', { type: 'button', class: 'link-btn' }, shown ? 'Cover' : 'Show');
+    btn.addEventListener('click', () => {
+      if (!uncovered.delete(m.id)) uncovered.add(m.id);
+      updateAssistant(node, node.msg, node.opts);
+      node.keys.querySelector('button')?.focus();
+    });
+    node.keys.replaceChildren(h('span', {}, shown ? `${what} in this reply` : `${what} covered, also in Copy`), btn);
   }
 
   /** Render markdown into el. Text the renderer can't handle is shown as plain text, so one odd reply never hides the chat. */
@@ -1094,7 +1119,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       const passageLive = thinkLive && k === items.length - 1;
       if (rec.text !== it.text || rec.live !== passageLive) {
-        rec.md = drawMarkdown(rec.el, rec.md, it.text, passageLive);
+        rec.md = drawMarkdown(rec.el, rec.md, coverReply(it.text, passageLive).text, passageLive);
         rec.text = it.text;
         rec.live = passageLive;
       }
@@ -1192,7 +1217,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       else if (isOpen && (L.reasoning !== reasoning || L.thinkLive !== thinkLive)) {
         L.reasoning = reasoning;
         L.thinkLive = thinkLive;
-        node.thinkMd = drawMarkdown(node.thinkBody, node.thinkMd, reasoning, thinkLive);
+        node.thinkMd = drawMarkdown(node.thinkBody, node.thinkMd, coverReply(reasoning, thinkLive).text, thinkLive);
       }
     }
     // Body: drawn as Markdown, then citations become links to their sources and, while the reply
@@ -1227,7 +1252,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         }
         node.body.hidden = said;
       }
-    } else if (L.wait || L.body !== content || L.live !== live) {
+    } else if (L.wait || L.body !== content || L.live !== live || L.uncovered !== uncovered.has(m.id)) {
+      L.uncovered = uncovered.has(m.id);
       if (L.wait) node.body.replaceChildren(); // the waiting dots
       L.wait = '';
       L.body = content;
@@ -1235,7 +1261,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       node.body.hidden = !content && !live;
       const allowed = live ? linkRule(node, m) : null;
       const onBlock = srcs.length || allowed ? (blk) => { if (decorate(blk, { sources: srcs, allowed })) node.unlinked = true; } : null;
-      node.md = drawMarkdown(node.body, node.md, content, live, node.dot, onBlock, ARTIFACT_MD);
+      const covered = coverReply(content, live);
+      node.md = drawMarkdown(node.body, node.md, L.uncovered ? content : covered.text, live, node.dot, onBlock, ARTIFACT_MD);
+      drawKeys(node, m, live ? 0 : covered.count);
       if (live) placeCaret(node.body, node.dot);
       else node.dot.remove();
       syncArtifacts(node, m, live);
@@ -1489,6 +1517,14 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     for (const card of thread.querySelectorAll('.md-artifact.is-open')) card.classList.remove('is-open');
   }
   document.addEventListener('oracle:artifact-closed', clearOpenCards);
+
+  // A link in a reply: its real address is shown before it opens (ui/linkcheck.js). Middle click too.
+  for (const type of ['click', 'auxclick']) {
+    thread.addEventListener(type, (e) => {
+      const a = e.button > 1 ? null : e.target.closest('.msg-assistant .md a[href]');
+      if (a && openChecked(a.href)) e.preventDefault();
+    });
+  }
 
   // Code block copy buttons (delegated: the markup comes from markdown.js).
   thread.addEventListener('click', async (e) => {
@@ -2583,7 +2619,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       }
       return;
     }
-    const list = sentences(m.content || '', true);
+    const list = sentences(replyText(m), true);
     if (!list.length) { toast(TALK_T.nothingToRead); return; }
     reader.stop();
     reader.unlock(); // (inside the press: phones allow sound only after one)

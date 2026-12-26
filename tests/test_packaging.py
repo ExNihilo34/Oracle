@@ -604,6 +604,7 @@ class FakeWindows:
         monkeypatch.setattr(e2e, "start_oracle", lambda exe, home, port: self.popen([exe, "--home", str(home)]))
         monkeypatch.setattr(e2e, "Client", lambda port: self)
         monkeypatch.setattr(e2e, "check_web_app", lambda c: {"files": 29})
+        monkeypatch.setattr(e2e, "check_taskbar", self.taskbar)  # (never a real window of this PC)
         # A clock that moves only when the check waits, so a wait that never ends ends at once.
         clock = [1000.0]
         monkeypatch.setattr(e2e.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
@@ -635,6 +636,11 @@ class FakeWindows:
             link.write_text(str(new), encoding="utf-8")
         return link.read_text(encoding="utf-8")
 
+    def taskbar(self, exe: Path, shortcut: Path) -> dict:
+        assert exe == self.app / "Oracle.exe" and shortcut == self.shortcut and self.running()
+        assert self.target(shortcut) == str(exe)
+        return {"window": "ExNihilo34.Oracle"}
+
     def ok(self, method: str, path: str) -> dict:  # the Client of the quick check
         return {"app": "oracle", "version": "1.2.3"}
 
@@ -648,7 +654,10 @@ class FakeWindows:
         self.procs.append(self.Proc())
         return self.procs[-1]
 
-    def run(self, cmd: list[str], timeout: float | None = None) -> Any:
+    def run(self, cmd: list[str], timeout: float | None = None, env: dict | None = None) -> Any:
+        if [Path(c) for c in cmd] == [self.app / "Oracle.exe"]:
+            self.events.append("open the window")
+            return subprocess.CompletedProcess(cmd, 0)
         if Path(cmd[0]) == self.app / "Oracle.exe" and cmd[1:] == ["--quit"]:
             self.events.append("quit")
             self.stop_all()
@@ -699,11 +708,12 @@ def test_installer_check_installs_upgrades_over_a_running_oracle_and_uninstalls(
     assert out.get("error") is None and out["ok"] is True
     assert pc.events == ["setup", "start in a separate data folder", "start", "setup over a running Oracle",
                          "start", "setup over a running Oracle", "setup starts Oracle again", "quit",
-                         "setup", "setup", "start", "uninstall while Oracle runs"]
+                         "setup", "setup", "start", "open the window", "uninstall while Oracle runs"]
     assert [s["step"] for s in out["steps"]] == [
         "installed", "installed copy serves the web app", "start with Windows registered",
         "installed over a running Oracle", "self-update restarted Oracle",
-        "self-update left the changed shortcut alone", "the native app keeps a shortcut of its own", "uninstalled"]
+        "self-update left the changed shortcut alone", "the native app keeps a shortcut of its own",
+        "the taskbar shows Oracle, not Edge", "uninstalled"]
     assert out["steps"][1] == {"step": "installed copy serves the web app", "files": 29, "version": "1.2.3"}
     assert not pc.running() and pc.data.is_dir()
 

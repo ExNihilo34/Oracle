@@ -12,6 +12,7 @@ import pytest
 
 from oracle import config
 from oracle.config import MAX_IDLE_UNLOAD_MINUTES, ConfigStore, normalize
+from oracle.schema import FEATURES
 
 
 def _write(path: Path, cfg: dict) -> None:
@@ -487,6 +488,7 @@ async def test_the_toolkit_is_wired_in(tmp_path: Path) -> None:
 
     app = _app(tmp_path)
     assert app.status()["features"][:3] == ["tools", "projects", "screen"]
+    assert set(FEATURES) <= set(app.status()["features"])  # (each one the page may ask for is really reported)
     assert app.toolkit is not None and app.project_store is not None and app.screen is not None
     screen = app.screen
     store = app.project_store

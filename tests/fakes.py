@@ -1325,6 +1325,16 @@ class FakeBackend:
         self._call("web_status")
         return {"enabled": bool(self._settings.get("webSearch")), "providers": copy.deepcopy(self.web_providers)}
 
+    async def web_search(self, query: str) -> dict[str, Any]:
+        self._call("web_search", query)
+        return {"results": [{"title": "A page", "url": "https://example.com/", "site": "example.com", "snippet": ""}],
+                "provider": "Startpage", "limited": False}
+
+    async def server_start(self, verb: str) -> dict[str, Any]:
+        self._call("server_start", verb)
+        return {"mode": "interactive" if verb == "status" else verb, "keepAwake": True, "startAtLogin": True,
+                "openChatOnStartup": verb != "server"}
+
     async def web_test(self) -> dict[str, Any]:
         self._call("web_test")
         return {"enabled": bool(self._settings.get("webSearch")), "providers": copy.deepcopy(self.web_providers),

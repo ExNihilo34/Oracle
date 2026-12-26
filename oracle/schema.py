@@ -108,7 +108,7 @@ class RemoteStatus(TypedDict, total=False):
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
             "messages", "council", "context", "folders", "ownTools", "lessons", "live", "google", "approvals", "commands",
-            "branch", "temporary", "speed")
+            "branch", "temporary", "speed", "separateSearch")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting
@@ -1439,6 +1439,10 @@ class Backend(Protocol):
         """The person closed a reminder that was shown. NotFound when it is gone."""
 
     # Web search
+    async def web_search(self, query: str) -> dict[str, Any]:
+        """Oracle 3.10: a search the person typed, outside every chat; nothing of it is kept."""
+    async def server_start(self, verb: str) -> dict[str, Any]:
+        """Oracle 3.10: how the always-on Mac starts Oracle (oracle.serverstart)."""
     async def web_status(self) -> WebStatus: ...
     async def web_test(self) -> WebStatus:
         """One live query per search service. PC-only in the gateway."""

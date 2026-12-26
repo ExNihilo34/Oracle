@@ -71,6 +71,7 @@ the start-up entry are gone while the data folder is kept.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import base64
 import json
 import os
@@ -1392,6 +1393,51 @@ def shortcut_target(link: Path, new: Optional[Path] = None) -> str:
     return done.stdout.strip()
 
 
+def check_taskbar(exe: Path, shortcut: Path, *, timeout: float = 60.0) -> dict:
+    """The chat window that Edge opened says it is Oracle, and so does the shortcut (oracle.taskbar).
+    A machine without Edge, or where it shows no window, can only check the shortcut."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from oracle import taskbar
+
+    def look() -> tuple[str, list[tuple[int, str, str]]]:
+        with taskbar._Com():
+            link = taskbar._file_store(str(shortcut), False)
+            link_id = link.get(taskbar.ID) if link else ""
+            if link:
+                link.close()
+            windows = []
+            for hwnd in taskbar._edge_windows():
+                store = taskbar._window_store(hwnd)
+                if store is None:
+                    continue
+                app_id, command = store.get(taskbar.ID), store.get(taskbar.RELAUNCH_COMMAND)
+                store.close()
+                if app_id == taskbar.APP_ID or "127.0.0.1" in app_id:
+                    windows.append((hwnd, app_id, command))
+        return link_id, windows
+
+    def right() -> bool:
+        link_id, windows = look()
+        return link_id == taskbar.APP_ID and any(w[1] == taskbar.APP_ID for w in windows)
+
+    end = time.monotonic() + timeout
+    while not right() and time.monotonic() < end:
+        time.sleep(0.5)
+    link_id, windows = look()
+    for hwnd, _id, command in windows:
+        if str(exe).lower() not in command.lower():
+            continue  # (not this Oracle's: never close somebody's window)
+        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, None, None)  # WM_CLOSE
+    if link_id != taskbar.APP_ID:
+        raise Fail(f"the Start menu shortcut has the taskbar ID {link_id!r}")
+    if not windows:
+        return {"window": "none opened here"}
+    if any(app_id != taskbar.APP_ID or str(exe).lower() not in command.lower() for _h, app_id, command in windows):
+        raise Fail(f"the taskbar takes Oracle's window for another program: {windows}")
+    return {"window": windows[0][1], "opens": windows[0][2]}
+
+
 def _answers(port: int) -> bool:
     try:
         code, out = Client(port).req("GET", "/api/ping", timeout=3)
@@ -1522,8 +1568,13 @@ def check_installer(setup_exe: str, logs_out: str = "", *, platform: str = sys.p
         shutil.rmtree(native.parent, ignore_errors=True)
         step("the native app keeps a shortcut of its own")
 
-        # 5. uninstall while Oracle is running again
+        # 4d. Oracle's window and shortcut have Oracle's identity in the taskbar, not Edge's
+        shortcut_target(shortcut, exe)
         second = start()
+        subprocess.run([str(exe)], timeout=60, env=oracle_env())  # noqa: S603 - a second start opens the window
+        step("the taskbar shows Oracle, not Edge", **check_taskbar(exe, shortcut))
+
+        # 5. uninstall while Oracle is running again
         uninstaller = sorted(app_dir.glob("unins*.exe"))[0]
         setup_run(uninstaller, "uninstall.log", "the uninstaller")
         wait_until(lambda: not exe.exists() and second.poll() is not None, 90,
