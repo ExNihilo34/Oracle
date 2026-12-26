@@ -42,6 +42,8 @@
 * **Three more ways of starting a trading program are noticed**: from the folder that a command was in before, with
   `..` from a folder that it has just made, and after copying it elsewhere with `tar`.
 * **No needless question on a slow computer** about a command that first reads your own shell settings.
+* **Know its limits.** A script in another folder that starts every program lying beside it isn't noticed yet, and a
+  program written to hide what it starts can still do so. When every command should wait for your yes, choose **Ask**.
 
 ## Also
 
