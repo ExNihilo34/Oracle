@@ -5109,8 +5109,9 @@ class App:
         return out
 
     async def create_project(self, name: str, description: str = "", instructions: str = "", *,
-                             by: str = "pc") -> Project:
-        made = await asyncio.to_thread(self.project_store.create, name, description, instructions, by=by or "pc")
+                             by: str = "pc", project_id: str = "") -> Project:
+        made = await asyncio.to_thread(self.project_store.create, name, description, instructions, by=by or "pc",
+                                       project_id=project_id)
         return await self._project_out(made["id"])
 
     async def get_project(self, project_id: str) -> Project:

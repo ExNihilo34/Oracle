@@ -1837,8 +1837,12 @@ class _Api:
             raise UserError(MSG_PROJECT_NAME, 400)
         description = _opt_str(body, "description", MAX_PROJECT_DESCRIPTION) or ""
         instructions = _opt_str(body, "instructions", MAX_PROJECT_INSTRUCTIONS) or ""
-        project = await self.backend.create_project(name, description, instructions,
-                                                    by=_caller(request[AUTH_RESULT]))
+        r: AuthResult = request[AUTH_RESULT]
+        kept: dict[str, str] = {}
+        is_machine = getattr(self.backend, "is_machine_device", None)
+        if body.get("id") and not r.from_pc and r.device_id and is_machine is not None and is_machine(r.device_id):
+            kept["project_id"] = _opt_str(body, "id", 64) or ""  # (a project that moves here from that machine)
+        project = await self.backend.create_project(name, description, instructions, by=_caller(r), **kept)
         return json_response(project, status=201)
 
     async def get_project(self, request: web.Request) -> web.Response:

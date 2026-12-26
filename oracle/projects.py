@@ -742,13 +742,16 @@ class ProjectStore:
             raise UserError(MSG_NAME, 400)
         return text
 
-    def create(self, name: str, description: str = "", instructions: str = "", *, by: str = "pc") -> Project:
+    def create(self, name: str, description: str = "", instructions: str = "", *, by: str = "pc",
+               project_id: str = "") -> Project:
+        """``project_id``: the id it had on another of the user's machines, kept when it is free here."""
         clean = self._name(name)
         by = _str(by, MAX_BY, "pc") or "pc"
         with self._lock:
             if len(self._projects) >= MAX_PROJECTS:
                 raise UserError(MSG_TOO_MANY_PROJECTS, 409)
-            project_id = secrets.token_hex(8)
+            if not re.fullmatch(r"[a-f0-9]{16}", project_id):
+                project_id = secrets.token_hex(8)
             while project_id in self._projects or self._dir(project_id).exists():
                 project_id = secrets.token_hex(8)
             stamp = now_iso()
