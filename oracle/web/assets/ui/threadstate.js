@@ -63,6 +63,12 @@ export function plainChats(chats) {
   return (Array.isArray(chats) ? chats : []).filter((c) => !kindOf(c));
 }
 
+/** Is this chat in the sidebar while nothing is searched? The chats of a project stay on its page
+ *  (another program can keep hundreds there), except a starred one and one that waits for an answer. */
+export function inSidebar(chat) {
+  return !!chat && !kindOf(chat) && (!chat.projectId || chat.starred === true || !!chat.asking);
+}
+
 /** Chat.thread of a thread, or null. */
 export function infoOf(chat) {
   return kindOf(chat) === 'thread' ? obj(chat.thread) : null;

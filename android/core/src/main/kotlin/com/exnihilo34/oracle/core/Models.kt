@@ -493,6 +493,8 @@ data class ChatSummary(
 ) {
     /** An ordinary chat of the person (not a project's own chat or a thread). */
     val isPlain: Boolean get() = kind.isEmpty()
+    /** In the sidebar while nothing is searched: a project's chats stay on its page, except a starred one. */
+    val inSidebar: Boolean get() = isPlain && (projectId.isEmpty() || starred)
     val displayTitle: String get() = title.trim().ifEmpty { "New chat" }
 
     companion object {

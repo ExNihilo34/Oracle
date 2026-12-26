@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  T, threadsSupported, kindOf, plainChats, infoOf, stateOf, stateLabel, stateTone, checklistOf, progressOf, progressText,
+  T, threadsSupported, kindOf, plainChats, inSidebar, infoOf, stateOf, stateLabel, stateTone, checklistOf, progressOf, progressText,
   threadLine, optionsOf, actionsFor, groupThreads, countsLine, summaryBadge, reportParts, oracleNote, canRegenerate, titleFromTask,
 } from '../../oracle/web/assets/ui/threadstate.js';
 
@@ -24,6 +24,14 @@ test('an Oracle without threads, and chats that are not the project’s own', ()
   assert.deepEqual(plainChats(null), []);
   assert.equal(infoOf({ kind: 'project-chat', thread: {} }), null);
   assert.equal(infoOf({ kind: 'thread', thread: [] }), null);
+});
+
+test('the sidebar leaves the chats of projects out, except a starred one and one that waits', () => {
+  const chats = [{ id: 'a' }, { id: 'b', projectId: 'p' }, { id: 'c', projectId: 'p', starred: true }, { id: 'd', projectId: 'p', asking: true },
+    { ...thread('waiting'), projectId: 'p', asking: true }, { id: 'f', kind: 'project-chat', projectId: 'p', starred: true }];
+  assert.deepEqual(chats.filter(inSidebar).map((c) => c.id), ['a', 'c', 'd']);
+  assert.deepEqual(plainChats(chats).map((c) => c.id), ['a', 'b', 'c', 'd']); // (a search and the project's page have them all)
+  assert.equal(inSidebar(null), false);
 });
 
 test('states have a label and a tone; an unknown one reads as done', () => {

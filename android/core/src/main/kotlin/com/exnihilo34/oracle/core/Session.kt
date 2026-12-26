@@ -639,7 +639,7 @@ class Session(
         fun sections(chats: List<ChatSummary>, query: String, nowMs: Long): List<ChatSection> {
             val needle = query.trim()
             val own = chats.filter { it.isPlain }
-            val filtered = if (needle.isEmpty()) own else own.filter {
+            val filtered = if (needle.isEmpty()) own.filter { it.inSidebar } else own.filter {
                 it.title.contains(needle, ignoreCase = true) || it.preview.contains(needle, ignoreCase = true)
             }
             val out = mutableListOf<ChatSection>()

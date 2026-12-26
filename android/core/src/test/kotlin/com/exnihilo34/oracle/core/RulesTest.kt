@@ -42,6 +42,11 @@ class RulesTest {
         assertEquals(listOf("Starred", "Today", "Yesterday", "Previous 7 days", "Older"), sections.map { it.title })
         assertEquals(listOf("a"), sections[1].chats.map { it.id })
         assertEquals(listOf("d"), Session.sections(chats, "week", now).flatMap { it.chats }.map { it.id })
+        // A project's chats stay on its page, except a starred one; a search finds them all.
+        val mixed = listOf(ChatSummary("p", "Roof", now, projectId = "h"), ChatSummary("s", "Roof plan", now, starred = true, projectId = "h"),
+            ChatSummary("o", "Roof tiles", now))
+        assertEquals(listOf("s", "o"), Session.sections(mixed, "", now).flatMap { it.chats }.map { it.id })
+        assertEquals(setOf("p", "s", "o"), Session.sections(mixed, "roof", now).flatMap { it.chats }.map { it.id }.toSet())
     }
 
     @Test

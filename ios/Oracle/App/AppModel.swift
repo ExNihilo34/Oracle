@@ -870,7 +870,7 @@ final class AppModel {
         let own = chats.filter { $0.isPlain }
         let filtered: [ChatSummary]
         if needle.isEmpty {
-            filtered = own
+            filtered = own.filter { $0.inSidebar }
         } else {
             filtered = own.filter { chat in
                 chat.title.localizedCaseInsensitiveContains(needle) || chat.preview.localizedCaseInsensitiveContains(needle)
