@@ -1522,7 +1522,7 @@ async function desktopBehaviour(browser, base) {
   });
 
   await step(page, P, 'attach a picture; it comes back when sending fails', async () => {
-    await page.locator('.composer input[type="file"]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: DOT_PNG });
+    await page.locator('.composer input[type="file"][accept^="image/"]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: DOT_PNG });
     await page.locator('.attachment img').waitFor();
     await composer(page).fill('hello, what is in this picture?');
     con.allow.push(/status of 500/);
