@@ -31,6 +31,11 @@ doesn't answer. And photos that are part of a message.**
 * **Photos open large**, on the iPhone, in Windows and in the browser: tap or click one in the message box or in the
   chat. Zoom, share and swipe on the iPhone, arrows and **Save photo** on the computer.
 
+## Voice typing on a Mac
+
+* **Voice typing can be set up on a Mac again.** With **Automatic**, Oracle asked for an NVIDIA graphics card, which
+  Macs don't have. It now uses the Mac's own graphics. The first time, it downloads the voice model (about 574 MB).
+
 ## What leaves your computer
 
 * **The search words and your internet address** go to the service that is asked, as with any search page. Your

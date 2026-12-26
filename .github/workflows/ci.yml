@@ -340,6 +340,9 @@ jobs:
           curl -fsS http://127.0.0.1:8690/ >/dev/null
           # The quick seal between two machines needs its library inside the app (oracle/seal.py).
           curl -fsS http://127.0.0.1:8690/api/machines | python -c "import json, sys; assert json.load(sys.stdin)['this']['quickSeal'] is True, 'no quick seal in this build'"
+          # Voice typing on "Automatic" only lacks its model: the program is inside the app, and a
+          # Mac is not asked for an NVIDIA card (as it was up to 3.10).
+          curl -fsS http://127.0.0.1:8690/api/status | python -c "import json, sys; v = json.load(sys.stdin)['voice']; print(v); assert v['state'] == 'missing', 'voice typing cannot be set up in this build'"
           kill "$pid"
       # The zip is what Oracle.app downloads to update itself (oracle/selfupdate.py); its top
       # folder must be Oracle.app.

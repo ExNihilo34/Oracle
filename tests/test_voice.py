@@ -539,3 +539,23 @@ def test_unavailable_computers(tmp_path):
     v = voice.Voice(tmp_path, tmp_path / "tmp", settings=lambda: s, hardware=lambda: {}, changed=lambda: None,
                     log_sink=llamasrv.RingLog(10), platform="win32", machine="AMD64")
     assert v.status()["message"] == voice.MSG_NO_NVIDIA
+
+
+MAC = {"os": "darwin", "cores": 18, "threads": 18,
+       "gpus": [{"name": "Apple M5 Pro GPU", "vendor": "apple", "integrated": True}]}
+
+
+@pytest.mark.parametrize(("setting", "device"), [("auto", "gpu"), ("gpu", "gpu"), ("cpu", "cpu")])
+def test_a_mac_needs_no_nvidia_card(tmp_path, monkeypatch, setting, device):
+    """The program inside Oracle.app uses the Mac's own graphics; only the voice model is downloaded."""
+    program = tmp_path / "Oracle.app" / "Contents" / "Resources" / "whisper" / "whisper-server"
+    monkeypatch.setattr(voice, "mac_bundled_server", lambda: program)
+    s = {"voice": True, "voiceQuality": "auto", "voiceLanguage": "auto", "voiceDevice": setting}
+    v = voice.Voice(tmp_path, tmp_path / "tmp", settings=lambda: s, hardware=lambda: MAC, changed=lambda: None,
+                    log_sink=llamasrv.RingLog(10), platform="darwin", machine="arm64")
+    st = v.status()
+    model = voice.model_for(st["quality"], "auto")
+    assert (st["state"], st["device"], st["downloadMB"]) == ("missing", device, model.mb)
+    v._ensure_dirs()
+    (v.models_dir / model.name).write_bytes(b"model")
+    assert v.status()["state"] == "ready"

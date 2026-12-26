@@ -944,9 +944,9 @@ and noise tags (`[BLANK_AUDIO]`, `(music)`) are removed.
 | Key | Type, default | Allowed | Notes |
 |---|---|---|---|
 | `voice` | bool, `true` | | The microphone in the message box. |
-| `voiceQuality` | `"auto"` | `auto`, `fast`, `balanced`, `best` | Fast: base (82 MB), Balanced: small (264 MB), Best: large-v3-turbo (574 MB). Automatic: Best on an NVIDIA card, else Balanced (8 or more processor threads) or Fast. With the language English, Fast and Balanced use the English-only models. |
+| `voiceQuality` | `"auto"` | `auto`, `fast`, `balanced`, `best` | Fast: base (82 MB), Balanced: small (264 MB), Best: large-v3-turbo (574 MB). Automatic: Best on an NVIDIA card or a Mac with Apple silicon, else Balanced (8 or more processor threads) or Fast. With the language English, Fast and Balanced use the English-only models. |
 | `voiceLanguage` | `"auto"` | `auto` or one of 30 language codes (`en`, `es`, `fr`, `de`, …) | Auto: Whisper finds the language and keeps it after 4 seconds of speech. |
-| `voiceDevice` | `"auto"` | `auto`, `gpu`, `cpu` | PC only. Where whisper.cpp runs. |
+| `voiceDevice` | `"auto"` | `auto`, `gpu`, `cpu` | PC only. Where whisper.cpp runs. A Mac uses its own graphics (Metal) with the program inside Oracle.app and downloads only the model; elsewhere `gpu` needs an NVIDIA card. |
 
 ## Oracle's voice and voice conversations (2.2)
 

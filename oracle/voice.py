@@ -829,8 +829,9 @@ class Voice(Downloads):
         if self._cpu_only and device == "gpu":
             out["note"] = "Your graphics card had no room for voice typing, so it runs on the processor (slower)."
         why = self._available()
-        if device == "gpu" and not has_nvidia(self.hardware() or {}) and self._override() is None \
-                and not self.server_command:
+        # (A Mac has no NVIDIA card and needs none: the program inside Oracle.app uses Metal.)
+        if device == "gpu" and self.platform != "darwin" and not has_nvidia(self.hardware() or {}) \
+                and self._override() is None and not self.server_command:
             why = why or MSG_NO_NVIDIA
         if why:
             out.update(state="unavailable", message=why)
