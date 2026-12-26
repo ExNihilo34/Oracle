@@ -1344,6 +1344,25 @@ def check_app_update(c: Client) -> dict:
             "note": msg}
 
 
+def check_speed(c: Client, model_id: str) -> dict:
+    """The speed modes (Oracle 3.10) with a real llama.cpp and model: the newest build has the options
+    of every mode, the model loads and writes in each, and gets its own settings back afterwards."""
+    st = c.ok("POST", "/api/models/speed", {"id": model_id})
+    if sorted(st["supported"]) != ["eco", "fast", "standard", "turbo"]:
+        raise Fail(f"this llama.cpp only has the speed modes {st['supported']}")
+
+    def finished() -> Optional[dict]:
+        now = c.ok("GET", "/api/models/speed")
+        return None if now["running"] else now
+
+    st = wait_until(finished, 1200, "the comparison of the speed modes", 3)
+    if st["message"] or [r["mode"] for r in st["rows"]] != ["standard", "eco", "fast", "turbo"] or not st["fastest"]:
+        raise Fail(f"the comparison of the speed modes ended with {json.dumps(st)}")
+    wait_until(lambda: c.ok("GET", "/api/status")["model"].get("state") == "loaded", 300, "the model to load again")
+    chat_once(c, "Say hello in three words.")
+    return {"fastest": st["fastest"], "tokensPerSecond": {r["mode"]: r["tokensPerSecond"] for r in st["rows"]}}
+
+
 def setup_command(setup: Path, log: Path) -> list[str]:
     """Run Setup (or the uninstaller) without any window; Inno Setup writes what it did to ``log``."""
     return [str(setup), *SILENT, f"/LOG={log}"]
@@ -1601,6 +1620,9 @@ def run(args: argparse.Namespace) -> dict:
         # 5. the 2.0 features: test report, tool loop, thinking level, projects, queue
         check_features(c, step, model_id=model_id, source=not args.exe)
         step("2.2 voice typing", **check_voice(c, home))
+
+        if not args.exe:  # (Oracle's own code from this source tree: the built app's is the same)
+            step("3.10 speed modes", **check_speed(c, model["id"]))
 
         # 6. OpenAI passthrough, as another program on this PC uses it (no Origin header, no key)
         check_openai(Client(port, origin=False))
