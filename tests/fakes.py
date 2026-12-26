@@ -886,11 +886,11 @@ class FakeBackend:
         return out
 
     async def create_project(self, name: str, description: str = "", instructions: str = "", *,
-                             by: str = "pc") -> dict[str, Any]:
-        self._call("create_project", name, description, instructions, by=by)
+                             by: str = "pc", project_id: str = "") -> dict[str, Any]:
+        self._call("create_project", name, description, instructions, by=by, **({"project_id": project_id} if project_id else {}))
         if len(self._projects) >= MAX_PROJECTS:
             raise UserError(f"You can have up to {MAX_PROJECTS} projects.", 409)
-        project_id = uuid.uuid4().hex[:16]
+        project_id = project_id or uuid.uuid4().hex[:16]
         now = _now()
         self._projects[project_id] = {"id": project_id, "name": name.strip(), "description": description,
                                       "instructions": instructions, "instructionsBy": by, "starred": False,

@@ -603,7 +603,7 @@ doesn't follow it (`loop`).
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/chats/import` | Only for another machine's Oracle (the paired device this machine made for it; 403 for anyone else). `{"chat": Chat, "origin": "<machine id>:<chat id>", "projectId"?, "reminders"?: [{"message", "at"}]}` → 201 with the chat kept here under a new id, or 200 with the one kept before for the same `origin` (then nothing else is added). The chat's own project, queue and unknown keys are dropped; a reply that was being written is marked interrupted; its artifacts are kept again here; `reminders` (at most 50, `at` in seconds since 1970) wait here from then on, in that chat. |
+| POST | `/api/chats/import` | Only for another machine's Oracle (the paired device this machine made for it; 403 for anyone else). `{"chat": Chat, "origin": "<machine id>:<chat id>", "projectId"?, "reminders"?: [{"message", "at"}]}` → 201 with the chat kept here under its own id (a new one if that is taken or was deleted here), or 200 with the one kept before for the same `origin` (then nothing else is added). The chat's own project, queue and unknown keys are dropped; a reply that was being written is marked interrupted; its artifacts are kept again here; `reminders` (at most 50, `at` in seconds since 1970) wait here from then on, in that chat. |
 
 ## Working on your other machines (3.3)
 
@@ -650,7 +650,7 @@ every chat); who did it is recorded (`instructionsBy`, `addedBy`: `"pc"` or a de
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/projects` | `[]ProjectSummary` `{id, name, description, starred, updatedAt, files, chats}` (`files` and `chats` are counts): starred first, then newest activity |
-| POST | `/api/projects` | `{"name":"...","description":"...","instructions":"..."}` (the last two optional) → 201 `Project`. 400 `Give the project a name.` · 409 `You can have up to 200 projects.` |
+| POST | `/api/projects` | `{"name":"...","description":"...","instructions":"..."}` (the last two optional) → 201 `Project`. Another machine's Oracle, moving a project here, also sends `"id"`, which is kept when it is free; from anyone else it is ignored. 400 `Give the project a name.` · 409 `You can have up to 200 projects.` |
 | GET | `/api/projects/{id}` | `Project` = the summary with `files` as the list `[]ProjectFile` (newest first), plus `createdAt`, `instructions`, `instructionsBy` and `knowledge`. 404 `That project doesn't exist any more.` |
 | PATCH | `/api/projects/{id}` | any of `name`, `description`, `instructions`, `starred` → `Project` |
 | DELETE | `/api/projects/{id}?chats=keep` | → `{"ok":true}`. `chats=keep` (the default) leaves the project's chats as ordinary chats; `chats=delete` deletes them too. |

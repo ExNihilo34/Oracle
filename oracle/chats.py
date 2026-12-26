@@ -1694,7 +1694,8 @@ class ChatStore:
 
     def import_chat(self, raw: Any, *, origin: str, project_id: str = "") -> tuple[Chat, bool]:
         """Oracle 3.0: keep a chat another machine made while it couldn't reach this one (or had
-        before it showed this one's chats), under a new id. ``origin`` says where it came from
+        before it showed this one's chats), under its own id, or a new one when that is taken here
+        (programs and open pages that know it still find it). ``origin`` says where it came from
         ("<machine id>:<chat id>"): the same chat sent twice (an answer lost on the way) is kept
         once. ``project_id``: the project it belongs to here ("" for none; its own projectId,
         that machine's, is never kept). Returns (the chat, whether it is new). Raises UserError
@@ -1708,10 +1709,10 @@ class ChatStore:
             raise UserError("That isn't a chat.")
         if project_id and not valid_id(project_id):
             raise UserError("That project id isn't valid.")
-        while True:
+        theirs = raw.get("id")
+        chat_id = theirs if isinstance(theirs, str) and re.fullmatch(r"[a-f0-9]{16}", theirs) else new_chat_id()
+        while chat_id in self._summaries or chat_id in self._deleted or self._path(chat_id).exists():
             chat_id = new_chat_id()
-            if chat_id not in self._summaries and chat_id not in self._deleted and not self._path(chat_id).exists():
-                break
         clean = {k: copy.deepcopy(v) for k, v in raw.items() if k in _CHAT_KEYS and k not in ("id", "generating")}
         clean.pop("projectId", None)
         clean.pop("temporary", None)

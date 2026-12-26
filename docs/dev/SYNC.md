@@ -53,7 +53,8 @@ can conflict: there is one copy of each chat, on the home, and every device look
   machines use this one" on the PC and pair the PC on the Mac mini to use the PC's models too).
 * **This machine's own chats move home** (`Mover`): when it first shows the home's chats, and
   whenever the home is back after an outage, its own chats and projects (with files,
-  instructions and memory) are sent there; each chat under a new id, kept once even if sent
+  instructions and memory) are sent there; each under the id it had (a new one
+  if the home has that id already), so programs that know it still find it, kept once even if sent
   twice (`ChatStore.import_chat`, `importedFrom`), with the reminders that wait in it (they
   come due on the home from then on). A copy of everything moved stays in
   `<data>/sync/moved/`. A chat being answered, or a thread still at work, waits. A project that

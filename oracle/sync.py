@@ -11,9 +11,9 @@ the Machines page pairs them, oracle.cluster). From then on, while that machine 
   about the chats (``merge_status``); what is about this machine itself (its llama.cpp, its
   downloads, its updates, its machines, its microphone) stays this machine's.
 * The chats and projects this machine has itself (made before it showed the home's, or while
-  the home couldn't be reached) are moved to the home (``Mover``): each chat under a new id there,
-  a project with its files, instructions and memory. A copy of each stays in
-  ``<data>/sync/moved/`` on this machine. The home keeps a chat sent twice only once.
+  the home couldn't be reached) are moved to the home (``Mover``): each chat and project under
+  its own id (a new one if that is taken there), a project with its files, instructions and
+  memory. A copy of each stays in ``<data>/sync/moved/`` on this machine. The home keeps a chat sent twice only once.
 
 While the home can't be reached, this Oracle shows its own chats again (Status.sync says so) and
 moves what was made meanwhile as soon as the home is back.
@@ -498,7 +498,8 @@ class Mover:
                 home_pid = ""  # (deleted there meanwhile: made again)
         if not home_pid:
             made = await self._call(session, link, "POST", "/api/projects", {
-                "name": project.get("name") or "Project", "description": project.get("description") or "",
+                "id": pid, "name": project.get("name") or "Project",
+                "description": project.get("description") or "",
                 "instructions": project.get("instructions") or ""})
             if not isinstance(made, dict) or not isinstance(made.get("id"), str):
                 raise MoveError(f"{link.name} didn't make the project.")

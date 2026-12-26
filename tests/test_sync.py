@@ -52,7 +52,7 @@ def test_the_chat_list_version_changes_with_what_the_list_shows(tmp_path: Path) 
     assert store.version > v3
 
 
-def test_a_chat_from_another_machine_is_kept_once_under_a_new_id(tmp_path: Path) -> None:
+def test_a_chat_from_another_machine_is_kept_once_under_its_own_id(tmp_path: Path) -> None:
     store = ChatStore(tmp_path / "chats")
     raw = {"id": "aaaabbbbccccdddd", "title": "From the PC", "projectId": "0123456789abcdef",
            "queue": [{"id": "q1", "content": "later"}], "secret": "kept out",
@@ -60,7 +60,7 @@ def test_a_chat_from_another_machine_is_kept_once_under_a_new_id(tmp_path: Path)
                         {"id": "m2", "role": "assistant", "content": "Hi", "pending": True,
                          "createdAt": "2026-12-20T10:00:01Z"}]}
     chat, new = store.import_chat(raw, origin="machine1:aaaabbbbccccdddd")
-    assert new and chat["id"] != raw["id"] and chat["title"] == "From the PC"
+    assert new and chat["id"] == raw["id"] and chat["title"] == "From the PC"
     assert "projectId" not in chat and "queue" not in chat and "secret" not in chat
     assert not chat["messages"][1].get("pending") and chat["messages"][1].get("error")  # (interrupted there)
     again, new2 = store.import_chat(raw, origin="machine1:aaaabbbbccccdddd")
@@ -69,6 +69,13 @@ def test_a_chat_from_another_machine_is_kept_once_under_a_new_id(tmp_path: Path)
     # It survives a restart, and so does knowing where it came from.
     store2 = ChatStore(tmp_path / "chats")
     assert store2.import_chat(raw, origin="machine1:aaaabbbbccccdddd")[0]["id"] == chat["id"]
+    # An id that is taken here, was deleted here or isn't one: a new id, and nothing here is replaced.
+    other, new3 = store.import_chat({**raw, "title": "Other"}, origin="machine2:aaaabbbbccccdddd")
+    assert new3 and other["id"] != raw["id"] and store.get(raw["id"])["title"] == "From the PC"
+    store.delete(other["id"])
+    for bad in (other["id"], "../../aaaabbbbcccc", "", None, 5):
+        made, _ = store.import_chat({**raw, "id": bad}, origin=f"machine3:{len(store.list()):08x}")
+        assert made["id"] != bad and len(made["id"]) == 16
     with pytest.raises(UserError):
         store.import_chat(raw, origin="no colon")
     with pytest.raises(UserError):
@@ -308,6 +315,30 @@ async def test_only_the_other_machines_oracle_may_send_a_chat_to_keep(two: Pair)
                           headers={"Authorization": f"Bearer {other_token}"}) as r:
             assert r.status == 403
     assert len(kept) == 1 and kept[0][1] == "pc:aaaabbbbccccdddd"
+
+
+async def test_only_the_other_machines_oracle_may_say_a_projects_id(two: Pair) -> None:
+    await two.start()
+    two.home.is_machine_device = lambda d: d == two.device  # type: ignore[attr-defined]
+    phone, _ = await get_auth(two.home_app).devices.add("Alex's iPhone", "app", "100.1.1.1")
+    made = []
+    async with aiohttp.ClientSession() as s:
+        for token, pid in ((two.token, "aaaabbbbccccdddd"), (phone, "1111222233334444")):
+            async with s.post(f"http://127.0.0.1:{two.gate.port}/api/projects", json={"id": pid, "name": "Garden"},
+                              headers={"Authorization": f"Bearer {token}"}) as r:
+                assert r.status == 201, await r.text()
+                made.append((await r.json())["id"])
+    assert made[0] == "aaaabbbbccccdddd" and made[1] != "1111222233334444"
+
+
+def test_a_project_keeps_its_id_only_when_it_is_free(tmp_path: Path) -> None:
+    store = projects_mod.ProjectStore(tmp_path / "projects")
+    first = store.create("Garden", project_id="aaaabbbbccccdddd")
+    second = store.create("Other", project_id="aaaabbbbccccdddd")
+    assert first["id"] == "aaaabbbbccccdddd" and second["id"] != first["id"]
+    assert store.get(first["id"])["name"] == "Garden"
+    for bad in ("../../aaaabbbbcc", "AAAABBBBCCCCDDDD", "abc"):
+        assert store.create("Bad", project_id=bad)["id"] != bad
 
 
 # ---------------------------------------------------------------------------
@@ -610,7 +641,7 @@ async def test_this_machines_own_chats_and_projects_move_to_the_home(tmp_path: P
     async with aiohttp.ClientSession() as session:
         busy.add(plain["id"])
         await mover.run(link, session)
-        assert [p["name"] for p in fake_home.made_projects] == ["Garden"]
+        assert [(p["name"], p["id"]) for p in fake_home.made_projects] == [("Garden", project["id"])]
         moved = {b["origin"] for b in fake_home.imported}
         assert moved == {f"pc:{in_project['id']}"}  # (the busy one waits)
         assert fake_home.imported[0]["projectId"] == "0000000000000001"
