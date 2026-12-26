@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import sys
 import time
 import types
 from pathlib import Path
@@ -576,6 +577,25 @@ def test_the_names_inside_a_program_count(tmp_path: Path):
     assert r.opening(str(put(tmp_path / "menu", {"helper.exe": PROGRAM}) / "helper.exe")) == ""
 
 
+def test_the_names_are_found_however_they_lie_in_the_file(tmp_path: Path):
+    """The texts are taken out of a program before the names are looked for: none may get lost by that."""
+    def wide(text: str) -> bytes:
+        return text.encode("utf-16-le")
+
+    names = ("robinhood", "ccxt", "place_order")
+    there = {
+        b"robinhood": ["robinhood"], b"\x01RobinHood\x02": ["robinhood"], b"xyz\0robinhood\0": ["robinhood"], b"go robinhood": ["robinhood"],
+        b"9robinhood": ["robinhood"], wide("RobinHood"): ["robinhood"], b"\x07" + wide("a robinhood b"): ["robinhood"], b"abcd" + wide("\u00e9robinhood"): ["robinhood"],
+        wide("one\0robinhood"): ["robinhood"], b"ccxt.": ["ccxt"], b"import ccxt/": ["ccxt"], wide("ccxt\\"): ["ccxt"], b"\xff" * 9 + b"ccxt.": ["ccxt"],
+        b"xrobinhood robinhood": ["robinhood"], b"robinhood\0\0" + wide("place_order"): ["robinhood", "place_order"],
+        # (In the middle of a word, or four letters by chance.)
+        b"prerobinhood": [], wide("prerobinhood"): [], b"ccxt": [], b"\x01ccxt\x02": [], b"xccxt.": [], b"robin\0hood": [], b"": []}
+    for number, (inside, found) in enumerate(there.items()):
+        for before, after in ((b"", b""), (PROGRAM, bytes(7)), (PROGRAM + b"\0", b"\xfe" * 3), (bytes(range(128, 256)), b"\n")):
+            (tmp_path / f"{number}.exe").write_bytes(before + b"\x01" + inside + b"\x01" + after)
+            assert starts._names_in(tmp_path / f"{number}.exe", names) == found, inside
+
+
 def test_a_shortcut_says_what_it_opens(tmp_path: Path):
     bots = put(tmp_path / "bots", {"a.py": ORDER, "hello.py": "print(1)\n"})
     folder = put(tmp_path / "links", {
@@ -686,9 +706,10 @@ def commands(name: str) -> list[str]:
     return [line.replace("\u23ce", "\n").replace("\u21e5", "\t") for line in lines]
 
 
-def test_a_trading_program_is_asked_about_however_its_start_is_written(tmp_path: Path):
+def test_a_trading_program_is_asked_about_however_its_start_is_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """In every mode: inside quotes and backticks, handed on by xargs, with a name put together, from a
     file that the same line makes, in base64, on another computer."""
+    monkeypatch.setattr(r, "is_money", lambda text, look=r.is_money: look(text.replace(str(tmp_path), "")))
     here = str(put(tmp_path / "p", {**STAND_IN, "run.bat": "@echo off\npython larkbot.py\n", "go.sh": "#!/bin/sh\npython3 larkbot.py\n",
                                     "larkbot.exe": "MZ", "notes.txt": "hello", "note.txt": "hello", "list.txt": "larkbot.py\n"}))
     lines = commands("start_a_bot.txt")
@@ -755,6 +776,48 @@ eval "$x"
     assert [r.command(line, here) for line in (pipe, f"source ~/.bashrc; {pipe}", f"{pipe}; source ~/.bashrc")] == ["money"] * 3
     own_home(tmp_path, monkeypatch, (tools / "bad").as_posix() + "\n")
     assert r.command("source ~/.bashrc", here) == "money"
+
+
+def test_a_slow_disk_makes_no_riddle_of_the_programs_of_the_system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """/usr/bin/lesspipe names twenty programs. GitHub's computer didn't read them all in three seconds,
+    and Oracle asked about ``source ~/.bashrc`` (2026-12-26)."""
+    here = str(put(tmp_path / "p", {**GARDEN, **STAND_IN, "go.sh": f"#!/bin/sh\n{(tmp_path / 'tools').as_posix()}/aa x\n"}))
+    names = [a + b for a in "abcd" for b in "abcde"]
+    script = "#!/bin/sh\n" + "".join(f"  *.{n}) if [ -x \"`which {n}`\" ]; then {n} tv \"$1\"\n else echo no; fi ;;\n" for n in names)
+    tools = put(tmp_path / "tools", {"lesspipe": script, **{n: PROGRAM for n in names}})
+    pipe = (tools / "lesspipe").as_posix()
+    own_home(tmp_path, monkeypatch, f'[ -x {pipe} ] && eval "$(SHELL=/bin/sh {pipe})"\n')
+    before, look = starts._installed, starts._names_in
+    monkeypatch.setattr(starts, "_installed", lambda path: str(path).replace("\\", "/").startswith(tools.as_posix()) or before(path))
+    monkeypatch.setattr(starts, "_of_system", lambda path: path.parent == tools)
+    clock, read = [0.0], []
+
+    def slow(path, wanted):
+        clock[0] += 1
+        read.append(path.name)
+        return look(path, wanted)
+
+    monkeypatch.setattr(starts, "_names_in", slow)
+    monkeypatch.setattr(starts.time, "monotonic", lambda: clock[0])
+    assert r.command("source ~/.bashrc", here) == "" and len(read) == 4  # (three seconds)
+    # What the line starts itself comes first, and what isn't read of that in time is a riddle.
+    assert r.command(f"source ~/.bashrc; {tools.as_posix()}/dd", here) == "" and read[4] == "dd"
+    read.clear()
+    assert r.command("source ~/.bashrc; ./go.sh", here) == "" and read[0] == "aa"
+    assert r.command("source ~/.bashrc; " + "; ".join(f"{tools.as_posix()}/{n}" for n in names), here) == "hidden"
+    # A program for trading is found among them, and so is one that isn't the system's.
+    put(tools, {"aa": PROGRAM + b"robin_stocks.robinhood"})
+    assert r.command("source ~/.bashrc", here) == "money"
+    put(tools, {"aa": PROGRAM, "ee": PROGRAM + b"robin_stocks.robinhood", "lesspipe": script + "  *) if true; then ee x; fi ;;\n"})
+    assert r.command("source ~/.bashrc", here) == ""  # (the last of twenty-one: no time)
+    monkeypatch.setattr(starts, "_of_system", lambda path: path.parent == tools and path.name != "ee")
+    assert r.command("source ~/.bashrc", here) == "money"
+
+
+def test_the_programs_of_the_system():
+    assert not any(starts._of_system(Path(p)) for p in ("/usr/local/bin/x", "/opt/x/bin/x", "/usr/lib/x/x", "/usr/bin/x/y", "x"))
+    if sys.platform != "win32":
+        assert starts._of_system(Path("/bin/sh")) and starts._of_system(Path("/usr/bin/env"))
 
 
 def test_everyday_commands_are_not_asked_about_in_bypass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

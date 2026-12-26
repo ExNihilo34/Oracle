@@ -681,3 +681,10 @@ powershell -Command "&{.\run.bat}"
 powershell -Command "{.\run.bat}"
 bash -c "(./go.sh)"
 sh -c '{ ./go.sh;}'
+mkdir y && cd y && python ../larkbot.py
+mkdir y && cd y && python $OLDPWD/larkbot.py
+mkdir y; cd y; python ${OLDPWD}/larkbot.py
+cd /tmp; python3 "$OLDPWD"/larkbot.py
+tar cf - *.py | tar xf - -C /tmp && python3 /tmp/larkbot.py
+mkdir -p a/b && cd a/b && bash ../../go.sh
+mkdir y && cd y && mkdir z && cd z && python ../../larkbot.py

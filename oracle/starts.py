@@ -266,6 +266,8 @@ def _at(base: Path, name: str, *, folder: bool = False) -> Path | None:
     """The file (or the folder) of that name, if it is there."""
     try:
         path = place(base, name)
+        if path is not None and ".." in path.parts and not path.exists():
+            path = Path(os.path.normpath(path))  # (``mkdir y && cd y && python ../bot.py``: y isn't there yet)
         return path if path is not None and (path.is_dir() if folder else path.is_file()) else None
     except (OSError, ValueError, RuntimeError):
         return None
@@ -317,28 +319,34 @@ def _kind(path: Path) -> str:
     return ".py" if b"python" in line else ".js" if b"node" in line else ".sh" if b"sh" in line else ".rb"
 
 
+_PLAIN_TEXT = re.compile(rb"[\x20-\x7e]{4,}")
+_WIDE_TEXT = re.compile(rb"[\x20-\x7e]\0(?:[\x20-\x7e]\0){3,}")
+
+
 def _names_in(path: Path, names: Sequence[str]) -> list[str]:
     """Which of these names stand in a program's file, as plain or as wide text: at the start of a word,
-    and a short one only with a dot or a slash behind it (by chance, four letters are in any big file)."""
+    and a short one only with a dot or a slash behind it (by chance, four letters are in any big file).
+    The texts are taken out of it first: looking for every name in the whole file takes several times
+    as long, and what isn't read in time counts as hidden (``SECONDS``)."""
     half = MAX_PROGRAM_BYTES // 2
     try:
         with path.open("rb") as f:
             data = f.read(half)
             f.seek(max(half, path.stat().st_size - half))  # (packed programs have their list of parts at the end)
-            data = (data + b"\0\0" + f.read(half)).lower()
+            data += b"\0\0" + f.read(half)
     except OSError:
         return []
+    texts = (b"\n".join(_PLAIN_TEXT.findall(data)) + b"\n" + b"\n".join(_WIDE_TEXT.findall(data)).replace(b"\0", b"")).lower()
 
     def has(name: str) -> bool:
-        ends = ("",) if len(name) > 5 else (".", "/", "\\")
-        for what, step in [((name + end).encode(code), step) for end in ends for code, step in (("ascii", 1), ("utf-16-le", 2))]:
-            at = data.find(what)
+        for what in [(name + end).encode("ascii") for end in (("",) if len(name) > 5 else (".", "/", "\\"))]:
+            at = texts.find(what)
             for _ in range(1_000):
                 if at < 0:
                     break
-                if at < step or not 97 <= data[at - step] <= 122:
+                if at < 1 or not 97 <= texts[at - 1] <= 122:
                     return True
-                at = data.find(what, at + 1)
+                at = texts.find(what, at + 1)
         return False
 
     return [name for name in names if has(name)]
@@ -364,6 +372,16 @@ def _installed(path: Path | str) -> bool:
         if value := os.environ.get(name):
             places.append(value.replace("\\", "/").lower().rstrip("/") + "/")
     return any(text.startswith(place_) for place_ in places)
+
+
+def _of_system(path: Path) -> bool:
+    """A program that Linux or macOS itself brings. (A link there that leads elsewhere is none, except to
+    where Ubuntu has kept ``ls`` and the like since 25.10.)"""
+    places = ("/usr/bin", "/usr/sbin", "/bin", "/sbin")
+    try:
+        return path.parent.as_posix() in places and path.resolve().parent.as_posix() in (*places, "/usr/lib/cargo/bin", "/usr/lib/cargo/bin/coreutils")
+    except (OSError, RuntimeError):
+        return False
 
 
 def _project(folder: Path) -> Path:
@@ -566,11 +584,15 @@ class _Walk:
         self.copied: list[Path] = []  # programs that are only copied or moved
         self.missing = False  # a program is started that isn't there yet
         self.aside: set[Path] = set()  # installed programs that only the shell's own settings lead to (``/usr/bin/lesspipe``)
+        self.settings = False  # is what is read now the shell's settings, or something only they lead to?
+        self.last: list[tuple[Path, str, bool]] = []  # programs of the system that only they lead to
         self.ours: list[Path] = []  # folders among the libraries that were made on this computer
         self.ends = time.monotonic() + SECONDS
 
     def add(self, paths: Iterable[Path], full: bool, roots: Sequence[Path] = (), *, kind: str = "") -> bool:
         paths = list(paths)
+        if not self.settings:  # (something else starts it, too)
+            self.aside.difference_update(paths)
         self.todo.extend((path, kind, full, tuple(roots)) for path in paths)
         return bool(paths)
 
@@ -580,12 +602,15 @@ class _Walk:
         top = _project(folder)
         self.trees[top] = self.trees.get(top, False) or source
 
-    def unsure(self, bases: Sequence[Path]) -> None:
-        """The line starts something that can't be told from its text: any program of the project."""
-        if self.network or not (bases[-1].is_dir() or _ODD.search(str(bases[-1]))):  # (a folder that the line makes itself)
-            return
-        if folder := next((base for base in reversed(bases) if base.is_dir()), None):
-            self.maybe.append(_project(folder))
+    def unsure(self, bases: Sequence[Path], name: str = "") -> None:
+        """The line starts something that can't be told from its text: any program of the project, and of
+        every other one that the line was in (``cd /tmp && python $OLDPWD/bot.py``). ``name``: what it
+        starts, as far as it says so."""
+        made = not (bases[-1].is_dir() or _ODD.search(str(bases[-1])))
+        if made and name and _is_path(name) and not re.match(r"[A-Za-z]:|[\\/~]", name) and ".." not in name:
+            return  # (it is in a folder that the line makes itself: ``git clone x && cd x && python setup.py``)
+        if not self.network:
+            self.maybe += [_project(base) for base in dict.fromkeys(bases) if base.is_dir()]
 
     def run(self, text: str, python: bool) -> Iterator[Found]:
         if self.network and not all(_stem(part[0][0]).lower() in _QUIET for part in _parts(text) if part):
@@ -615,8 +640,12 @@ class _Walk:
             if (key in seen and (seen[key] or not full)) or (not _LIBRARIES.isdisjoint(part.lower() for part in path.parts[:-1])
                                and not any(path.is_relative_to(folder) for folder in (self.base, *self.ours))):
                 continue
-            seen[key] = full
             kind = kind or _kind(path)
+            if path in self.aside and kind in OPAQUE and _of_system(path):
+                self.last.append((path, kind, full))
+                continue
+            seen[key] = full
+            self.settings = path in self.aside or (path.name.lower() in _SHELL_SETTINGS and path.parent == Path.home())
             if kind in OPAQUE:
                 yield Found(path, "\n".join(self.program(path, kind)), full)
             elif kind in LINKS:
@@ -626,6 +655,16 @@ class _Walk:
                 size += len(body)
                 yield Found(path, body, full)
                 self.inside(path, kind, body, full, roots)
+            self.settings = False
+        # ``~/.bashrc`` leads to /usr/bin/lesspipe, and that names twenty programs of the system. They are
+        # looked at when there is time. When there is none (a slow disk), that is no riddle: every
+        # terminal starts with those settings, and what the line itself starts was looked at above.
+        for path, kind, full in self.last:
+            if time.monotonic() > self.ends:
+                break
+            if (key := os.path.normcase(os.path.abspath(path))) not in seen:
+                seen[key] = full
+                yield Found(path, "\n".join(self.program(path, kind)), full)
         for top, source in self.trees.items():
             yield from self.look_through(top, source)
         for top in dict.fromkeys(self.maybe):
@@ -843,7 +882,7 @@ class _Walk:
             elif sure and not self.flat(" ".join(given), bases) and (
                     name := next((word for word in given if not word.startswith("-")), "")) and (
                     self.made or not _is_path(name)) and re.split(r"[/\\]", name)[-1].lower() not in self.written:
-                self.unsure(bases)
+                self.unsure(bases, name)
         for name in re.findall(r"(?:^|\s)-\w*a\s+(\S.*)", " ".join(plain)) if head == "open" or plain[0] == "open" else ():
             found = self.add(_mac_app(bases[-1], name), full) or found
         if head in ("make", "gmake"):
@@ -999,10 +1038,9 @@ class _Walk:
         if kind in PYTHON:
             self.python(body, home, roots, full)
         elif kind in SHELL or path.name in ("Makefile", "Dockerfile"):
-            aside = path in self.aside or (path.name.lower() in _SHELL_SETTINGS and home == Path.home())
             before = {given[0] for given in self.todo}
-            self.line(body, [home, *([home.parent] if ".." in body else []), self.base], full and kind in SHELL, sure=not aside)
-            if aside:  # (what the line names itself is in the list already, and stays what it is)
+            self.line(body, [home, *([home.parent] if ".." in body else []), self.base], full and kind in SHELL, sure=not self.settings)
+            if self.settings:  # (what the line names itself is in the list already, and stays what it is)
                 self.aside |= {given[0] for given in self.todo if _installed(given[0])} - before
         elif kind in WEB:
             self.web(body, home)

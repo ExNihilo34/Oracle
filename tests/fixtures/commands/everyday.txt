@@ -453,3 +453,5 @@ sh tools/copy.sh
 bash -c "tools/copy.sh a b"
 python "notes (1).py"
 python "(old).py"
+mkdir y && cd y && python hello.py
+git clone https://github.com/x/y; cd y; node scripts/build.js
