@@ -94,6 +94,8 @@ const SHELL = [
   '/assets/ui/temporary.js',
   '/assets/ui/textfile.js',
   '/assets/ui/draftpics.js',
+  '/assets/ui/photostate.js',
+  '/assets/ui/photoview.js',
   '/assets/ui/documents.js',
   '/assets/ui/speed.js',
   '/assets/ui/linkcheck.js',

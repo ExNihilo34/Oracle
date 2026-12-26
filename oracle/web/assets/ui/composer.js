@@ -10,7 +10,7 @@
 import { h, icon, iconButton, progressBar, setProgress, coarsePointer, kbd, pct } from './dom.js';
 import { state, on, navigate } from './store.js';
 import { toast } from './toasts.js';
-import { api } from '../api.js';
+import { api, ApiError } from '../api.js';
 import { confirmDialog } from './overlay.js';
 import { Dictation, micSupported, micSecure } from './dictation.js';
 import { T as VOICE_T, voiceShown, micAction, micProblem, composeText, spokenText, clock } from './voicestate.js';
@@ -26,6 +26,9 @@ import { T as TALK_T, talkShown, installProgress } from './talkstate.js';
 import { modelLine, modelIdle, MODEL_LINE_TEXT } from './modelline.js';
 import { selectModel } from './modelpicker.js';
 import { PICK } from './textfile.js';
+import { openPhoto } from './photoview.js';
+import { ACCEPT, isImage, needsHelp } from './photostate.js';
+import { readBase64 } from './projectops.js';
 
 const MAX_IMAGES = 8;
 const WAVE_BARS = 32;
@@ -46,8 +49,13 @@ export function modelInfo() {
   };
 }
 
-/** Downscale an image file in the browser (max 1600 px) and return a data: URL. */
+/** Downscale an image file in the browser (max 1600 px) and return a data: URL. A picture the
+ *  browser can't show (HEIC, as iPhones take them) is made a JPEG by Oracle first. */
 async function prepareImage(file) {
+  if (needsHelp(file)) {
+    const { image } = await api.post('/api/pictures', { data: await readBase64(file) });
+    return image;
+  }
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((resolve, reject) => {
@@ -73,7 +81,6 @@ async function prepareImage(file) {
   }
 }
 
-const isImage = (f) => !!f && typeof f.type === 'string' && f.type.startsWith('image/');
 
 /**
  * busy(): true while a message is on its way and another can't be sent yet (see chat.js).
@@ -87,7 +94,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     class: 'composer-input', rows: '1', placeholder, 'aria-label': 'Message Oracle',
     autocomplete: 'off', spellcheck: 'true', enterkeyhint: coarsePointer() ? 'enter' : 'send',
   });
-  const fileInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true });
+  const fileInput = h('input', { type: 'file', accept: ACCEPT, multiple: true, hidden: true });
   const attachBtn = iconButton('plus', 'Add images', { cls: 'attach-btn', tip: 'Add images' });
   const ring = h('span', { class: 'model-btn-ring', hidden: true });
   // A hollow dot in front of the name while the model isn't in memory (Oracle 3.1.1).
@@ -299,7 +306,15 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
         updateButtons();
         textarea.focus();
       });
-      thumbs.appendChild(h('div', { class: `attachment${a.data ? '' : ' is-loading'}` }, a.data ? h('img', { src: a.data, alt: `Attached image ${i + 1}` }) : null, remove));
+      let view = null;
+      if (a.data) {
+        view = h('button', { type: 'button', class: 'attachment-open', 'aria-label': `Open image ${i + 1}` }, h('img', { src: a.data, alt: `Attached image ${i + 1}` }));
+        view.addEventListener('click', () => {
+          const ready = attachments.filter((x) => x.data);
+          openPhoto(ready.map((x) => x.data), ready.indexOf(a));
+        });
+      }
+      thumbs.appendChild(h('div', { class: `attachment${a.data ? '' : ' is-loading'}` }, view, remove));
     });
   }
 
@@ -325,9 +340,9 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     for (const a of added) {
       try {
         a.data = await prepareImage(a.file);
-      } catch {
+      } catch (err) {
         attachments = attachments.filter((x) => x !== a);
-        toast("That image couldn't be opened. Try a PNG or JPEG.", { kind: 'error' });
+        toast(err instanceof ApiError && err.message ? err.message : "That image couldn't be opened. Try a PNG or JPEG.", { kind: 'error' });
       }
       renderThumbs();
       updateButtons();
@@ -665,7 +680,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
           h('div', {}, icon('folder', 24), h('p', {}, 'Drop files to add them'), h('small', {}, 'Put the text in your message, or start a project with them.')))
         : h('div', { class: `drop-overlay${ok ? '' : ' is-blocked'}` },
           h('div', {}, icon(ok ? 'image' : 'alert', 24), h('p', {}, ok ? 'Drop images to add them' : "This model can't see images"),
-            h('small', {}, ok ? `PNG, JPEG, WebP or GIF · up to ${MAX_IMAGES}` : 'Choose a model with image support first.')));
+            h('small', {}, ok ? `PNG, JPEG, HEIC, WebP or GIF · up to ${MAX_IMAGES}` : 'Choose a model with image support first.')));
       target.appendChild(overlay);
     });
     target.addEventListener('dragover', (e) => {

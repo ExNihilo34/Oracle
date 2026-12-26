@@ -234,6 +234,7 @@ MSG_PROJECT_NAME = "Give the project a name."
 MSG_PROJECT_CHATS = "“chats” must be keep or delete."
 MSG_UPLOAD_LENGTH = "Oracle couldn't tell how large the file is. Try again."
 MSG_UPLOAD_TOO_LARGE = "This file is larger than 20 MB."
+MSG_PICTURE_TOO_LARGE = "This picture is larger than 20 MB."
 MSG_UPLOAD_BUSY = "Another file is being uploaded. Try again in a moment."
 MSG_UPLOAD_SLOW = "The upload took too long. Try again."
 UPLOAD_SECONDS = 300.0  # how long one upload may hold the lock while its body arrives
@@ -1110,6 +1111,7 @@ class _Api:
         self.backend = state.backend
         self.auth = state.auth
         self.settings_history = SettingsHistory()
+        self.picture_lock = asyncio.Lock()  # one picture made readable at a time
         self.upload_lock = asyncio.Lock()  # one project-file upload at a time for the whole PC
 
     async def _confirm(self, what: str) -> None:
@@ -1871,6 +1873,30 @@ class _Api:
                                           by=_caller(request[AUTH_RESULT]))
         return _ok()
 
+    async def readable_picture(self, request: web.Request) -> web.Response:
+        """{"data": base64} of a picture the browser can't show -> {"image": data: URL of a JPEG}.
+        One at a time (they are large, and reading one takes a program of its own), in turn."""
+        length = request.content_length
+        if length is None:
+            raise UserError(MSG_UPLOAD_LENGTH, 411)
+        if length > MAX_UPLOAD_BODY:
+            raise UserError(MSG_PICTURE_TOO_LARGE, 413)
+        async with self.picture_lock:
+            try:
+                body = await asyncio.wait_for(read_json_object(request, MAX_UPLOAD_BODY), UPLOAD_SECONDS)
+            except asyncio.TimeoutError:
+                raise UserError(MSG_UPLOAD_SLOW, 408) from None
+            encoded = body.get("data")
+            if not isinstance(encoded, str) or not encoded:
+                raise UserError(MSG_UPLOAD_DATA, 400)
+            del body
+            try:
+                data = await asyncio.to_thread(base64.b64decode, encoded, validate=True)
+            except (binascii.Error, ValueError):
+                raise UserError(MSG_UPLOAD_DATA, 400) from None
+            del encoded
+            return json_response({"image": await self.backend.readable_picture(data)})
+
     async def add_project_file(self, request: web.Request) -> web.Response:
         """In this order, so that a paired device can fill neither memory nor the disk: the
         announced size; the one upload lock; the backend's own limits; and only then the body."""
@@ -2516,6 +2542,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_get("/api/projects/{id}", api.get_project)
     r.add_patch("/api/projects/{id}", api.update_project)
     r.add_delete("/api/projects/{id}", api.delete_project)
+    r.add_post("/api/pictures", api.readable_picture)
     r.add_post("/api/projects/{id}/files", api.add_project_file)
     r.add_delete("/api/projects/{id}/files/{file}", api.delete_project_file)
     r.add_get("/api/projects/{id}/files/{file}/text", api.project_file_text)

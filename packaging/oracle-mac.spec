@@ -20,6 +20,7 @@ a = Analysis(  # noqa: F821
                    "oracle.extract", "oracle.projects", "oracle.tools.files", "oracle.screen",
                    "oracle.macscreen", "oracle.macsys", "oracle.speech", "oracle.seal",
                    *collect_submodules("sherpa_onnx"), *collect_submodules("pypdf"),
+                   "pi_heif", *collect_submodules("pi_heif"),
                    *collect_submodules("truststore")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],
     noarchive=False,

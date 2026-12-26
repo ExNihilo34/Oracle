@@ -955,6 +955,10 @@ class FakeBackend:
             self.files_dir = Path(self._temp_dir)
         return self.files_dir
 
+    async def readable_picture(self, data: bytes) -> str:
+        self._call("readable_picture", data)
+        return "data:image/jpeg;base64,/9j/4AAQ"
+
     async def add_project_file(self, project_id: str, name: str, data: bytes, *, added_by: str) -> dict[str, Any]:
         self._call("add_project_file", project_id, name, data, added_by=added_by)
         project = self._project(project_id)

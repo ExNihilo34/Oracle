@@ -38,6 +38,8 @@ import { screenRunning, T as SCREEN_T } from './screenstate.js';
 import { placeKey, loadDraft, saveDraft } from './drafts.js';
 import { downloadChat } from './exportchat.js';
 import { savePictures, loadPictures } from './draftpics.js';
+import { openPhoto } from './photoview.js';
+import { photosOf } from './photostate.js';
 import { T as TEMP_T, isTemporary, temporaryBody, temporaryBar, setDraftTemporary, startDraft, leaveTemporary, staysOpen, keepChat } from './temporary.js';
 
 const SUGGESTIONS = [
@@ -789,8 +791,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
     if (m.images && m.images.length) {
       const imgs = h('div', { class: 'msg-images' });
-      m.images.forEach((src, i) => {
-        if (typeof src === 'string' && src.startsWith('data:image/')) imgs.appendChild(h('img', { src, alt: `Image ${i + 1}`, loading: 'lazy', decoding: 'async' }));
+      photosOf(m.images).forEach((src, i) => {
+        const open = h('button', { type: 'button', class: 'msg-photo', 'aria-label': `Open image ${i + 1}` }, h('img', { src, alt: `Image ${i + 1}`, loading: 'lazy', decoding: 'async' }));
+        open.addEventListener('click', () => openPhoto(node.msg.images, i));
+        imgs.appendChild(open);
       });
       node.el.appendChild(imgs);
     }

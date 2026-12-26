@@ -23,6 +23,9 @@ A file is outside content and may be built to hurt:
 The text carries light marks that ``oracle.textindex`` understands: ``[page 3]`` before each PDF
 page, ``## Slide 2``, ``## Sheet: Costs``, and ``#`` headings for Word and HTML headings.
 
+A photo is the one kind that gives no text: ``photo_in_child`` turns one that browsers can't show
+(HEIC, as iPhones take them) into a JPEG, for a message.
+
 Making the text harmless against the model's control tokens is not done here: whoever puts it
 into a prompt passes it through ``oracle.tools.defang``. File contents are never logged.
 """
@@ -30,13 +33,16 @@ into a prompt passes it through ``oracle.tools.defang``. File contents are never
 from __future__ import annotations
 
 import asyncio
+import base64
 import codecs
 import contextlib
+import io
 import json
 import logging
 import os
 import posixpath
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -48,10 +54,11 @@ from urllib.parse import unquote
 from xml.parsers import expat
 
 from oracle import pagetext, procutil
+from oracle.schema import UserError
 
 __all__ = [
     "EXTRACT_MEMORY", "EXTRACT_SECONDS", "KINDS", "MAX_PDF_PAGES", "MAX_TEXT_CHARS", "Extracted", "child_command",
-    "decode_text", "extract_file", "extract_in_child", "kind_of", "main", "refusal",
+    "decode_text", "extract_file", "extract_in_child", "kind_of", "main", "photo_in_child", "refusal",
 ]
 
 log = logging.getLogger(__name__)
@@ -70,6 +77,11 @@ EXTRACT_MEMORY = 1024 * 1024 * 1024  # bytes the child may use (Windows)
 SCAN_PAGE_CHARS = 20  # a PDF page with less text than this counts as a picture of a page
 SCAN_SHARE = 0.8  # more than this share of such pages: "no text found"
 
+PHOTO = "photo"  # the one kind that gives a picture instead of text (photo_in_child)
+PHOTO_SIDE = 1600  # pixels of the longer side, as in the apps (MAX_SIDE in ui/composer.js)
+PHOTO_PIXELS = 120_000_000  # a 48-megapixel iPhone photo and a long panorama fit
+PHOTO_SECONDS = 40.0
+
 KINDS = ("pdf", "docx", "pptx", "xlsx", "epub", "html", "text")  # what extract_file can read
 
 # -- sentences ----------------------------------------------------------------
@@ -85,6 +97,8 @@ MSG_TOO_SLOW = "This file took too long to read."
 MSG_VERY_LONG = "Only the first part of this file is used: it is very long."
 MSG_DAMAGED = "Oracle couldn't read this file. It may be damaged."
 MSG_TOO_BIG_INSIDE = "This file is too large to read once it is unpacked. Split it into smaller files."
+MSG_PHOTO = "Oracle couldn't read this picture. Try a PNG or JPEG."
+MSG_PHOTO_HUGE = "This picture is too large. Try a smaller one."
 MSG_ODD_XML = "Oracle didn't read this file: it contains something a normal document doesn't have."
 
 
@@ -1073,8 +1087,46 @@ def _failed(note: str) -> Extracted:
     return Extracted("", 0, False, "failed", note)
 
 
+def _photo(path: Path) -> str:
+    """A photo a browser can't show (HEIC from an iPhone, TIFF, AVIF, BMP) as the ``data:`` URL of
+    an upright JPEG no larger than ``PHOTO_SIDE``, as the web app makes of the others itself."""
+    from PIL import Image, ImageOps
+
+    with contextlib.suppress(ImportError):  # (no HEIC then: Pillow says it doesn't know the file)
+        import pi_heif
+
+        pi_heif.register_heif_opener()
+    Image.MAX_IMAGE_PIXELS = PHOTO_PIXELS // 2  # (Pillow refuses twice this number)
+    try:
+        with Image.open(path) as opened:
+            opened.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))
+            picture = ImageOps.exif_transpose(opened)
+    except Image.DecompressionBombError:
+        raise _Refused(MSG_PHOTO_HUGE) from None
+    except (OSError, SyntaxError, ValueError):
+        raise _Refused(MSG_PHOTO) from None
+    colours = picture.info.get("icc_profile")
+    picture.thumbnail((PHOTO_SIDE, PHOTO_SIDE))
+    if picture.mode in ("RGBA", "LA", "PA", "P"):  # what is see-through becomes white, not black
+        picture = picture.convert("RGBA")
+        paper = Image.new("RGB", picture.size, "white")
+        paper.paste(picture, mask=picture.getchannel("A"))
+        picture = paper
+    elif picture.mode != "RGB":
+        picture, colours = picture.convert("RGB"), None
+    for quality in (86, 70, 50):
+        out = io.BytesIO()
+        picture.save(out, "JPEG", quality=quality, icc_profile=colours)
+        url = "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+        if len(url) <= MAX_TEXT_CHARS:
+            return url
+    raise _Refused(MSG_PHOTO_HUGE)
+
+
 def _read(path: Path, kind: str) -> Extracted:
     empty_note = MSG_NO_TEXT
+    if kind == PHOTO:
+        return Extracted(_photo(path), 0, False, "ready", "")
     if kind == "pdf":
         text, pages, truncated, scan = _pdf(path)
         if scan:
@@ -1249,6 +1301,23 @@ async def extract_in_child(source: Path, kind: str, *, timeout: float = EXTRACT_
         if job is not None:
             job.close()
         _remove(result)
+
+
+async def photo_in_child(data: bytes) -> str:
+    """The photo in ``data`` as the ``data:`` URL of a JPEG, read in a process of its own (see
+    ``extract_in_child``). Raises UserError with a sentence for the person when it can't be read."""
+    folder = Path(await asyncio.to_thread(tempfile.mkdtemp, "", "oracle-photo-"))
+    try:
+        source = folder / "photo"
+        await asyncio.to_thread(source.write_bytes, data)
+        found = await extract_in_child(source, PHOTO, timeout=PHOTO_SECONDS)
+    except OSError:
+        raise UserError(MSG_PHOTO) from None
+    finally:
+        await asyncio.to_thread(shutil.rmtree, folder, True)
+    if found.status != "ready" or not found.text.startswith("data:image/jpeg;base64,"):
+        raise UserError(found.note if found.note in (MSG_PHOTO_HUGE, MSG_TOO_SLOW) else MSG_PHOTO)
+    return found.text
 
 
 def _kill(proc: asyncio.subprocess.Process, job: procutil.Job | None) -> None:

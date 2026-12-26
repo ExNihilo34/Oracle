@@ -611,6 +611,10 @@ async def extract_in_child(source, kind, *, timeout=120, command=None, on_start=
 * PDF through pypdf: `[page N]` marks; a PDF without text gives `MSG_SCAN`; a password or an
   encryption pypdf can't open gives `MSG_PASSWORD` / `MSG_PROTECTED_PDF`. Text stops at 2,000,000
   characters (`truncated`, `MSG_VERY_LONG`).
+* `photo_in_child(data)` (3.11) uses the same child for the one kind that gives no text: a photo browsers can't
+  show (HEIC through `pi-heif`, the decoder-only sister of `pillow-heif`; TIFF through Pillow) becomes a JPEG
+  `data:` URL for a message: upright, at most 1600 px, 120 million pixels in, 40 seconds. `pi-heif` has no build for
+  Python 3.15 yet, so from source with that version HEIC is refused in plain words; the released programs use 3.12.
 * Places in the text: `[page N]`, `## Slide N`, `## Sheet: name`, Markdown `#` headings (Word
   heading styles, HTML `h1`-`h6`, EPUB chapters in reading order).
 

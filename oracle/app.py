@@ -5161,6 +5161,9 @@ class App:
     def check_project_upload(self, project_id: str, size: int) -> None:
         self.project_store.check_upload(project_id, size)
 
+    async def readable_picture(self, data: bytes) -> str:
+        return await extract_mod.photo_in_child(data)
+
     async def add_project_file(self, project_id: str, name: str, data: bytes, *, added_by: str) -> ProjectFile:
         added = await self.project_store.add_file(project_id, name, data, added_by=added_by or "pc")
         self._device_wrote(self.chat_store.ids_in_project(project_id), added_by)

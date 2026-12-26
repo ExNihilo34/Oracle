@@ -60,7 +60,7 @@ a = Analysis(  # noqa: F821
                    "oracle.coderun", *STDLIB_MODULES,
                    *(name for package in STDLIB_PACKAGES for name in collect_submodules(package)),
                    *collect_submodules("tzdata"),  # (the time zones zoneinfo reads on Windows)
-                   *collect_submodules("pypdf"), *collect_submodules("truststore")],
+                   *collect_submodules("pypdf"), "pi_heif", *collect_submodules("pi_heif"), *collect_submodules("truststore")],
     excludes=["tkinter", "unittest", "pydoc", "test", "lib2to3", "IPython", "numpy"],
     noarchive=False,
 )

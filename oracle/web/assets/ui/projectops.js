@@ -353,7 +353,7 @@ function pump() {
   });
 }
 
-function readBase64(file) {
+export function readBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {

@@ -1,4 +1,7 @@
+import CoreTransferable
+import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 
 /// An image picked in the composer, ready to send.
 struct ImageAttachment: Identifiable {
@@ -17,7 +20,7 @@ enum ImageEncoder {
     /// Downscales to at most `maxDimension` pixels on the long side (fixing orientation on the way)
     /// and encodes as a JPEG (quality 0.8) data URL, as the server expects.
     static func encode(_ data: Data, maxDimension: CGFloat = 1600) -> EncodedImage? {
-        guard let image = UIImage(data: data) else { return nil }
+        guard let image = downsampled(data, maxDimension: maxDimension) ?? UIImage(data: data) else { return nil }
         let scaled = render(image, maxDimension: maxDimension)
         guard let jpeg = scaled.jpegData(compressionQuality: 0.8) else { return nil }
         let url = "data:image/jpeg;base64," + jpeg.base64EncodedString()
@@ -29,6 +32,22 @@ enum ImageEncoder {
     static func attachment(from encoded: EncodedImage) -> ImageAttachment {
         let thumbnail = UIImage(data: encoded.thumbnailData) ?? UIImage()
         return ImageAttachment(dataURL: encoded.dataURL, thumbnail: thumbnail)
+    }
+
+    /// Reads the photo straight at the size that is sent. A 48-megapixel photo opened whole takes
+    /// about 190 MB of memory, and several of them at once can end the app.
+    private static func downsampled(_ data: Data, maxDimension: CGFloat) -> UIImage? {
+        let closed = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, closed), CGImageSourceGetCount(source) > 0 else { return nil }
+        let wanted: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension),
+        ]
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, wanted as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     private static func render(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
@@ -47,6 +66,17 @@ enum ImageEncoder {
             UIColor.white.setFill()
             context.fill(CGRect(origin: .zero, size: target))
             image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+}
+
+/// A picked photo as a file: the second way to read one, when iOS doesn't hand over its bytes.
+struct PhotoFile: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            PhotoFile(data: try Data(contentsOf: received.file))
         }
     }
 }

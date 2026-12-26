@@ -149,7 +149,7 @@ anything on the PC's screen.
   http/https address, a file chip opens the file's text); plain notice lines; "Search the web for
   this" under the last reply when it used no tool and web search is on (regenerate with
   `force: "web_search"`);
-  the `+` button opens a sheet with Add pictures and the chat's Web search switch
+  the `+` button opens a sheet with Camera, Photos, Files (and Paste) for photos, and the chat's Web search switch
   (`ToolsSheet.swift`; `PATCH /api/chats/{id}` with `tools.web`; "Web search is on. Turn off" pill
   in the box); "Tools" / "No tools" in the model picker. `POST /api/chats` always carries `tools`
   to a PC that lists "tools" (`{}` when the switch wasn't touched): the PC applies its "on in new

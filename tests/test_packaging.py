@@ -949,7 +949,7 @@ def test_iphone_app_is_built_when_ios_changes_and_only_the_committed_project_cou
 # Pinned versions: what a release is built from
 # ---------------------------------------------------------------------------
 
-_PIN_RE = re.compile(r"^([A-Za-z0-9._-]+)==(\d+(?:\.\d+)*)$")
+_PIN_RE = re.compile(r"^([A-Za-z0-9._-]+)==(\d+(?:\.\d+)*)(?:; python_version < \"[0-9.]+\")?$")
 
 
 def _norm(name: str) -> str:
@@ -976,7 +976,7 @@ def test_every_requirement_has_an_exact_version_in_the_lock_file():
     wanted = [r for f in ("requirements.txt", "requirements-dev.txt") for r in _requirements(f) if not r.startswith("-")]
     assert len(wanted) >= 8
     for req in wanted:
-        m = re.fullmatch(r'([A-Za-z0-9._-]+)>=(\d+(?:\.\d+)*)(?:; sys_platform == "darwin")?', req)
+        m = re.fullmatch(r'([A-Za-z0-9._-]+)>=(\d+(?:\.\d+)*)(?:; (?:sys_platform == "darwin"|python_version < "[0-9.]+"))?', req)
         assert m, f"{req!r}: expected name>=oldest version"
         name, oldest = _norm(m.group(1)), tuple(int(x) for x in m.group(2).split("."))
         assert name in pins, f"{m.group(1)} is not pinned in requirements-lock.txt"
@@ -984,6 +984,15 @@ def test_every_requirement_has_an_exact_version_in_the_lock_file():
     # What ends up inside Oracle.exe besides the direct requirements, and what builds it on Windows.
     assert {"aiosignal", "frozenlist", "multidict", "yarl", "six", "pyinstaller-hooks-contrib", "pefile",
             "pywin32-ctypes"} <= set(pins)
+
+
+def test_reading_iphone_photos_is_pinned_and_bundled():
+    """Photos in HEIC: the decoder is pinned, both built programs carry it, and CI reads a real one with each."""
+    assert "pi-heif" in _locked() and any(r.startswith("pi-heif>=") for r in _requirements("requirements.txt"))
+    for spec in ("oracle.spec", "oracle-mac.spec"):
+        assert '"pi_heif", *collect_submodules("pi_heif")' in (ROOT / "packaging" / spec).read_text(encoding="utf-8")
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert ci.count("python tools/photo_check.py ") == 2
 
 
 def test_pdf_reading_is_pinned_and_bundled():

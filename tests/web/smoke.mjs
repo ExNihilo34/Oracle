@@ -1521,9 +1521,25 @@ async function desktopBehaviour(browser, base) {
     assert((await lastAssistant(page).locator('.msg-body').innerText()).length > 10, 'the new reply is empty');
   });
 
+  await step(page, P, 'a picture the browser cannot show is made a JPEG; one that is damaged says so', async () => {
+    const input = page.locator('.composer input[type="file"][accept^="image/"]');
+    assert((await input.getAttribute('accept')).includes('.heic'), 'the file window hides iPhone photos');
+    await input.setInputFiles({ name: 'scan.tif', mimeType: 'image/tiff', buffer: fs.readFileSync(path.join(ROOT, 'tests/fixtures/photos/scan.tif')) });
+    await page.locator('.attachment img[src^="data:image/jpeg"]').waitFor();
+    await page.locator('.attachment button[aria-label^="Remove"]').click();
+    con.allow.push(/status of 400/);
+    await input.setInputFiles({ name: 'IMG_0001.HEIC', mimeType: '', buffer: Buffer.from('not a photo') });
+    await page.locator('.toast.error', { hasText: 'couldn\'t read this picture' }).waitFor();
+    await page.locator('.attachment').waitFor({ state: 'detached' });
+  });
+
   await step(page, P, 'attach a picture; it comes back when sending fails', async () => {
     await page.locator('.composer input[type="file"][accept^="image/"]').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: DOT_PNG });
     await page.locator('.attachment img').waitFor();
+    await page.locator('.attachment-open').click();
+    await page.locator('.photo-view-img').waitFor();
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    assert(await page.locator('.attachment img').count() === 1, 'looking at the picture took it out of the message box');
     await composer(page).fill('hello, what is in this picture?');
     con.allow.push(/status of 500/);
     await page.route('**/api/chats/*/send', (route) => route.fulfill({
@@ -1537,6 +1553,11 @@ async function desktopBehaviour(browser, base) {
     await page.locator(SEND).click();
     await page.locator('.msg-user .msg-images img').last().waitFor();
     await waitReplyDone(page);
+    await page.locator('.msg-photo').last().click();
+    await page.locator('.photo-view-img').waitFor();
+    await page.getByRole('button', { name: 'Save photo' }).waitFor();
+    await page.keyboard.press('Escape');
+    assert(await page.locator('.photo-view').count() === 0, 'Esc did not close the photo');
     assert(await page.locator('.attachment').count() === 0, 'the picture is still in the message box after sending');
     const chat = await getJSON(base, `/api/chats/${chatIdOf(page)}`);
     const sent = chat.messages.filter((m) => m.role === 'user').pop();

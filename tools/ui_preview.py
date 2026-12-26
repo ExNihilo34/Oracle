@@ -5583,6 +5583,18 @@ def create_app(fake: Fake) -> web.Application:
         del fake.projects[p["id"]]
         return web.json_response({"ok": True})
 
+    @routes.post("/api/pictures")
+    async def readable_picture(req):
+        """A picture the browser can't show, read as Oracle does it (in a program of its own)."""
+        from oracle import extract
+        from oracle.schema import UserError
+
+        try:
+            data = base64.b64decode((await req.json()).get("data") or "", validate=True)
+            return web.json_response({"image": await extract.photo_in_child(data)})
+        except UserError as exc:
+            return web.json_response({"error": exc.message}, status=exc.status)
+
     @routes.post("/api/projects/{id}/files")
     async def project_add_file(request):
         """The real gateway's order: announced size, the one upload lock, the project's own limits,

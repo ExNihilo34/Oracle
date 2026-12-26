@@ -55,6 +55,8 @@ private struct ComposerBox: View {
     @State private var showTools = false
     @State private var toolsFollowUp: ToolsFollowUp? = nil
     @State private var showPhotos = false
+    @State private var showCamera = false
+    @State private var showFiles = false
     /// Voice typing (Oracle 2.2): what was typed before the microphone started, and the setup question.
     @State private var dictation = DictationController()
     @State private var draftBefore = ""
@@ -72,7 +74,7 @@ private struct ComposerBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !controller.attachments.isEmpty {
+            if !controller.attachments.isEmpty || controller.loadingPhotos > 0 {
                 AttachmentStrip(controller: controller)
             }
             TextField(
@@ -122,7 +124,21 @@ private struct ComposerBox: View {
         .onChange(of: pickerItems) { _, items in
             loadImages(items)
         }
-        .photosPicker(isPresented: $showPhotos, selection: $pickerItems, maxSelectionCount: 4, matching: .images)
+        .photosPicker(isPresented: $showPhotos, selection: $pickerItems, maxSelectionCount: max(1, controller.photoRoom),
+                      selectionBehavior: .ordered, matching: .images)
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { data in
+                showCamera = false
+                if let data {
+                    let target = controller
+                    Task { @MainActor in await target.addPhotos([{ data }]) }
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+            loadFiles(result)
+        }
         .sheet(isPresented: $showTools, onDismiss: afterTools) {
             ToolsSheet(controller: controller, followUp: $toolsFollowUp)
                 .environment(app)
@@ -304,10 +320,13 @@ private struct ComposerBox: View {
     private func afterTools() {
         let next = toolsFollowUp
         toolsFollowUp = nil
-        if next == .pictures {
-            showPhotos = true
-        } else if next == .models {
-            app.showModelPicker = true
+        switch next {
+        case .camera: openCamera()
+        case .photos: showPhotos = true
+        case .files: showFiles = true
+        case .paste: pastePhotos()
+        case .models: app.showModelPicker = true
+        case nil: break
         }
     }
 
@@ -323,11 +342,11 @@ private struct ComposerBox: View {
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel("Add pictures and tools")
         } else if app.visionAvailable {
-            PhotosPicker(selection: $pickerItems, maxSelectionCount: 4, matching: .images) {
+            PhotosPicker(selection: $pickerItems, maxSelectionCount: max(1, controller.photoRoom), selectionBehavior: .ordered, matching: .images) {
                 Image(systemName: "plus")
             }
             .buttonStyle(IconButtonStyle())
-            .disabled(controller.attachments.count >= 8)
+            .disabled(controller.photoRoom == 0)
             .accessibilityLabel("Add photos")
         } else {
             Button {
@@ -346,24 +365,60 @@ private struct ComposerBox: View {
         guard !items.isEmpty else { return }
         pickerItems = []
         let target = controller
-        Task { @MainActor in
-            for item in items {
-                if target.attachments.count >= 8 { break }
-                guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                let encoded = await Task.detached(priority: .userInitiated) {
-                    ImageEncoder.encode(data)
+        let loads = items.map { item in
+            { () async -> Data? in
+                if let data = try? await item.loadTransferable(type: Data.self) { return data }
+                return (try? await item.loadTransferable(type: PhotoFile.self))?.data
+            }
+        }
+        Task { @MainActor in await target.addPhotos(loads) }
+    }
+
+    private func loadFiles(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result else {
+            app.showToast("The file couldn't be opened.", icon: "folder", isError: true)
+            return
+        }
+        let target = controller
+        let loads = urls.map { url in
+            { () async -> Data? in
+                await Task.detached(priority: .userInitiated) {
+                    let allowed = url.startAccessingSecurityScopedResource()
+                    defer { if allowed { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url)
                 }.value
-                if let encoded {
-                    target.attachments.append(ImageEncoder.attachment(from: encoded))
-                }
+            }
+        }
+        Task { @MainActor in await target.addPhotos(loads) }
+    }
+
+    private func pastePhotos() {
+        // (Read here, once, after the person chose Paste: iOS asks them each time an app looks.)
+        let copied = (UIPasteboard.general.images ?? []).compactMap { $0.jpegData(compressionQuality: 0.9) }
+        guard !copied.isEmpty else {
+            app.showToast("There is no picture to paste.", icon: "doc.on.clipboard")
+            return
+        }
+        let target = controller
+        let loads = copied.map { data in { () async -> Data? in data } }
+        Task { @MainActor in await target.addPhotos(loads) }
+    }
+
+    private func openCamera() {
+        Task { @MainActor in
+            if await CameraAccess.request() {
+                showCamera = true
+            } else {
+                app.showToast("Oracle can't use the camera. Turn it on in the Settings app → Oracle → Camera.", icon: "camera", isError: true, seconds: 6)
             }
         }
     }
 }
 
-/// Picked photos as 56 pt rounded thumbnails, each with a remove button.
+/// Picked photos as 80 pt rounded thumbnails, each with a remove button; a tap opens one large.
 private struct AttachmentStrip: View {
     let controller: ChatController
+    @State private var viewing: PhotoSelection? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -371,41 +426,57 @@ private struct AttachmentStrip: View {
                 ForEach(controller.attachments) { attachment in
                     thumbnail(attachment)
                 }
+                ForEach(0..<controller.loadingPhotos, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                        .fill(Theme.surfaceRaised)
+                        .frame(width: 80, height: 80)
+                        .overlay(ProgressView().tint(Theme.textSecondary))
+                        .accessibilityLabel("Reading a photo")
+                }
             }
             .padding(.top, 6)
             .padding(.trailing, 6)
         }
+        .fullScreenCover(item: $viewing) { PhotoViewer(selection: $0) }
     }
 
     private func thumbnail(_ attachment: ImageAttachment) -> some View {
-        Image(uiImage: attachment.thumbnail)
-            .resizable()
-            .scaledToFill()
-            .frame(width: 56, height: 56)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                    .strokeBorder(Theme.border, lineWidth: 1)
-            )
-            .overlay(alignment: .topTrailing) {
-                Button {
-                    controller.attachments.removeAll { $0.id == attachment.id }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: Theme.iconWeight))
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Theme.surfaceRaised))
-                        .overlay(Circle().strokeBorder(Theme.borderStrong, lineWidth: 1))
-                        // A 44 pt touch area around the small badge.
-                        .padding(12)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                // The padding moved the badge 12 pt inwards; this keeps it on the corner.
-                .offset(x: 18, y: -18)
-                .accessibilityLabel("Remove photo")
+        Button {
+            let at = controller.attachments.firstIndex { $0.id == attachment.id } ?? 0
+            viewing = PhotoSelection(images: controller.attachments.map { $0.dataURL }, index: at)
+        } label: {
+            Image(uiImage: attachment.thumbnail)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 80, height: 80)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open photo")
+        .overlay(alignment: .topTrailing) {
+            Button {
+                controller.attachments.removeAll { $0.id == attachment.id }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: Theme.iconWeight))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Theme.surfaceRaised))
+                    .overlay(Circle().strokeBorder(Theme.borderStrong, lineWidth: 1))
+                    // A 44 pt touch area around the small badge.
+                    .padding(12)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            // The padding moved the badge 12 pt inwards; this keeps it on the corner.
+            .offset(x: 18, y: -18)
+            .accessibilityLabel("Remove photo")
+        }
     }
 }
 

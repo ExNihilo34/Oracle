@@ -63,6 +63,10 @@ final class ChatController {
 
     var draft = ""
     var attachments: [ImageAttachment] = []
+    /// Photos that were picked and are still being read (one from iCloud can take a while).
+    private(set) var loadingPhotos = 0
+    static let maxPhotos = 8
+    var photoRoom: Int { max(0, ChatController.maxPhotos - attachments.count - loadingPhotos) }
 
     @ObservationIgnored weak var app: AppModel?
     @ObservationIgnored private var streamTask: Task<Void, Never>? = nil
@@ -122,7 +126,7 @@ final class ChatController {
 
     /// Something is typed or picked in the message box.
     var hasDraft: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || loadingPhotos > 0
     }
 
     /// While a reply is being written, a message can wait in the chat's queue (PCs with "queue").
@@ -135,6 +139,8 @@ final class ChatController {
         // While Oracle controls the PC every change is refused (423): nothing is sent or queued.
         if app?.screenActive == true { return false }
         if isGenerating && !canQueue { return false }
+        // A photo that is still being read would be left behind.
+        if loadingPhotos > 0 { return false }
         return hasDraft
     }
 
@@ -396,6 +402,37 @@ final class ChatController {
         showAll()
         streamTask?.cancel()
         streamTask = nil
+    }
+
+    // MARK: Photos
+
+    /// Puts photos into the message box, in the order they were picked. Each `load` gives the
+    /// photo's bytes, or nil when it can't be read; that is said, never passed over in silence.
+    func addPhotos(_ loads: [() async -> Data?]) async {
+        let taken = Array(loads.prefix(photoRoom))
+        if taken.count < loads.count {
+            app?.showToast("A message can have up to \(ChatController.maxPhotos) photos.", icon: "photo")
+        }
+        loadingPhotos += taken.count
+        var failed = 0
+        for load in taken {
+            var encoded: EncodedImage?
+            if let data = await load() {
+                encoded = await Task.detached(priority: .userInitiated) { ImageEncoder.encode(data) }.value
+            }
+            loadingPhotos -= 1
+            if let encoded {
+                attachments.append(ImageEncoder.attachment(from: encoded))
+            } else {
+                failed += 1
+            }
+        }
+        if failed > 0 {
+            let text = failed == 1
+                ? "A photo couldn't be read. If it is in iCloud, check your connection and try again."
+                : "\(failed) photos couldn't be read. If they are in iCloud, check your connection and try again."
+            app?.showToast(text, icon: "photo", isError: true, seconds: 6)
+        }
     }
 
     // MARK: Sending

@@ -1346,6 +1346,8 @@ class Backend(Protocol):
         """Called before an upload's body is read; ``size`` is the most the file can be, in
         bytes. Raises UserError when the project can't take it (404 gone, 409 full or too many
         files waiting, 507 no room). Must not block."""
+    async def readable_picture(self, data: bytes) -> str:
+        """A picture browsers can't show (HEIC, TIFF) as the data: URL of a JPEG. UserError: it can't be read."""
     async def add_project_file(self, project_id: str, name: str, data: bytes, *, added_by: str) -> ProjectFile: ...
     async def delete_project_file(self, project_id: str, file_id: str, *, by: str = "pc") -> None: ...
     async def project_file_text(self, project_id: str, file_id: str, offset: int = 0,

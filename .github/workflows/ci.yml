@@ -216,6 +216,8 @@ jobs:
         run: python tools/e2e_real.py --exe dist/Oracle/Oracle.exe --backend cpu --logs-out e2e-exe-logs
         env:
           ORACLE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: An iPhone photo (HEIC) with the built app
+        run: python tools/photo_check.py dist/Oracle/Oracle.exe
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
@@ -324,6 +326,8 @@ jobs:
           # Not notarized (that needs a paid Apple developer account): signed ad hoc, so macOS asks
           # once (System Settings → Privacy & Security → Open Anyway). See docs/SETUP-MAC.md.
           codesign --force --deep --sign - dist/Oracle.app
+      - name: An iPhone photo (HEIC) with the built app
+        run: python tools/photo_check.py dist/Oracle.app/Contents/MacOS/Oracle
       - name: Smoke-test the built app
         run: |
           export ORACLE_LOCALAI_HOME="$RUNNER_TEMP/smoke-home"

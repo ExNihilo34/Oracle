@@ -1,7 +1,7 @@
 # Oracle v3.11.0
 
 **Web search that searches the whole web, reads more kinds of pages, and looks again when the first try
-doesn't answer.**
+doesn't answer. And photos that are part of a message.**
 
 ## Web search
 
@@ -17,6 +17,19 @@ doesn't answer.**
   has, to work comparisons out from them, and to say what it couldn't confirm.
 * **More pages can be read.** PDFs, and pages found by a search that need JavaScript or don't answer Oracle.
 * **Places** without opening hours on the map: the model now looks them up on the web when web search is on.
+
+## Photos in messages
+
+* **iPhone photos can be attached on the computer.** iPhones save photos as HEIC, which browsers can't show, so the
+  file window hid them and dropping one did nothing useful. Oracle now turns them into JPEG itself, on your own
+  computer. TIFF pictures work too.
+* **On the iPhone, + starts with Camera, Photos and Files**, and Paste when you have copied a picture. Up to 8 photos
+  go with one message.
+* **A photo that can't be read is never dropped in silence.** Oracle says so, and a photo that is still coming from
+  iCloud shows a placeholder until it is there.
+* **Very large photos** are read at the size that is sent, with a fraction of the memory.
+* **Photos open large**, on the iPhone, in Windows and in the browser: tap or click one in the message box or in the
+  chat. Zoom, share and swipe on the iPhone, arrows and **Save photo** on the computer.
 
 ## What leaves your computer
 

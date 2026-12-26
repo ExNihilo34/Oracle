@@ -3351,6 +3351,16 @@ async def test_guarded_actions_pass_at_once_while_screen_control_is_off(client, 
 # -- projects ---------------------------------------------------------------------------
 
 
+async def test_a_picture_the_browser_cannot_show_comes_back_as_a_jpeg(client, backend):
+    token, _ = await paired(client)
+    for headers in (local(client), bearer(token)):
+        r = await client.post("/api/pictures", json={"data": base64.b64encode(b"a photo").decode()}, headers=headers)
+        assert r.status == 200 and (await r.json())["image"].startswith("data:image/jpeg;base64,")
+        assert backend.called("readable_picture")[-1] == (b"a photo",)
+        for bad in ({}, {"data": ""}, {"data": 5}, {"data": "%%%"}):
+            assert (await client.post("/api/pictures", json=bad, headers=headers)).status == 400
+
+
 async def test_projects_from_the_pc_and_from_a_paired_device(client, backend, tmp_path):
     backend.files_dir = tmp_path / "project-files"
     token, dev = await paired(client)

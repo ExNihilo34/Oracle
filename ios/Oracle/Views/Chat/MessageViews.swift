@@ -47,10 +47,13 @@ struct UserBubble: View {
         HStack(alignment: .top, spacing: 0) {
             Spacer(minLength: 56)
             VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
+                // (Beside the text, not inside its one VoiceOver element: each photo opens by itself.)
+                if !message.images.isEmpty {
+                    MessageImages(message: message)
+                        .contextMenu { menu }
+                        .padding(.bottom, message.content.isEmpty ? 0 : Theme.Space.xxs)
+                }
                 VStack(alignment: .trailing, spacing: Theme.Space.xs) {
-                    if !message.images.isEmpty {
-                        MessageImages(message: message)
-                    }
                     if !message.content.isEmpty {
                         Text(message.content)
                             .font(.body)
@@ -69,6 +72,7 @@ struct UserBubble: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("You: \(message.content)")
                 .accessibilityActions { voiceOverActions }
+                .accessibilityHidden(message.content.isEmpty)
                 if row.actions.versions, let versions = MessageRules.versions(message) {
                     VersionSwitcher(versions: versions, busy: controller.isGenerating || controller.isSending) { index in
                         Task { @MainActor in await controller.showVersion(message, index) }
@@ -247,16 +251,34 @@ struct EditMessageSheet: View {
     }
 }
 
-/// Thumbnails of the photos attached to a message.
+/// The photos attached to a message: one large, several in rows of up to three. A tap opens them.
 private struct MessageImages: View {
     let message: ChatMessage
+    @State private var viewing: PhotoSelection? = nil
+
+    private var rows: [[Int]] {
+        let all = Array(message.images.indices)
+        return stride(from: 0, to: all.count, by: 3).map { Array(all[$0..<min($0 + 3, all.count)]) }
+    }
 
     var body: some View {
-        HStack(spacing: Theme.Space.xs) {
-            ForEach(message.images.indices, id: \.self) { index in
-                thumbnail(at: index)
+        VStack(alignment: .trailing, spacing: Theme.Space.xs) {
+            ForEach(rows, id: \.self) { row in
+                HStack(spacing: Theme.Space.xs) {
+                    ForEach(row, id: \.self) { index in
+                        Button {
+                            viewing = PhotoSelection(images: message.images, index: index)
+                        } label: {
+                            thumbnail(at: index)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(message.images.count == 1 ? "Photo" : "Photo \(index + 1) of \(message.images.count)")
+                        .accessibilityHint("Opens it on the whole screen")
+                    }
+                }
             }
         }
+        .fullScreenCover(item: $viewing) { PhotoViewer(selection: $0) }
     }
 
     @ViewBuilder
@@ -265,14 +287,21 @@ private struct MessageImages: View {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-                .frame(width: message.images.count == 1 ? 180 : 96, height: message.images.count == 1 ? 180 : 96)
+                .frame(width: size(of: image).width, height: size(of: image).height)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
                         .strokeBorder(Theme.border, lineWidth: 1)
                 )
-                .accessibilityLabel("Photo")
+                .contentShape(Rectangle())
         }
+    }
+
+    /// One photo keeps its shape, up to 240 by 300 pt; several are squares.
+    private func size(of image: UIImage) -> CGSize {
+        guard message.images.count == 1, image.size.width > 0, image.size.height > 0 else { return CGSize(width: 80, height: 80) }
+        let scale = min(240 / image.size.width, 300 / image.size.height)
+        return CGSize(width: max(80, image.size.width * scale), height: max(80, image.size.height * scale))
     }
 }
 

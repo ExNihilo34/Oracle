@@ -1111,6 +1111,9 @@ The owner wants the classic look, so everything new sits in a menu, a dialog or 
 * `linkcheck.js`: every link in a reply opens through `openChecked`. `separatesearch.js`: a search outside every
   chat. `serverstart.js`: the always-on Mac's row in Settings → Machines.
 * `textfile.js` (no DOM): a file's words for the message. `draftpics.js`: draft pictures, in IndexedDB.
+* `photoview.js`: a photo of a message, large (click it in the message box or in a sent message; arrows, Save, Esc).
+  Its rules are in `photostate.js` (no DOM), with those for which files are pictures: HEIC and TIFF go to
+  `POST /api/pictures` first, because the browser can't draw them.
 * `frame` in `app.js` is what the quick jump and the shortcuts share. `composer.has(part)` and `press(part)` use
   the message box's own buttons. Ctrl+Shift+Y puts the keyboard on the text of the question or on "Don't
   allow", never on a button that allows.

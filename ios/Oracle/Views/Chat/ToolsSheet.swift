@@ -2,12 +2,15 @@ import SwiftUI
 
 /// What opens after the tools sheet has closed (one sheet at a time).
 enum ToolsFollowUp: Equatable {
-    case pictures
+    case camera
+    case photos
+    case files
+    case paste
     case models
 }
 
 /// The "+" sheet of the message box on a PC that lists "tools" (design 1.1, "The tools menu"):
-/// `Add pictures`, then the `Web search` switch of this chat with the reason when it can't be used,
+/// Camera, Photos, Files (and Paste, when a picture was copied), then the `Web search` switch of this chat with the reason when it can't be used,
 /// and the note the first time it is switched on. Screen control has no row here: it can only be
 /// switched on at the PC itself. There is no "Tool settings" row either (the app changes no
 /// settings).
@@ -28,9 +31,10 @@ struct ToolsSheet: View {
         NavigationStack {
             List {
                 Section {
-                    picturesRow
+                    photoTiles
                 }
-                .listRowBackground(Theme.surface)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
 
                 Section {
                     webRow
@@ -79,37 +83,52 @@ struct ToolsSheet: View {
         .presentationCornerRadius(Theme.Radius.dialog)
     }
 
-    // MARK: Add pictures
+    // MARK: Photos
 
-    @ViewBuilder
-    private var picturesRow: some View {
+    /// Large buttons beside each other, as in the Claude app.
+    private var photoTiles: some View {
         let canSee = app.visionAvailable
-        Button {
-            followUp = .pictures
+        return VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            HStack(spacing: Theme.Space.xs) {
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    tile("Camera", icon: "camera", .camera)
+                }
+                tile("Photos", icon: "photo.on.rectangle", .photos)
+                tile("Files", icon: "folder", .files)
+                if UIPasteboard.general.hasImages {
+                    tile("Paste", icon: "doc.on.clipboard", .paste)
+                }
+            }
+            .disabled(!canSee || controller.photoRoom == 0)
+            if !canSee {
+                Text(ToolsSheet.noPictures)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+        }
+    }
+
+    private func tile(_ title: String, icon: String, _ next: ToolsFollowUp) -> some View {
+        let usable = app.visionAvailable && controller.photoRoom > 0
+        return Button {
+            followUp = next
             dismiss()
         } label: {
-            HStack(spacing: Theme.Space.sm) {
-                Image(systemName: "photo")
-                    .font(.body.weight(Theme.iconWeight))
-                    .foregroundStyle(canSee ? Theme.textSecondary : Theme.textTertiary)
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Add pictures")
-                        .font(.body)
-                        .foregroundStyle(canSee ? Theme.text : Theme.textTertiary)
-                    if !canSee {
-                        Text(ToolsSheet.noPictures)
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                }
-                Spacer(minLength: 0)
+            VStack(spacing: Theme.Space.xs) {
+                Image(systemName: icon)
+                    .font(.title3.weight(Theme.iconWeight))
+                Text(title)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .frame(minHeight: 52)
+            .foregroundStyle(usable ? Theme.text : Theme.textTertiary)
+            .frame(maxWidth: .infinity, minHeight: 84)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(Theme.surface))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!canSee || controller.attachments.count >= 8)
+        .accessibilityLabel(title)
     }
 
     // MARK: Permissions
