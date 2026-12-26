@@ -1,10 +1,10 @@
 ; Inno Setup script for Oracle (per-user install, no admin rights needed).
 ; Build after PyInstaller, from the repository root:
-;   iscc /DAppVersion=3.9.1 packaging\installer.iss
+;   iscc /DAppVersion=3.10.0 packaging\installer.iss
 ; Output: dist\Oracle-Setup-v<version>.exe
 
 #ifndef AppVersion
-  #define AppVersion "3.9.1"
+  #define AppVersion "3.10.0"
 #endif
 
 [Setup]
@@ -60,8 +60,8 @@ Source: "..\dist\Oracle\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
-; "Oracle" may already open something else: the native Oracle for Windows app, whose shortcuts have
-; the same name. An update must not take them back, so those are left as they are.
+; "Oracle" may already open something else, which an update leaves as it is. The one exception is the
+; native Oracle for Windows app, once: see OneOracle in [Code].
 Name: "{userprograms}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; Check: ShortcutIsFree('{userprograms}\Oracle.lnk')
 Name: "{userdesktop}\Oracle"; Filename: "{app}\Oracle.exe"; Comment: "Your private AI"; Tasks: desktopicon; Check: ShortcutIsFree('{userdesktop}\Oracle.lnk')
 
@@ -180,10 +180,78 @@ begin
   Result := '';
 end;
 
+{ The native Oracle for Windows app (Oracle-Windows-v4.x.exe, up to 4.7.1) gave its shortcuts the
+  name "Oracle" too. Since 3.10 this Oracle is the one for Windows again: those shortcuts open it,
+  and the native app, which stays installed, gets "Oracle native app" in the Start menu. That
+  shortcut is also the mark that this was done: whoever points "Oracle" back at the native app
+  afterwards keeps it that way. }
+function NativeTarget(Shell: Variant; Name: String): String;
+var
+  Link: Variant;
+  Target, Exe: String;
+begin
+  Result := '';
+  if not FileExists(Name) then
+    Exit;
+  Link := Shell.CreateShortcut(Name);
+  Target := Link.TargetPath;
+  Exe := Lowercase(ExtractFileName(Target));
+  if (Pos('oracle-windows-v', Exe) = 1) and (ExtractFileExt(Exe) = '.exe') and FileExists(Target) then
+    Result := Target;
+end;
+
+procedure PointShortcut(Shell: Variant; Name, Target, Comment: String);
+var
+  Link: Variant;
+begin
+  Link := Shell.CreateShortcut(Name);
+  Link.TargetPath := Target;
+  Link.Arguments := '';
+  Link.WorkingDirectory := ExtractFileDir(Target);
+  Link.IconLocation := Target + ',0';
+  Link.Description := Comment;
+  Link.Save();
+end;
+
+procedure OneOracle();
+var
+  Shell: Variant;
+  Names: array of String;
+  Mark, Target: String;
+  I: Integer;
+begin
+  Mark := ExpandConstant('{userprograms}\Oracle native app.lnk');
+  if FileExists(Mark) then
+    Exit;
+  SetArrayLength(Names, 3);
+  Names[0] := ExpandConstant('{userprograms}\Oracle.lnk');
+  Names[1] := ExpandConstant('{userdesktop}\Oracle.lnk');
+  Names[2] := ExpandConstant('{userappdata}\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Oracle.lnk');
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    for I := 0 to 2 do
+    begin
+      Target := NativeTarget(Shell, Names[I]);
+      if Target <> '' then
+      begin
+        { The way back first: without it nothing is changed. }
+        if not FileExists(Mark) then
+          PointShortcut(Shell, Mark, Target, 'The native Oracle for Windows app');
+        PointShortcut(Shell, Names[I], ExpandConstant('{app}\Oracle.exe'), 'Your private AI');
+      end;
+    end;
+  except
+    Log('Could not change the shortcuts: ' + GetExceptionMessage);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     FilesInstalled := True;
+    OneOracle();
+  end;
 end;
 
 { Safe rollback for self-updates: when Setup stops before the new files are in place (Inno Setup

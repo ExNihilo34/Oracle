@@ -1,8 +1,11 @@
 # What every Oracle version keeps
 
 The owner asked for these eight things and asked that no later version lets go of them. They hold
-for the Windows app (`desktop/`), the service with its web and Mac app (`oracle/`) and the iPhone
-app (`ios/`). A release that drops one is not finished. When a part moves, update this page.
+for Oracle on Windows and the Mac (`oracle/`, with its page in `oracle/web`) and the iPhone app (`ios/`). A
+release that drops one is not finished. When a part moves, update this page.
+
+Since 3.10 the page is Oracle for Windows again. The native Windows app (`desktop/`) is kept as a way back
+(see `AGENTS.md`); the `desktop/` files named below are its parts of the same features.
 
 1. **Permissions that don't get in the way.** Three modes, the same on every device: "Ask" (every time),
    "Auto" (only about the actions with the highest risk; the owner was asked far too often before 3.8) and
@@ -33,7 +36,8 @@ app (`ios/`). A release that drops one is not finished. When a part moves, updat
    start waits for them (`Supervisor.WAITS_FOR_OWNER` in `oracle/llamasrv.py`). Test:
    `test_on_a_mac_a_start_waits_until_the_question_on_the_screen_is_answered`. Every app says which chat
    waits (`asking` in the chat list, 3.9), also over another open chat, and the buttons come into view.
-   Test: `test_the_chat_list_says_which_reply_waits_for_an_answer`.
+   Test: `test_the_chat_list_says_which_reply_waits_for_an_answer`. What it asks about is shown whole, with keys
+   covered and unseen characters written out (`shownrequest.js`, 3.10), and Ctrl+Shift+Y goes to it.
 7. **Oracle really runs things, and says so when it can't.** Programs, terminal commands and servers, on
    this computer and on the person's other machines, and the question, when there is one (item 1), names the
    computer, the folder and the whole command. Never "Allow all". A reply that can run nothing is told so,

@@ -1096,6 +1096,22 @@ part: the words, the choices and the decisions, tested in `tests/web/livestate.t
   "weather", "near me" and "weather down" play a lookup's steps; the smoke part `live` clicks
   through the group as the PC and as a paired phone.
 
+## Oracle 3.10: what came from the native Windows app
+
+The owner wants the classic look, so everything new sits in a menu, a dialog or a row that was there.
+
+* `temporary.js`: a row in the "+" menu of a new chat and its pill (`addToolRow`, `addToolPill`), one line above
+  the conversation, and the deletion eight seconds after leaving. No draft of such a chat is kept.
+* `shownrequest.js` (no DOM): what a waiting request shows. Keys are covered (**Show** uncovers them), unseen
+  characters are written out as `⟦U+…⟧`, and a covered part that could be a command must be shown before
+  Allow works. `steps.js` draws it.
+* `speed.js`: the rows in a model's settings. `documents.js`: all artifacts, from the quick jump.
+  `textfile.js` (no DOM): a file's words for the message. `draftpics.js`: draft pictures, in IndexedDB.
+* `frame` in `app.js` is what the quick jump and the shortcuts share. `composer.has(part)` and `press(part)` use
+  the message box's own buttons. Ctrl+Shift+Y puts the keyboard on the text of the question or on "Don't
+  allow", never on a button that allows.
+* Page test: the parts `unify` and `unify-phone`.
+
 ## Quality bar (check before calling it done)
 
 Review screenshots of every screen at 1440 × 900 and on an iPhone 15 Pro viewport and fix anything

@@ -1,9 +1,15 @@
-# Oracle for Windows
+# Oracle
 
-Build Oracle as a standalone Windows application in C# and WPF. All app pages and interactions belong to the Windows application. Use structured data APIs for inference, tools and storage.
+**Oracle for Windows is the web app** (`oracle/web`), served by Oracle itself (`oracle/`) and opened in its own
+window. The owner decided this on 2026-12-25: rewriting it as a native Windows app was a mistake, and the
+classic look is what they want. New features for Windows go here. Keep the look (`docs/dev/WEB_UI.md`): add to
+the menus, dialogs and rows that exist before adding anything new to the screen.
 
-Never embed a browser, render a hosted application, wrap a previous Oracle interface, or forward a Windows feature to another version's UI. This includes WebView2, WebBrowser, Chromium, Electron and similar approaches. User-initiated links to references may open in the user's external browser.
+**The native Windows app is kept as a way back** (`desktop/`, C# and WPF, last version 4.7.1). Its source, its
+releases (`oracle-windows-v...`) and installed copies stay. Don't delete them, don't add features to it, and
+keep the service able to serve it. Its own rules are in `desktop/Oracle-v4.7.1/AGENTS.md`.
 
-Keep the browser exclusion in the build and packaging checks. Do not disable it to ship a new feature. Preserve prior histories in place and protect unsent drafts. Keep versioned release backups compressed and separate from source.
+Preserve prior histories in place and protect unsent drafts. Keep versioned release backups compressed and
+separate from source.
 
-Read docs/dev/CORE_FEATURES.md in the repository root first: eight features every version keeps, on Windows, macOS and iOS.
+Read `docs/dev/CORE_FEATURES.md` first: eight features every version keeps, on Windows, macOS and iOS.

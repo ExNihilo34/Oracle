@@ -1,4 +1,41 @@
-# Oracle v3.9.1
+# Oracle v3.10.0
+
+**One Oracle for Windows again: the classic one, with what the native Windows app did better.**
+
+## One Oracle
+
+* **Oracle in the Start menu opens the classic Oracle.** So do the desktop and taskbar shortcuts called
+  "Oracle", if they opened the native app.
+* **The native app stays.** It isn't removed or changed, works on the same chats, and has its own shortcut in
+  the Start menu: **Oracle native app**. If you point "Oracle" back at it, updates leave it that way.
+
+## New in the classic Oracle
+
+* **Temporary chats.** **+ → Temporary chat** on a new chat: it isn't saved, nothing in it is remembered, and it
+  is deleted when you leave it. You have a few seconds to go back, and **Keep this chat** saves it.
+* **Continue in a new chat**, below every reply: a copy of the chat up to there, to try something else.
+* **Speed modes** for each model (**Settings → Models →** the model): Standard, Eco, Fast and Turbo.
+  **Compare speeds** times them on your computer and says which is quickest.
+* **Text files into your message.** **+ → Add the text of a file**, or drop it on the chat.
+* **Pictures in an unsent message** are still there after a restart, like its words.
+* **Ctrl+K does more.** It starts with the chats that are writing or need your answer, and opens temporary chats,
+  permissions, voice, thinking, the Council, the Monitor and **All documents**, a list of everything replies made.
+* **New shortcuts:** Ctrl+Shift+Y goes to the question that waits for you, Ctrl+Shift+A opens permissions,
+  Ctrl+Shift+D types by voice, Ctrl+Shift+L starts a conversation and Ctrl+J shows the Monitor.
+
+## Permission questions
+
+* **You see exactly what you allow.** The whole command or program is shown. Keys and passwords in it are
+  covered until you ask, and characters that are invisible or change the reading order are written out.
+* **"Allow all" for a folder asks once more**, because it can include deleting files.
+* **The window's title says when your answer is needed**, without saying what about.
+
+## Also
+
+* **The sidebar lists only your own chats.** The chats of a project stay on the project's page.
+* **A warning before you overwrite** project instructions or a memory note that changed while you were writing.
+
+# What came in 3.9.1
 
 **Oracle asks before many more ways of starting a trading program, and a Mac runs a model close to its limit
 by itself, which is much faster.**

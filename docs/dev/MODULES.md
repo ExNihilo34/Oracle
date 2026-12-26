@@ -1795,6 +1795,13 @@ it wrote none, cut off and not valid JSON when `finishReason` is `"length"`. `op
 `tools`, `tool_choice`, `parallel_tool_calls`, `max_tokens`, `chat_template_kwargs` and so on through.
 None of `props`, `tokenize` and `count_tokens` loads a model.
 
+## oracle/speed.py  (3.10)
+
+The four speed modes of a model (`ModelSettings.speed`) as llama.cpp arguments, which of them a build has
+(`supported`, read from `--help`), and what the comparison makes of its samples (`row`, `fastest`: a mode counts
+as faster only when it is so in a repeatable way). `App._compare_speeds` runs it: the model is loaded once per
+mode, a message from the person ends it, and the model's own settings are put back afterwards.
+
 ## tools/mockllama.py
 A fake llama-server router (aiohttp) for tests and UI work: `python tools/mockllama.py
 --models-preset P --port N --api-key-file K ...` (accepts and ignores unknown flags; `--version`

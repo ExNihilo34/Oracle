@@ -1322,6 +1322,7 @@ def check_builds(*, latest=None, rate_limit_wait=None, sleep=time.sleep) -> dict
 # What packaging/installer.iss and Oracle itself use (tests/test_packaging.py keeps them in step).
 INSTALL_DIR = ("Programs", "Oracle")  # under %LOCALAPPDATA% (DefaultDirName)
 DATA_DIR = ("Oracle",)  # under %LOCALAPPDATA%: chats and settings, kept by the uninstaller
+NATIVE_SHORTCUT = ("Microsoft", "Windows", "Start Menu", "Programs", "Oracle native app.lnk")
 START_MENU_SHORTCUT = ("Microsoft", "Windows", "Start Menu", "Programs", "Oracle.lnk")  # under %APPDATA%
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "Oracle"
@@ -1466,7 +1467,7 @@ def check_installer(setup_exe: str, logs_out: str = "", *, platform: str = sys.p
 
         # 4b. the way Oracle updates itself (oracle/selfupdate.py): Setup with /RELAUNCH=tray closes
         # the running Oracle and, once the new files are in, starts Oracle again by itself
-        # (here the Start menu's "Oracle" opens another program, as the native Windows app sets it up)
+        # (here the Start menu's "Oracle" opens another program, which stays so)
         other = Path(os.environ["SYSTEMROOT"]) / "System32" / "notepad.exe"
         shortcut_target(shortcut, other)
         updating = start()
@@ -1482,6 +1483,25 @@ def check_installer(setup_exe: str, logs_out: str = "", *, platform: str = sys.p
         if shortcut_target(shortcut).lower() != str(other).lower():
             raise Fail(f"an update took the Start menu shortcut back: it opens {shortcut_target(shortcut)}")
         step("self-update left the changed shortcut alone")
+
+        # 4c. the native Windows app (4.x) took the name "Oracle": Setup takes it back once, and the
+        # native app gets a shortcut of its own. Pointed back at it, it stays that way.
+        native = Path(tempfile.mkdtemp(prefix="oracle-native-")) / "Oracle-Windows-v4.7.1.exe"
+        shutil.copy2(other, native)
+        way_back = Path(os.environ["APPDATA"]).joinpath(*NATIVE_SHORTCUT)
+        shortcut_target(shortcut, native)
+        setup_run(setup, "native.log", "Setup, run where the native app was in use,")
+        if shortcut_target(shortcut).lower() != str(exe).lower():
+            raise Fail(f"Oracle in the Start menu still opens {shortcut_target(shortcut)}")
+        if not way_back.exists() or Path(shortcut_target(way_back)).name.lower() != native.name.lower():
+            raise Fail("the native app got no shortcut of its own")
+        shortcut_target(shortcut, native)
+        setup_run(setup, "native-again.log", "Setup, run after the person went back to the native app,")
+        if Path(shortcut_target(shortcut)).name.lower() != native.name.lower():
+            raise Fail("Setup undid the person's way back to the native app")
+        way_back.unlink()
+        shutil.rmtree(native.parent, ignore_errors=True)
+        step("the native app keeps a shortcut of its own")
 
         # 5. uninstall while Oracle is running again
         second = start()

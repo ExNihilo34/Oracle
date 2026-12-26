@@ -4,31 +4,6 @@
 
 <h1 align="center">Oracle</h1>
 
-## Oracle 4.7.1 for Windows
-
-[**Download Oracle 4.7.1 for Windows x64**](https://github.com/ExNihilo34/Oracle/releases/download/oracle-windows-v4.7.1/Oracle-Windows-v4.7.1-x64.zip) · [SHA-256](https://github.com/ExNihilo34/Oracle/releases/download/oracle-windows-v4.7.1/Oracle-Windows-v4.7.1-x64.zip.sha256) · [Windows guide](desktop/Oracle-v4.7.1/windows/README.md) · [Source and tests](desktop/Oracle-v4.7.1)
-
-![Oracle 4.7.1 with sample conversations](desktop/Oracle-v4.7.1/examples/unified.png)
-
-This Windows build uses C# and WPF. The O gently breathes on Home, follows Windows motion preferences and rests during conversations. Extract the unsigned ZIP, keep the files together and launch **Oracle-Windows-v4.7.1.exe**. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0) if needed. Save drafts and close earlier versions before switching.
-
-- **Ask, Auto or Bypass.** Choose below the message box how often Oracle asks. **Ask** asks before every change, program and command. **Auto** asks only about the riskiest actions. **Bypass** asks only about trading and money, programs it can't look into, and what is on your own **Always ask about** list. A question waits until you answer it.
-- **Choose a chat’s folders** with **+ → Folders**, undo a change from the steps below a reply, and line up your next message while Oracle still writes.
-- **Speak and listen.** Dictate a message, talk with Oracle and hear it answer, or let it read a reply aloud. All of it runs on your PC.
-- **Council** weighs several answers against each other, and **Files and instructions** manages what a project's chats can read.
-- **You see it working.** A small ring blinks and the words change while Oracle works. Replies appear letter by letter.
-- **Machines** (**Ctrl+D**) shows any Mac or PC you paired, adds more with a code, and pauses or removes them.
-- **General chats** keeps project threads in their own folders. Press **Ctrl+K** to search across projects. Open **In progress** to find waiting replies.
-- Oracle can recover unsent drafts, keep partial answers after a disconnect and resume live updates after a tool step. Press **F1 → Updates & shortcuts** for Windows versions and your desktop shortcut.
-- Use **Review** above the message box or press **Ctrl+Shift+Y** to inspect a tool request. Programs require individual approval. For eligible folder changes only, you can extend permission to the rest of a reply for up to one hour. This can include deletions across eligible folders. Expand the steps below a reply to see recorded outcomes.
-- Choose **+ → Speed** for Eco, Standard, Fast, Turbo and Adaptive. Benchmark a model started by Oracle on this PC to identify repeatable gains. Paired computers keep their existing speed settings.
-
-Keep the Oracle service installed for shared history, paired computers and tools. Auto needs service 3.7 or later, Bypass 3.8. Press **Ctrl+D** for your machines or **Ctrl+Shift+O** for models and tools. Each model needs its own passing screen test. The download contains the Windows app only. Live screen control, remote administration and complete parity with older service features remain unverified. See the [Windows guide](desktop/Oracle-v4.7.1/windows/README.md) for details.
-
-## Oracle workspace and other devices
-
-The 3.x workspace service, Mac and phone apps use their existing release tracks. Keep the service installed for the features below. Workspace updates and Windows desktop downloads are independent.
-
 <p align="center">Your own private AI, running on your own computers, joined together so bigger models fit. Chat from any of them, your iPhone, or anywhere.</p>
 
 <p align="center">
@@ -99,13 +74,16 @@ sent to an AI company.
   thumbs up or down (with what was wrong, if you like) teaches Oracle what you prefer.
 * **Read while it writes.** Your message moves to the top of the screen and the reply grows below
   it; the page stays still, so you can read from the start while the rest is written.
+* **Temporary chats, branches and speed modes (3.10).** Start a chat that isn't saved, go on from any
+  reply in a new chat, put a text file's words into your message, and let Oracle time which speed mode
+  is quickest for a model on your computer. **Ctrl+K** finds all of it.
 * **A council of models (2.3).** Let several of your models answer together: they draft, review
   or vote, and you can read every step while they work. Pick how the council meets with the
   **Council** button: Merge, Review, Debate, Route, the **Triumvirate** (a builder, a reviewer
   and an optimizer) or the **Magi** (three judges vote on the reply). Choose which model sits in
   each seat, and add or remove seats, in **Settings → Council**.
 
-## Install the workspace service (Windows 10 or 11)
+## Install (Windows 10 or 11)
 
 On a Mac (Apple silicon, macOS 13 or newer), download the file ending in **-macOS.dmg** instead
 and follow [docs/SETUP-MAC.md](docs/SETUP-MAC.md).
@@ -129,7 +107,7 @@ keeps your chats and settings in `%LOCALAPPDATA%\Oracle`, not in its own folder.
 uninstaller, so before you delete its folder follow
 [Removing a portable copy](docs/SETUP.md#removing-a-portable-copy).
 
-## Updating the workspace service
+## Updating
 
 Oracle updates itself (since 2.1.1). It looks for a new version on GitHub a few minutes after it
 starts and every few hours after that, downloads it in the background, checks it, and installs it
@@ -143,6 +121,18 @@ Coming from 2.1.0 or older? Install the newest version once by hand: download it
 file from the [latest release](https://github.com/ExNihilo34/Oracle/releases/latest) and open it (no need to
 uninstall or quit Oracle first). More detail, also for the portable copy, is in
 [docs/SETUP.md](docs/SETUP.md#6-updating-oracle).
+
+## The native Windows app (kept as a way back)
+
+From 4.1 to 4.7.1 there was also a separate Windows program, written in C#. Since 3.10 the Oracle above is
+the one for Windows, with what that program did better. The native app is no longer developed, but it stays:
+a copy you have keeps working, on the same chats, and the
+[last release](https://github.com/ExNihilo34/Oracle/releases/tag/oracle-windows-v4.7.1), its
+[source](desktop/Oracle-v4.7.1) and its [guide](desktop/Oracle-v4.7.1/windows/README.md) remain here.
+
+When you update to 3.10, shortcuts called **Oracle** that opened the native app open this Oracle, and the Start
+menu gets **Oracle native app**. To go back, point the shortcut at the native app again: later updates leave
+it that way.
 
 ## Use it on your iPhone
 
