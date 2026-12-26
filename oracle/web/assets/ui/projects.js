@@ -6,7 +6,7 @@
 // Everything that comes from outside (names, descriptions, instructions, file names, a file's
 // text) is put on the page as text nodes; the text viewer is one <pre>.
 import { api } from '../api.js';
-import { h, icon, iconButton, clear, kbd, timeAgo, coarsePointer, announce, usingKeyboard, segmented } from './dom.js';
+import { h, icon, iconButton, clear, kbd, timeAgo, coarsePointer, announce, usingKeyboard, segmented, fmtBytes } from './dom.js';
 import { state, set, on, notify, navigate } from './store.js';
 import { openMenu, openModal, confirmDialog, choiceDialog, promptDialog } from './overlay.js';
 import { toast } from './toasts.js';
@@ -27,6 +27,7 @@ import { openMemory } from './memory.js';
 import { memorySupported } from './memorystate.js';
 import { artifactPanel } from './artifacts.js';
 import { artifactIcon, describeArtifact } from './artifactparse.js';
+import { canGoIntoMessage, readFiles, withFiles, MAX_FILES, MAX_FILE_BYTES } from './textfile.js';
 import { setUpTalk } from './talk.js';
 import { talkAction } from './talkstate.js';
 import { screenRunning, T as SCREEN_T } from './screenstate.js';
@@ -352,19 +353,37 @@ setFileSourceOpener((s) => {
   openFileText(pid, { id: s.fileId, name: typeof s.title === 'string' ? s.title : '' }, typeof s.quote === 'string' ? s.quote : '');
 });
 
-/** A file that isn't a picture was dropped on a chat: offer a project made from it. */
-export async function filesOnChat(files) {
+/** The words of text files go into the message box, where they can be read and changed before sending. */
+export async function textIntoMessage(files, composer) {
+  if (!canGoIntoMessage(files)) {
+    toast(`Choose up to ${MAX_FILES} text files, ${fmtBytes(MAX_FILE_BYTES)} together. Bigger ones fit in a project.`, { kind: 'warning' });
+    return;
+  }
+  try {
+    composer.setText(withFiles(composer.draft().text, await readFiles(files)));
+  } catch (err) {
+    toast(err.message, { kind: 'error' });
+  }
+}
+
+/** A file that isn't a picture was dropped on a chat: its text for the message, or a project made from it. */
+export async function filesOnChat(files, composer = null) {
   if (!files.length) return;
+  const fits = !!composer && canGoIntoMessage(files);
   if (!projectsSupported()) {
-    toast('Only pictures can be added to a message.', { kind: 'warning' });
+    if (fits) { await textIntoMessage(files, composer); return; }
+    toast('Only pictures and text files can be added to a message.', { kind: 'warning' });
     return;
   }
   const one = files.length === 1;
   const choice = await choiceDialog({
-    title: 'Files go into projects',
-    message: one ? 'Create a project with this file?' : 'Create a project with these files?',
-    buttons: [{ label: 'Cancel', value: null }, { label: 'Create project', value: 'create', cls: 'btn-primary' }],
+    title: fits ? (one ? 'Add this file?' : 'Add these files?') : 'Files go into projects',
+    message: fits ? 'Put the text in your message, or create a project whose chats can all use it.'
+      : one ? 'Create a project with this file?' : 'Create a project with these files?',
+    buttons: [{ label: 'Cancel', value: null }, { label: 'Create project', value: 'create', cls: fits ? 'btn-secondary' : 'btn-primary' },
+      fits ? { label: 'Put text in message', value: 'text', cls: 'btn-primary' } : null].filter(Boolean),
   });
+  if (choice === 'text') await textIntoMessage(files, composer);
   if (choice !== 'create') return;
   let p;
   try {
@@ -1089,6 +1108,11 @@ export function createProjectsView({ toggleSidebar, openDrawer, openModelPicker,
       saving = true;
       saveBtn.disabled = true;
       try {
+        // Changed on another device (or by Oracle) while this was open: don't undo that without a word.
+        const there = (await api.get(`/api/projects/${enc(p.id)}`)).instructions || '';
+        if (there !== before && there !== area.value && !(await confirmDialog({
+          title: 'These instructions were changed meanwhile', message: 'Someone saved other instructions while you were writing. Saving yours replaces them.', confirm: 'Replace them', danger: true,
+        }))) { saving = false; saveBtn.disabled = false; return; }
         await patchProject(p.id, { instructions: area.value });
         modal.close();
         announce('Instructions saved.');

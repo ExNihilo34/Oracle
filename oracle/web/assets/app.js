@@ -18,9 +18,12 @@ import { mountOnboarding } from './ui/onboarding.js';
 import { initScreenUI } from './ui/screenbar.js';
 import { initFolderUI } from './ui/workfolders.js';
 import { initReachUI } from './ui/reach.js';
-import { initApprovals } from './ui/approvals.js';
+import { initApprovals, openPermissions, hasApprovals } from './ui/approvals.js';
 import { initReminders } from './ui/reminders.js';
 import { initAsking } from './ui/asking.js';
+import { initTemporary, askTemporary } from './ui/temporary.js';
+import { waitingChats } from './ui/ownstate.js';
+import { monitorSupported } from './ui/monitorstate.js';
 import { coverShown, rememberAppWindow, isAppWindow } from './ui/screenstate.js';
 import { mountArtifactPanel } from './ui/artifacts.js';
 import { initUpdateNotices, reloadSafe, updateInstalling } from './ui/updates.js';
@@ -321,6 +324,32 @@ function stepChat(dir) {
   return true;
 }
 
+/** What the quick jump and the shortcuts can do besides opening pages. */
+const frame = {
+  newChat: () => startNewChat(),
+  toggleSidebar: () => toggleSidebar(),
+  shortcuts: () => openShortcuts(),
+  toggleMonitor: () => {
+    if (state.sidebarCollapsed) toggleSidebar();
+    shell?.sidebar.toggleMonitor();
+  },
+  temporaryChat: () => { askTemporary(); startNewChat(); },
+  /** The message box on the page now, or null (Settings, the list of projects). */
+  box: () => (!shell || settingsOpen() ? null : shell.view === shell.main ? shell.main.composer : shell.projects.mode === 'project' ? shell.projects.composer : null),
+  /** The question of the open chat, else the chat that waits longest. False when nothing waits. */
+  question: () => {
+    if (!shell) return false;
+    if (!settingsOpen() && shell.view === shell.main && shell.main.goToQuestion()) return true;
+    const waits = waitingChats(state.chats, { open: '', screen: '' });
+    if (!waits.length) return false;
+    const here = waits.find((c) => state.route.name === 'chat' && c.id === state.route.id && !settingsOpen());
+    const next = here || waits[waits.length - 1]; // (the list has the newest first)
+    shell.main.goToQuestion(true);
+    if (!here) navigate(`#/chat/${encodeURIComponent(next.id)}`);
+    return true;
+  },
+};
+
 function onKeyDown(e) {
   if (!shell || phase !== 'app' || e.defaultPrevented || e.isComposing) return;
   const mod = e.ctrlKey || e.metaKey;
@@ -338,10 +367,23 @@ function onKeyDown(e) {
     } else if (key === 'k' && !e.shiftKey && (!dialogOpen() || paletteOpen())) {
       // Quick jump (Oracle 3.0, ui/palette.js): chats, projects, actions, models and settings.
       e.preventDefault();
-      openPalette({ newChat: startNewChat, toggleSidebar, shortcuts: openShortcuts });
+      openPalette(frame);
     } else if (key === '/' && (!dialogOpen() || shortcutsOpen())) {
       e.preventDefault();
       openShortcuts();
+    } else if (key === 'j' && !e.shiftKey && !dialogOpen() && !isPhone() && monitorSupported(state.status)) {
+      e.preventDefault();
+      frame.toggleMonitor();
+    } else if (key === 'y' && e.shiftKey && !dialogOpen()) {
+      e.preventDefault();
+      if (!frame.question()) toast('Nothing is waiting for your answer.');
+    } else if (key === 'a' && e.shiftKey && !dialogOpen() && hasApprovals()) {
+      e.preventDefault();
+      openPermissions();
+    } else if ((key === 'd' || key === 'l') && e.shiftKey && !dialogOpen() && frame.box()) {
+      // Voice: D types what is said, L talks with Oracle.
+      e.preventDefault();
+      if (!e.repeat) frame.box().press(key === 'd' ? 'mic' : 'talk');
     }
     return;
   }
@@ -603,6 +645,7 @@ function buildShell() {
     initApprovals();
     initReminders();
     initAsking();
+    initTemporary();
     initUpdateNotices({
       on, state, toast, navigate, storage,
       // Oracle was updated while this page was open: load the new page at once, unless that would
@@ -619,7 +662,7 @@ function buildShell() {
         requestAnimationFrame(() => sidebar.el.querySelector('.nav-row')?.focus({ preventScroll: true }));
       }
     });
-    on('chat route project projects status', updateTitle);
+    on('chat chats route project projects status', updateTitle);
     // Status says whether the PC has projects at all; the first time it does, load them.
     on('status', () => { if (projectsSupported() && !state.projectsLoaded) loadProjects(); });
     // Threads work by themselves: when the PC says one changed, the lists that show them ask again
@@ -695,6 +738,8 @@ function updateTitle() {
     const p = state.project?.id === r.id ? state.project : state.projects.find((x) => x.id === r.id);
     title = p ? projectName(p) : 'Projects';
   }
+  // (Which chat, or what it asks about, is not said: the title shows in the taskbar.)
+  if (state.chats.some((c) => c.asking === true)) title = 'Your answer is needed';
   if (coverShown()) title = ''; // while Oracle controls the PC, nothing of the chat shows (design 1.5)
   document.title = title ? `${title} – Oracle` : 'Oracle';
 }

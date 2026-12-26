@@ -3103,7 +3103,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
         self.programs: list[dict[str, Any]] = []
         self.features = ["tools", "projects", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice",
                          "talk", "messages", "council", "context", "folders", "ownTools", "lessons",
-                         "monitor", "reach", "live", "google", "approvals", "commands"]  # see /__preview/features
+                         "monitor", "reach", "live", "google", "approvals", "commands", "branch", "temporary",
+                         "speed"]  # see /__preview/features
         # Oracle 3.8: Ask, Auto or Bypass, with the real rules (oracle.autopilot, oracle.risks).
         self.approvals = "ask"
         self.always_ask = ""
@@ -3977,6 +3978,8 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
     def summaries(self) -> list[dict[str, Any]]:
         out = []
         for c in self.chats.values():
+            if c.get("temporary"):
+                continue
             preview = ""
             for m in reversed(c["messages"]):
                 if m.get("content"):
@@ -4911,6 +4914,8 @@ def create_app(fake: Fake) -> web.Application:
         fake.chats[cid] = {"id": cid, "title": str(data.get("title", "")), "systemPrompt": str(data.get("systemPrompt", "")),
                            "createdAt": now_iso(), "updatedAt": now_iso(), "messages": [], "generating": False,
                            "starred": False, "tools": {"web": web_on, "webBy": "pc" if from_pc(request) else "device"}}
+        if data.get("temporary") is True:
+            fake.chats[cid]["temporary"] = True
         if project_id:
             fake.chats[cid]["projectId"] = project_id
         if "council" in fake.features and fake.settings.get("council") is not False:
@@ -5176,6 +5181,65 @@ def create_app(fake: Fake) -> web.Application:
         if version != msgs[i]["alt"]:
             chats_mod._show_version(msgs, i, chats_mod._versions_here(msgs, i), version)
         return web.json_response(fake.chat_public(c["id"], from_pc(request)))
+
+    @routes.post("/api/chats/{id}/messages/{message}/branch")
+    async def message_branch(request):
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        i = message_at(c, request.match_info["message"], "assistant")
+        if i < 0:
+            return err("That message isn't in this chat any more.", 404)
+        new = copy.deepcopy({**c, "id": uuid.uuid4().hex[:16], "title": f"{c['title']} (branch)", "starred": False,
+                             "createdAt": now_iso(), "updatedAt": now_iso(), "messages": c["messages"][:i + 1]})
+        for m in new["messages"]:
+            m["id"] = uuid.uuid4().hex[:12]
+            for key in ("alts", "alt"):
+                m.pop(key, None)
+        fake.chats[new["id"]] = new
+        return web.json_response(fake.chat_public(new["id"], from_pc(request)), status=201)
+
+    @routes.post("/api/chats/{id}/keep")
+    async def chat_keep(request):
+        c = get_chat(request)
+        if not c:
+            return err("This chat was deleted.", 404)
+        c.pop("temporary", None)
+        return web.json_response(fake.chat_public(c["id"], from_pc(request)))
+
+    # Oracle 3.10: the comparison of the speed modes; every question moves it one step on.
+    speed: dict[str, Any] = {"running": False}
+
+    def speed_out() -> web.Response:
+        return web.json_response({**speed, "supported": ["standard", "eco", "fast", "turbo"]})
+
+    @routes.get("/api/models/speed")
+    async def speed_get(_r):
+        if speed["running"]:
+            speed["step"] += 6
+            speed["rows"] = [{"mode": "standard", "tokensPerSecond": 41.2, "firstMs": 210, "gain": 0, "faster": False},
+                             {"mode": "eco", "tokensPerSecond": 36.0, "firstMs": 260, "gain": -13, "faster": False},
+                             {"mode": "fast", "tokensPerSecond": 52.8, "firstMs": 205, "gain": 28, "faster": True},
+                             {"mode": "turbo", "tokensPerSecond": 42.0, "firstMs": 215, "gain": 2, "faster": False},
+                             ][:speed["step"] // 6]
+            speed["mode"] = ("standard", "eco", "fast", "turbo")[min(3, speed["step"] // 6)]
+            if speed["step"] >= speed["steps"]:
+                speed.update(running=False, fastest="fast")
+        return speed_out()
+
+    @routes.post("/api/models/speed")
+    async def speed_start(request):
+        model_id = str((await body(request)).get("id", ""))
+        if model_id not in fake.models:
+            return err("Not found.", 404)
+        speed.update(running=True, modelId=model_id, mode="standard", step=0, steps=24, rows=[], fastest="", message="")
+        return speed_out()
+
+    @routes.delete("/api/models/speed")
+    async def speed_stop(_r):
+        if speed["running"]:
+            speed.update(running=False, message="The comparison was stopped.")
+        return speed_out()
 
     @routes.put("/api/chats/{id}/messages/{message}/reaction")
     async def message_reaction(request):

@@ -148,7 +148,7 @@ export function toolRow({ id, iconName, label, help, checked, blocked, onToggle,
  * Open the menu above the "+" button. onPictures(): choose pictures; openModelPicker(anchor):
  * the model picker (from "Choose a model").
  */
-export function openToolsMenu(anchor, { onPictures, openModelPicker }) {
+export function openToolsMenu(anchor, { onPictures, onText = null, openModelPicker }) {
   const list = h('div', { class: 'menu tools-menu', role: 'menu', 'aria-label': TOOLS_TIP });
   let noteShown = false;
   let showNote = false;
@@ -164,6 +164,9 @@ export function openToolsMenu(anchor, { onPictures, openModelPicker }) {
       closePopover();
       onPictures();
     });
+    const text = onText ? h('button', { type: 'button', class: 'menu-item', role: 'menuitem', 'data-focus-key': 'tool-text' },
+      icon('fileText', 18), h('span', { class: 'menu-label' }, 'Add the text of a file')) : null;
+    text?.addEventListener('click', () => { closePopover(); onText(); });
     const web = webState();
     const blocked = webBlocked();
     // The native host intercepts only this fixed, user-initiated link. Nothing
@@ -176,7 +179,7 @@ export function openToolsMenu(anchor, { onPictures, openModelPicker }) {
       h('span', { class: 'tool-label' }, 'Parallel search'),
       h('span', { class: 'tool-help' }, 'Search beside screen control. Results stay separate.'))) : null;
     if (lookup) lookup.addEventListener('click', () => closePopover());
-    const rows = [pics, vision ? null : h('div', { class: 'tool-why', id: 'tool-why-pictures' }, NO_PICTURES),
+    const rows = [pics, vision ? null : h('div', { class: 'tool-why', id: 'tool-why-pictures' }, NO_PICTURES), text,
       h('div', { class: 'menu-sep', role: 'separator' }), h('div', { class: 'menu-heading', role: 'presentation' }, 'Tools'),
       ...(lookup ? [lookup] : toolRow({
         id: 'web', iconName: 'globe', label: 'Web search', help: 'Look things up on the internet',

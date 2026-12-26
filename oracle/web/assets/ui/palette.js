@@ -16,10 +16,19 @@ import { sortedModels, selectModel, machineOf } from './modelpicker.js';
 import { TABS } from './settings.js';
 import { rank } from './paletterank.js';
 import { downloadChat } from './exportchat.js';
+import { openPermissions, hasApprovals } from './approvals.js';
+import { hasFolders } from './workfolders.js';
+import { openMemory } from './memory.js';
+import { openDocuments } from './documents.js';
+import { monitorSupported } from './monitorstate.js';
+import { temporarySupported } from './temporary.js';
 
 export const PALETTE_T = Object.freeze({
   title: 'Quick jump',
   placeholder: 'Search chats, projects and actions',
+  now: 'Going on now',
+  asks: 'Needs your answer',
+  writing: 'Writing a reply',
   recent: 'Recent chats',
   chats: 'Chats',
   inText: 'Found in your chats',
@@ -41,8 +50,8 @@ let open = null; // {modal, ...} while the quick jump is shown
 export const paletteOpen = () => !!open;
 
 /**
- * Open the quick jump. ctx: {newChat(), toggleSidebar(), shortcuts()} from app.js (what only the
- * app's frame can do).
+ * Open the quick jump. ctx: what only the app's frame can do (`frame` in app.js): newChat(),
+ * temporaryChat(), toggleSidebar(), toggleMonitor(), shortcuts(), question(), and box(), the message box.
  */
 export function openPalette(ctx) {
   if (open) { open.input.focus(); open.input.select(); return; }
@@ -195,6 +204,10 @@ function lastReply(chat) {
 
 function actionItems(ctx) {
   const chat = state.route.name === 'chat' && state.chat?.id ? state.chat : null;
+  const has = (feature) => Array.isArray(state.status?.features) && state.status.features.includes(feature);
+  // (A part of the message box on the page: pressed once the quick jump has closed.)
+  const box = ctx.box?.() || null;
+  const press = (part, item) => (box?.has(part) ? { key: `act:${part}`, ...item, run: () => requestAnimationFrame(() => box.press(part)) } : null);
   const out = [
     { key: 'act:new', label: 'New chat', icon: 'compose', kbd: kbd('mod', 'shift', 'O'), keywords: ['start', 'conversation', 'blank'], suggest: true, run: () => ctx.newChat() },
     projectsSupported() ? { key: 'act:projects', label: 'Go to Projects', icon: 'folder', keywords: ['projects', 'threads'], suggest: true, run: () => navigate('#/projects') } : null,
@@ -209,11 +222,25 @@ function actionItems(ctx) {
       },
     } : null,
     chat ? { key: 'act:star', label: chat.starred ? 'Unstar this chat' : 'Star this chat', icon: chat.starred ? 'starFilled' : 'star', keywords: ['favourite', 'favorite', 'pin'], run: () => setStarred(chat.id, !chat.starred) } : null,
+    { key: 'act:temporary', label: 'New temporary chat', icon: 'clock', keywords: ['private', 'incognito', 'unsaved', 'secret'], on: temporarySupported(), run: () => ctx.temporaryChat() },
+    { key: 'act:question', label: 'Go to the question that waits for you', icon: 'question', kbd: kbd('mod', 'shift', 'Y'), keywords: ['answer', 'allow', 'approve', 'permission'], on: state.chats.some((c) => c.asking === true), suggest: true, run: () => { ctx.question(); } },
+    { key: 'act:permissions', label: 'What Oracle may do without asking', icon: 'shieldCheck', kbd: kbd('mod', 'shift', 'A'), keywords: ['permissions', 'ask', 'auto', 'bypass', 'allow'], on: hasApprovals(), run: () => openPermissions() },
+    { key: 'act:documents', label: 'All documents', icon: 'fileText', keywords: ['artifacts', 'library', 'files', 'pages', 'code'], on: has('artifacts'), run: () => openDocuments() },
+    { key: 'act:memory', label: 'What Oracle remembers', icon: 'bookmark', keywords: ['memory', 'notes', 'facts'], on: has('memory'), run: () => openMemory() },
+    press('mic', { label: 'Type by voice', icon: 'mic', kbd: kbd('mod', 'shift', 'D'), keywords: ['dictation', 'microphone', 'speak'] }),
+    press('talk', { label: 'Talk with Oracle', icon: 'waveform', kbd: kbd('mod', 'shift', 'L'), keywords: ['voice', 'conversation', 'speak'] }),
+    press('effort', { label: 'Thinking of this chat', icon: 'thinking', keywords: ['effort', 'reasoning', 'low', 'high'] }),
+    press('council', { label: 'Council of this chat', icon: 'council', keywords: ['debate', 'models', 'magi'] }),
+    press('context', { label: 'Context size', icon: 'context', keywords: ['tokens', 'memory', 'length'] }),
+    press('model', { label: 'Choose a model', icon: 'cube', keywords: ['switch', 'load'] }),
+    { key: 'act:folders', label: 'Folders Oracle may use', icon: 'folder', keywords: ['files', 'access', 'share'], on: hasFolders(), run: () => navigate('#/settings/folders') },
+    { key: 'act:programs', label: 'Running programs and reminders', icon: 'terminal', keywords: ['reminder', 'commands', 'processes', 'stop'], on: has('commands') || has('ownTools'), run: () => navigate('#/settings/tools') },
+    { key: 'act:monitor', label: 'Show or hide the Monitor', icon: 'monitor', kbd: kbd('mod', 'J'), keywords: ['memory', 'graphics', 'processor', 'speed'], on: !isPhone() && monitorSupported(state.status), run: () => ctx.toggleMonitor() },
     { key: 'act:shortcuts', label: 'Keyboard shortcuts', icon: 'keyboard', kbd: kbd('mod', '/'), keywords: ['keys', 'hotkeys', 'help'], suggest: true, run: () => ctx.shortcuts() },
     !isPhone() ? { key: 'act:sidebar', label: state.sidebarCollapsed ? 'Show the sidebar' : 'Hide the sidebar', icon: 'sidebar', kbd: kbd('mod', 'B'), keywords: ['sidebar', 'panel', 'collapse', 'toggle'], run: () => ctx.toggleSidebar() } : null,
     { key: 'act:appearance', label: 'Change text size or chat width', icon: 'appearance', keywords: ['appearance', 'font', 'bigger', 'smaller', 'zoom', 'wide', 'theme'], run: () => navigate('#/settings/appearance') },
   ];
-  return out.filter(Boolean);
+  return out.filter((x) => x && x.on !== false);
 }
 
 function modelItems() {
@@ -262,8 +289,12 @@ export function buildSections(q, found, ctx) {
     const recent = chats.filter((c) => c.id !== openId && inSidebar(c))
       .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
       .slice(0, LIMITS.recent).map((c) => chatItem(c));
+    // Oracle 3.10: the replies being written and the ones that wait for an answer, wherever they are.
+    const now = (state.chats || []).filter((c) => c.asking || c.generating).sort((a, b) => Number(!!b.asking) - Number(!!a.asking))
+      .slice(0, LIMITS.chats).map((c) => ({ ...chatItem(c, c.asking ? PALETTE_T.asks : PALETTE_T.writing), key: `now:${c.id}`, icon: c.asking ? 'question' : 'chat' }));
     return [
-      { label: PALETTE_T.recent, items: recent },
+      { label: PALETTE_T.now, items: now },
+      { label: PALETTE_T.recent, items: recent.filter((it) => !now.some((x) => x.key === it.key.replace('chat:', 'now:'))) },
       { label: PALETTE_T.actions, items: actionItems(ctx).filter((a) => a.suggest) },
     ];
   }

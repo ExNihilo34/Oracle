@@ -18,6 +18,7 @@ import { openModal, openMenu, confirmDialog, promptDialog, choiceDialog } from '
 import { toast } from './toasts.js';
 import { refreshModels, unloadModel, reloadModel, sortedModels, machineOf, shortName, modelsByMachine } from './modelpicker.js';
 import { remindersSettings } from './reminders.js';
+import { speedRows } from './speed.js';
 import { programsSettings } from './programs.js';
 import { ownSupported } from './ownstate.js';
 import { liveSettings } from './live.js';
@@ -759,6 +760,7 @@ function modelSettingsView(ctx, modelId) {
     away ? null : group('Performance', [
       row({ label: 'Context size', desc: 'How much of the conversation the model can see at once. Bigger uses more memory.', control: selectControl(ctxOptions, s.contextSize ?? 0, (v) => { s.contextSize = Number(v); changed(); }, 'Context size') }),
       row({ label: 'GPU layers', desc: 'How much of the model runs on the graphics card. Auto fits it for you.', control: h('div', { style: { display: 'flex', gap: '8px' } }, layersInput, gpuSelect) }),
+      ...speedRows(m, s.speed, (v) => { s.speed = v; changed(); }, { row }),
       placementRow(),
     ]),
     group('Behavior', [

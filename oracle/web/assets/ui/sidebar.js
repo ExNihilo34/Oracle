@@ -51,11 +51,12 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
     monitorNav.setAttribute('aria-expanded', String(show));
     monitorNav.classList.toggle('is-current', show);
   }
-  monitorNav.addEventListener('click', () => {
+  function toggleMonitor() {
     monitorOpen = !monitorOpen;
     storage('monitor', monitorOpen ? 'open' : null);
     applyMonitor();
-  });
+  }
+  monitorNav.addEventListener('click', toggleMonitor);
 
   const searchInput = h('input', { type: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' });
   const clearBtn = iconButton('x', 'Clear search', { size: 14, cls: 'xs search-clear', onClick: () => { searchInput.value = ''; search.classList.remove('has-text'); set({ search: '' }); searchInput.focus(); } });
@@ -383,6 +384,7 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
 
   return {
     el,
+    toggleMonitor,
     setCollapsedLabel(collapsed) {
       collapseBtn.setAttribute('aria-label', collapsed ? 'Open sidebar' : 'Close sidebar');
       collapseBtn.dataset.tip = collapsed ? 'Open sidebar' : 'Close sidebar';

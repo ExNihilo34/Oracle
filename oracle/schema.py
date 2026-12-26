@@ -107,7 +107,8 @@ class RemoteStatus(TypedDict, total=False):
 # and the screen-control banner only when the name is listed (never by comparing versions); a
 # status without "features" (Oracle 1.0.x) means none.
 FEATURES = ("tools", "projects", "screen", "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk",
-            "messages", "council", "context", "folders", "ownTools", "lessons", "live", "google", "approvals", "commands")
+            "messages", "council", "context", "folders", "ownTools", "lessons", "live", "google", "approvals", "commands",
+            "branch", "temporary", "speed")
 
 # How much the model thinks before it answers (the picker in the message box): Chat.effort,
 # the "effort" of send and regenerate, CurrentModel.effort. "auto" is the model's own setting

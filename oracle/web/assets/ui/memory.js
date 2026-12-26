@@ -184,6 +184,13 @@ export function openMemory({ scope = 'app', title = '', onChange = null } = {}) 
     syncSave();
     const body = { name: nameInput.value.trim(), text: noteText(area.value) };
     try {
+      if (cur.id) {
+        // Oracle adds to notes by itself: a change made since this one was opened isn't undone without a word.
+        const there = await api.get(`${base}/notes/${encodeURIComponent(cur.id)}`);
+        if (typeof there.text === 'string' && there.text !== cur.text && there.text !== body.text && !(await confirmDialog({
+          title: 'This note was changed meanwhile', message: 'Oracle or another device saved this note while you were writing. Saving yours replaces that.', confirm: 'Replace it', danger: true,
+        }))) return;
+      }
       const saved = cur.id
         ? await api.patch(`${base}/notes/${encodeURIComponent(cur.id)}`, body)
         : await api.post(`${base}/notes`, body);

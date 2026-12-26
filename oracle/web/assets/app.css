@@ -2244,6 +2244,10 @@ ul, ol { margin: 0; padding: 0; }
 }
 .step-code:focus-visible { box-shadow: var(--focus-ring); outline: none; }
 .step-caution { padding-bottom: var(--s2); font-size: var(--fs-13); line-height: 1.45; color: var(--text-secondary); max-width: 60ch; }
+.step-request .step-note { color: var(--text); }
+.step-request .step-uncover { margin: 0 0 var(--s2) calc(16px + var(--s2)); }
+/* (while it asks, every word of a change can be read without scrolling sideways) */
+.step-request .step-diff { white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-undone { display: inline-block; margin-bottom: var(--s2); font-size: var(--fs-12); color: var(--text-tertiary); }
 .step-sources { list-style: none; margin: var(--s2) 0 0; padding: var(--s2) 0 0; display: flex; flex-direction: column; gap: 2px; box-shadow: inset 0 1px 0 var(--border); }
 .step-sources:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--r-sm); }
@@ -3269,6 +3273,17 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .memory-box .files-add, .library-box .files-add { flex: none; }
 
 /* Above a thread's conversation. */
+/* Temporary chats (Oracle 3.10): one quiet line above the conversation. */
+.temp-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s1) var(--s2); padding: var(--s1) var(--s6); font-size: var(--fs-13); color: var(--text-secondary); }
+.temp-bar[hidden] { display: none; }
+.temp-bar .icon { color: var(--text-tertiary); }
+/* All documents, and what the comparison of the speed modes found. */
+.docs-dialog { display: flex; flex-direction: column; gap: var(--s3); }
+.docs-list { max-height: min(56vh, 520px); overflow-y: auto; }
+.speed-results { margin-top: var(--s2); display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.speed-row { display: grid; grid-template-columns: 80px 110px auto; gap: var(--s2); font-size: var(--fs-13); }
+.speed-row.is-best { color: var(--accent); }
+
 .thread-bar { flex: none; position: relative; z-index: 2; padding: 0 var(--s6); }
 .th-bar-inner {
   max-width: calc(var(--content-w) - 2 * var(--s6)); margin: 0 auto var(--s2); display: flex; flex-direction: column; gap: var(--s3);

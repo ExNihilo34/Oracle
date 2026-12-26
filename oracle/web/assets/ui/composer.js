@@ -25,6 +25,7 @@ import { canQueue } from './queuestate.js';
 import { T as TALK_T, talkShown, installProgress } from './talkstate.js';
 import { modelLine, modelIdle, MODEL_LINE_TEXT } from './modelline.js';
 import { selectModel } from './modelpicker.js';
+import { PICK } from './textfile.js';
 
 const MAX_IMAGES = 8;
 const WAVE_BARS = 32;
@@ -78,7 +79,7 @@ const isImage = (f) => !!f && typeof f.type === 'string' && f.type.startsWith('i
  * busy(): true while a message is on its way and another can't be sent yet (see chat.js).
  * onFiles(files): files that are not pictures were dropped or pasted (left out: they are ignored).
  */
-export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null, onQueue = null, onTalk = null, onCleared = null }) {
+export function createComposer({ onSend, onStop, openModelPicker, busy = () => false, placeholder = 'How can I help you today?', onFiles = null, onText = null, onQueue = null, onTalk = null, onCleared = null }) {
   let attachments = []; // {id, data, el}
   let dragDepth = 0;
 
@@ -394,7 +395,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
   };
   attachBtn.addEventListener('click', () => {
     if (hasTools()) {
-      openToolsMenu(attachBtn, { onPictures: choosePictures, openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
+      openToolsMenu(attachBtn, { onPictures: choosePictures, onText: onText ? () => textInput.click() : null, openModelPicker: () => openModelPicker(modelBtn, { placement: 'top-end' }) });
       return;
     }
     if (!modelInfo().vision) {
@@ -402,6 +403,14 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       return;
     }
     fileInput.click();
+  });
+  // (Text files: their words go into the message, ui/projects.js filesOnChat.)
+  const textInput = h('input', { type: 'file', accept: PICK, multiple: true, hidden: true });
+  form.appendChild(textInput);
+  textInput.addEventListener('change', () => {
+    const files = [...(textInput.files || [])];
+    textInput.value = '';
+    if (files.length) onText(files);
   });
   fileInput.addEventListener('change', () => {
     addFiles(fileInput.files || []);
@@ -653,7 +662,7 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
       const ok = modelInfo().vision;
       overlay = otherFiles(e)
         ? h('div', { class: 'drop-overlay' },
-          h('div', {}, icon('folder', 24), h('p', {}, 'Drop files to add them'), h('small', {}, 'Files go into projects.')))
+          h('div', {}, icon('folder', 24), h('p', {}, 'Drop files to add them'), h('small', {}, 'Put the text in your message, or start a project with them.')))
         : h('div', { class: `drop-overlay${ok ? '' : ' is-blocked'}` },
           h('div', {}, icon(ok ? 'image' : 'alert', 24), h('p', {}, ok ? 'Drop images to add them' : "This model can't see images"),
             h('small', {}, ok ? `PNG, JPEG, WebP or GIF · up to ${MAX_IMAGES}` : 'Choose a model with image support first.')));
@@ -677,6 +686,11 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     });
     window.addEventListener('dragend', hide);
   }
+
+  const part = (name) => {
+    const el = { mic: micBtn, talk: talkBtn, effort: effort.el, council: council.el, context: context.el, model: modelBtn, tools: attachBtn }[name];
+    return el && (el.matches('button') ? el : el.hidden ? null : el.querySelector('button'));
+  };
 
   on('status', () => { renderModel(); renderMic(); renderTalk(); });
   on('chat connection settings draftTools workFolders', () => { updateButtons(); renderStatus(); });
@@ -737,6 +751,15 @@ export function createComposer({ onSend, onStop, openModelPicker, busy = () => f
     /** Voice typing: start (or, while listening, keep the text). */
     dictate() { if (dict) finishDictation(false); else startDictation(); },
     dictating: () => !!dict,
+    /** Is this part of the box there: 'mic', 'talk', 'effort', 'council', 'context', 'model', 'tools'? */
+    has: (name) => { const b = part(name); return !!b && !b.hidden && !bar.hidden && form.isConnected && !form.hidden; },
+    /** Press it (the quick jump and the shortcuts); while someone speaks into the box, 'mic' keeps the text. */
+    press(name) {
+      if (name === 'mic' && dict) { finishDictation(false); return true; }
+      if (!this.has(name)) return false;
+      part(name).click();
+      return true;
+    },
     autosize,
   };
 }

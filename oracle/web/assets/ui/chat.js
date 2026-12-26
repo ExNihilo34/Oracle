@@ -21,7 +21,7 @@ import { councilBody, chatStyle, adoptStyle, resetDraftCouncil, recordOf, applyC
 import { councilCard } from './councilpanel.js';
 import { chatTitle, setStarred, renameChat, deleteChat, refreshChats } from './chatops.js';
 import { projectsSupported, projectName, loadProjects } from './projectops.js';
-import { openMoveDialog, filesOnChat } from './projects.js';
+import { openMoveDialog, filesOnChat, textIntoMessage } from './projects.js';
 import { createQueue } from './queue.js';
 import { queueOf, ownQueueWait, streamQueueNews, T as QUEUE_T } from './queuestate.js';
 import { mountArtifactPanel } from './artifacts.js';
@@ -35,6 +35,8 @@ import { createTalk } from './talk.js';
 import { screenRunning, T as SCREEN_T } from './screenstate.js';
 import { placeKey, loadDraft, saveDraft } from './drafts.js';
 import { downloadChat } from './exportchat.js';
+import { savePictures, loadPictures } from './draftpics.js';
+import { T as TEMP_T, isTemporary, temporaryBody, temporaryBar, setDraftTemporary, startDraft, leaveTemporary, staysOpen, keepChat } from './temporary.js';
 
 const SUGGESTIONS = [
   { icon: 'book', label: 'Explain a concept', text: 'Explain this concept in simple terms: ' },
@@ -146,6 +148,10 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const banner = h('div', { class: 'banner', role: 'status', hidden: true });
   // A thread's state, checklist and question (or the project chat's threads), above the conversation.
   const threadBar = createThreadBar();
+  const tempBar = temporaryBar(async () => {
+    const chat = state.chat;
+    if (await keepChat(chat)) { refreshChats(); if (state.chat === chat) notify('chat'); }
+  });
 
   // ---- thread ----------------------------------------------------------------------------
   const thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Conversation' });
@@ -167,11 +173,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   const foot = h('div', { class: 'empty-foot' });
 
   // ---- composer dock ---------------------------------------------------------------------
-  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files), onQueue: queueMessage, onTalk: startTalk, onCleared: () => dropDraft() });
+  const composer = createComposer({ onSend: send, onStop: stop, openModelPicker, busy: () => sending, onFiles: (files) => filesOnChat(files, composer), onText: (files) => textIntoMessage(files, composer), onQueue: queueMessage, onTalk: startTalk, onCleared: () => dropDraft() });
 
   // Drafts (Oracle 3.0, ui/drafts.js): the words in the box belong to the place they were typed
   // in (a chat, or the new-chat screen) and come back when it is opened again, after a reload too.
-  // Pictures come back only while the page is open.
+  // Its pictures too (ui/draftpics.js). A temporary chat leaves no draft behind.
   let draftAt = ''; // the place whose words are in the box ('' while no box is shown)
   let draftTimer = 0;
   const draftPics = new Map(); // place -> the pictures in its box
@@ -179,21 +185,34 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     clearTimeout(draftTimer);
     draftTimer = 0;
     if (!draftAt) return;
-    const d = composer.draft();
+    const d = isTemporary() ? { text: '', images: [] } : composer.draft();
     saveDraft(draftAt, d.text);
-    if (d.images.length) draftPics.set(draftAt, d.images);
-    else draftPics.delete(draftAt);
+    keepPictures(draftAt, d.images);
+  }
+  function keepPictures(key, images) {
+    const had = draftPics.get(key) || [];
+    if (had.length === images.length && had.every((x, i) => x === images[i])) return;
+    if (images.length) draftPics.set(key, images);
+    else draftPics.delete(key);
+    savePictures(key, images);
   }
   function showDraft(key) {
     draftAt = key || '';
     composer.setDraft(draftAt ? loadDraft(draftAt) : '', draftAt ? draftPics.get(draftAt) || [] : []);
+    if (!draftAt || draftPics.has(draftAt)) return;
+    const at = draftAt; // (from before a reload: they are read a moment later)
+    loadPictures(at).then((images) => {
+      if (!images.length || draftPics.has(at) || draftAt !== at || composer.draft().images.length) return;
+      draftPics.set(at, images);
+      composer.setDraft(composer.draft().text, images);
+    });
   }
   function dropDraft() {
     clearTimeout(draftTimer);
     draftTimer = 0;
     if (!draftAt) return;
     saveDraft(draftAt, '');
-    draftPics.delete(draftAt);
+    keepPictures(draftAt, []);
   }
   composer.textarea.addEventListener('input', () => {
     // A new chat that just got its address (its first message went out): what is typed now is its own.
@@ -242,7 +261,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   };
 
   const main = h('main', { class: 'main is-empty', id: 'main' },
-    rainCanvas, topbar, banner, threadBar.el, scroller,
+    rainCanvas, topbar, banner, threadBar.el, tempBar, scroller,
     h('div', { class: 'empty-spacer top' }), hero, dock, chips, foot, h('div', { class: 'empty-spacer bottom' }));
   composer.attachDropTarget(main);
 
@@ -302,6 +321,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       else titleBtn.dataset.tip = 'Rename';
     }
     threadBar.render(inChat ? chat : null);
+    tempBar.hidden = !(inChat && chat.temporary === true);
     const box = composer.el.querySelector('.composer-input');
     const words = own === 'project-chat' ? THREAD_T.placeholder
       : own === 'thread' ? (threadState(chat) === 'waiting' ? 'Type your answer' : 'Write to this thread') : 'How can I help you today?';
@@ -355,10 +375,11 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   function openTitleMenu(anchor) {
     const chat = state.chat;
     if (!chat) return;
+    const temporary = chat.temporary === true;
     openMenu(anchor, [
-      { label: chat.starred ? 'Unstar' : 'Star', icon: chat.starred ? 'starFilled' : 'star', onSelect: () => setStarred(chat.id, !chat.starred) },
+      temporary ? { label: TEMP_T.keep, icon: 'check', onSelect: () => tempBar.querySelector('button').click() } : { label: chat.starred ? 'Unstar' : 'Star', icon: chat.starred ? 'starFilled' : 'star', onSelect: () => setStarred(chat.id, !chat.starred) },
       { label: 'Rename', icon: 'pencil', keepFocus: true, onSelect: () => startRenameTitle() },
-      projectsSupported() && !chatKind(chat) ? { label: 'Move to project…', icon: 'folder', onSelect: () => openMoveDialog(chat) } : null,
+      projectsSupported() && !chatKind(chat) && !temporary ? { label: 'Move to project…', icon: 'folder', onSelect: () => openMoveDialog(chat) } : null,
       { label: 'Download as Markdown', icon: 'download', onSelect: () => downloadChat(state.chat?.id === chat.id ? state.chat : chat) },
       { sep: true },
       { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteChat(chat.id) },
@@ -542,6 +563,20 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const below = questionBelow();
     if (below && go) scroller.scrollTo({ top: scroller.scrollTop + below, behavior: reducedMotion() ? 'auto' : 'smooth' });
     updateJump();
+  }
+
+  let askWanted = 0; // until then a question that shows takes the keyboard (the person asked to be taken to it)
+  /** Take the person to the question of this chat, or to it as soon as it is drawn. The keyboard goes
+   *  to the text that is asked about, else to "Don't allow", never to a button that allows.
+   *  False when no question shows (yet). */
+  function goToQuestion(soon = false) {
+    if (!question?.isConnected) question = [...thread.querySelectorAll('.step-actions')].pop() || null;
+    if (!question) { askWanted = soon ? Date.now() + 8000 : 0; return false; }
+    askWanted = 0;
+    showQuestion(question, true);
+    const step = question.closest('.step') || question;
+    (step.querySelector('.step-request pre[tabindex], .step-request [tabindex="0"]') || step.querySelector('[data-answer="deny"]'))?.focus({ preventScroll: true });
+    return true;
   }
 
   /** A chat was just opened: show its end, or the turn that is being written in it. */
@@ -820,17 +855,18 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const upBtn = iconButton('thumbUp', MSG_T.good, { size: 16, tip: MSG_T.good, cls: 'react-btn react-up', attrs: { 'aria-pressed': 'false' } });
     const downBtn = iconButton('thumbDown', MSG_T.bad, { size: 16, tip: MSG_T.bad, cls: 'react-btn react-down', attrs: { 'aria-pressed': 'false' } });
     const retryBtn = iconButton('retry', 'Retry', { size: 16, tip: 'Retry' });
+    const branchBtn = iconButton('route', MSG_T.branch, { size: 16, tip: MSG_T.branch, cls: 'msg-branch' });
     const delBtn = iconButton('trash', 'Delete reply', { size: 16, tip: MSG_T.delete });
     const searchBtn = h('button', { type: 'button', class: 'msg-search', hidden: true }, icon('globe', 16), 'Search the web for this');
     const time = h('time', { class: 'msg-time' });
     const stats = h('span', { class: 'msg-stats' });
-    const actions = h('div', { class: 'msg-actions', hidden: true }, versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, time, stats);
+    const actions = h('div', { class: 'msg-actions', hidden: true }, versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, branchBtn, delBtn, searchBtn, time, stats);
     // A reply written by a council (ui/councilpanel.js): its own row above the work row.
     const council = councilCard();
     const el = h('div', { class: 'msg msg-assistant', 'data-id': m.id }, modelEl, council.el, thinking, body, sources, notes, notice, actions);
     const node = {
       el, role: 'assistant', modelEl, council, thinking, thinkToggle, thinkIcon, thinkLabel, readout, thinkBody, workBody, body, dot, sources, notes, notice, actions,
-      versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, delBtn, searchBtn, time, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
+      versions, copyBtn, readBtn, upBtn, downBtn, retryBtn, branchBtn, delBtn, searchBtn, time, stats, last: {}, md: null, thinkMd: null, msg: m, tl: { items: new Map(), md: null }, said: new Map(), unlinked: false,
     };
     thinkToggle.addEventListener('click', () => {
       const id = node.msg.id;
@@ -843,6 +879,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     upBtn.addEventListener('click', () => react(node, 'up'));
     downBtn.addEventListener('click', () => react(node, 'down'));
     retryBtn.addEventListener('click', () => regenerate({ message: node.msg }));
+    branchBtn.addEventListener('click', () => branchFrom(node.msg, branchBtn));
     delBtn.addEventListener('click', () => deleteMsg(node.msg));
     searchBtn.addEventListener('click', () => regenerate({ force: 'web_search' }));
     return node;
@@ -1149,7 +1186,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         const buttons = [...node.workBody.querySelectorAll('.step-actions')].pop();
         if (buttons) {
           node.asked = asking.askId + asking.id;
-          afterDraw.push(() => showQuestion(buttons));
+          afterDraw.push(() => { showQuestion(buttons); if (Date.now() < askWanted) goToQuestion(); });
         }
       }
       else if (isOpen && (L.reasoning !== reasoning || L.thinkLive !== thinkLive)) {
@@ -1281,6 +1318,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       const retryTip = opts.isLast ? MSG_T.retry : MSG_T.retryOlder;
       if (node.retryBtn.dataset.tip !== retryTip) node.retryBtn.dataset.tip = retryTip;
       node.delBtn.hidden = !acts.delete;
+      node.branchBtn.hidden = !acts.branch || !(state.status?.features || []).includes('branch');
       node.readBtn.hidden = !acts.copy || !readAloudShown(state.status);
       const reading = !!readingId && readingId === m.id;
       if (L.reading !== reading) {
@@ -1739,7 +1777,8 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     }
     stopStream();
     endTyping();
-    leaveChat();
+    leaveChat(id);
+    staysOpen(id); // (a temporary chat the person came back to)
     showDraft(`chat:${id}`);
     instant = false;
     nodes.clear();
@@ -1772,8 +1811,9 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
   }
 
   /** Another chat (or none) is shown: what belonged to the open one ends with it. */
-  function leaveChat() {
+  function leaveChat(next = '') {
     keepDraft();
+    if (state.chat?.id !== next) leaveTemporary(state.chat);
     draftAt = '';
     talk.end();
     if (readingId) stopReading();
@@ -1796,6 +1836,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
       resetDraftTools();
       resetDraftEffort(); // (a new chat starts at Auto)
       resetDraftCouncil(); // (and with the council style of Settings → Council)
+      startDraft();
     }
     clear(thread);
     if (artPanel.source()) artPanel.close({ restore: false });
@@ -1949,7 +1990,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
           // A switch changed in the menu before the chat existed goes with it; otherwise the PC
           // applies "On in new chats" (it does so only for an app that sends "tools").
           const tools = newChatTools();
-          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(newIn ? { projectId: newIn } : {}), ...(tools ? { tools } : {}), ...newChatFolders() });
+          created = await api.post('/api/chats', { title: '', systemPrompt: '', ...(newIn ? { projectId: newIn } : temporaryBody()), ...(tools ? { tools } : {}), ...newChatFolders() });
         } catch (err) {
           giveBack(err.message);
           return false;
@@ -1961,6 +2002,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
         resetDraftTools();
         resetDraftEffort();
         resetDraftCouncil();
+        setDraftTemporary(false);
         notify('chat');
         navigate(`#/chat/${chat.id}`);
       }
@@ -2427,6 +2469,24 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
    * A thumb was pressed. The one that is on already takes the reaction back. A thumbs up counts at
    * once and offers a note; a thumbs down asks what went wrong first (Skip saves it without).
    */
+  /** Go on from this reply in a new chat (Oracle 3.10): the messages up to it are copied, this chat stays. */
+  async function branchFrom(m, btn) {
+    const chat = state.chat;
+    if (!chat?.id || !m?.id || btn.getAttribute('aria-disabled') === 'true') return;
+    btn.setAttribute('aria-disabled', 'true');
+    try {
+      const made = await api.post(`/api/chats/${encodeURIComponent(chat.id)}/messages/${encodeURIComponent(m.id)}/branch`, {});
+      refreshChats();
+      if (state.chat !== chat) return;
+      navigate(`#/chat/${encodeURIComponent(made.id)}`);
+      toast(MSG_T.branched, { kind: 'success' });
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    } finally {
+      btn.removeAttribute('aria-disabled');
+    }
+  }
+
   async function react(node, value) {
     const m = node.msg;
     if (!m || m.pending) return;
@@ -2676,6 +2736,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     readyTalk,
     talkIn,
     talkNew,
+    goToQuestion,
     stop,
     resume,
     get generating() { return !!state.chat?.generating; },

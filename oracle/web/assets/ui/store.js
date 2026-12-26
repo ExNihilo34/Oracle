@@ -15,6 +15,7 @@ export const state = {
   sidebarCollapsed: false,
   drawerOpen: false,
   search: '',
+  draftTemporary: false, // the new chat will be a temporary one (ui/temporary.js)
   draftTools: null, // {web, screen, folders} chosen in the "+" menu before the new chat exists (ui/toolsmenu.js)
   draftEffort: null, // the thinking level chosen before the new chat exists (ui/effort.js)
   draftCouncil: null, // the council style chosen before the new chat exists (ui/council.js)

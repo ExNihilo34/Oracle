@@ -28,7 +28,7 @@
 // failure. Needs Playwright with Chromium already installed and Python with Oracle's requirements
 // ($ORACLE_PYTHON to pick the interpreter). ORACLE_SMOKE_ONLY=name[,name] runs only those parts
 // (setup, elsewhere, app, behaviour, reveal, conflict, updates, problems, paired, phone, tools, projects,
-// effort, queue, v21, voice, actions, talk, council, folders, own, live, polish, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
+// effort, queue, v21, voice, actions, talk, council, folders, own, live, unify, unify-phone, polish, screen, real). The tools part runs at 1440x900 and as an iPhone 15 Pro; ORACLE_TOOLS_DESKTOP=1280x800 and
 // ORACLE_TOOLS_PHONE=390x844 change those sizes for a screenshot review (ORACLE_PROJECTS_DESKTOP
 // and ORACLE_PROJECTS_PHONE for the projects part, which also shows a project at 1,000 px;
 // ORACLE_EFFORT_DESKTOP and ORACLE_EFFORT_PHONE for the thinking part; ORACLE_SCREEN_DESKTOP and
@@ -6272,6 +6272,190 @@ async function foldersPart(browser, base, P) {
   await ctx.close();
 }
 
+/** Oracle 3.10: what came from the native Windows app. */
+async function unifyPart(browser, base, P) {
+  const phone = P.startsWith('phone');
+  const sizes = effortSizes();
+  const ctx = await browser.newContext(phone ? sizes.phone : sizes.desktop);
+  ctx.setDefaultTimeout(10000);
+  const page = await ctx.newPage();
+  const con = watchConsole(page, P);
+  const S = `${P}-unify`;
+  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const exists = async (id) => (await fetch(`${base}/api/chats/${id}`)).status === 200;
+  const listed = async (id) => (await getJSON(base, '/api/chats')).some((c) => c.id === id);
+  const bar = page.locator('.temp-bar');
+  const tempRow = page.locator('.tools-menu [data-focus-key="tool-temporary"]');
+
+  await selectModel(base, GEMMA);
+  await page.goto(phone ? `${base}/?as=device#pair=${PAIR_CODE}` : `${base}/?as=pc`);
+  await composer(page).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const tip = page.getByRole('button', { name: 'Dismiss tip' });
+  if (await tip.count()) await tip.click();
+
+  const startTemporary = async (text) => {
+    await newChat(page);
+    await tap(page.locator('.composer .attach-btn'));
+    await tap(tempRow);
+    await page.keyboard.press('Escape');
+    await toolsMenu(page).waitFor({ state: 'detached' });
+    await sendMessage(page, text);
+    await waitReplyDone(page);
+    return chatIdOf(page);
+  };
+
+  await step(page, P, 'unify: a temporary chat is in no list, and leaving it deletes it after a moment', async () => {
+    const id = await startTemporary('Hello there');
+    await bar.waitFor();
+    assert(await exists(id) && !(await listed(id)), 'the temporary chat is in the list, or not on the PC');
+    await shot(page, S, '1-temporary');
+    await newChat(page);
+    const note = page.locator('.toast', { hasText: 'temporary chat is being deleted' });
+    await note.waitFor();
+    await shot(page, S, '2-left');
+    await tap(note.getByRole('button', { name: 'Go back' }));
+    await bar.waitFor();
+    await page.waitForTimeout(9000);
+    assert(await exists(id), 'the chat was deleted although the person went back to it');
+    await newChat(page);
+    assert(await bar.isHidden(), 'the line of the temporary chat still shows');
+    await until(async () => !(await exists(id)), 'the temporary chat to be deleted', 14000);
+    // The next new chat is an ordinary one.
+    await sendMessage(page, 'An ordinary chat');
+    await waitReplyDone(page);
+    assert(await bar.isHidden() && await listed(chatIdOf(page)), 'the chat after it is temporary too');
+  });
+
+  await step(page, P, 'unify: "Keep this chat" saves it', async () => {
+    const id = await startTemporary('Hello again');
+    await tap(bar.getByRole('button', { name: 'Keep this chat' }));
+    await bar.waitFor({ state: 'hidden' });
+    await until(() => listed(id), 'the kept chat to be listed');
+    await newChat(page);
+    await page.waitForTimeout(9000);
+    assert(await exists(id), 'the kept chat was deleted');
+  });
+
+  await step(page, P, 'unify: "Continue in a new chat" copies the chat up to that reply', async () => {
+    await newChat(page);
+    await sendMessage(page, 'First message');
+    await waitReplyDone(page);
+    await sendMessage(page, 'Second message');
+    await waitReplyDone(page);
+    const from = chatIdOf(page);
+    const first = page.locator('.msg-assistant').first();
+    if (!phone) await first.hover();
+    await shot(page, S, '3-actions');
+    await tap(first.locator('.msg-branch'));
+    await until(async () => chatIdOf(page) && chatIdOf(page) !== from, 'the new chat to open');
+    await until(async () => await page.locator('.msg-assistant').count() === 1, 'one reply in the new chat');
+    assert((await getJSON(base, `/api/chats/${from}`)).messages.length === 4, 'the first chat changed');
+  });
+
+  await step(page, P, 'unify: the text of a file goes into the message, where it can be read before sending', async () => {
+    await newChat(page);
+    await composer(page).fill('Look at this');
+    await tap(page.locator('.composer .attach-btn'));
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), tap(page.locator('.tools-menu [data-focus-key="tool-text"]'))]);
+    await chooser.setFiles({ name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('one\r\ntwo\n') });
+    await until(async () => (await composer(page).inputValue()).startsWith('Look at this\n\nnotes.md:\n```\none\ntwo\n```'), 'the text in the box');
+    await shot(page, S, '4-text');
+    await composer(page).fill('');
+  });
+
+  await step(page, P, 'unify: a picture in a draft is still there after a reload', async () => {
+    await newChat(page);
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    await page.locator('.composer input[type="file"][accept*="image"]').first().setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: png });
+    const thumb = page.locator('.composer .attachments img, .composer .attachment img, .composer img');
+    await thumb.first().waitFor();
+    await composer(page).fill('With a picture');
+    await page.waitForTimeout(800);
+    await page.reload();
+    await composer(page).waitFor();
+    await thumb.first().waitFor();
+    assert(await composer(page).inputValue() === 'With a picture', 'the words of the draft are gone');
+    await sendMessage(page, 'With a picture');
+    await waitReplyDone(page);
+    await newChat(page);
+    await page.reload();
+    await composer(page).waitFor();
+    await page.waitForTimeout(600);
+    assert(!(await thumb.count()), 'the picture that was sent came back as a draft');
+  });
+
+  if (!phone) {
+    await step(page, P, 'unify: Ctrl+Shift+Y goes to the chat that waits, never onto a button that allows', async () => {
+      const settings = await getJSON(base, '/api/settings');
+      await callJSON(base, 'PUT', '/api/settings', { ...settings, codeRun: true });
+      await newChat(page);
+      await sendMessage(page, 'Please calculate how many days it is until 25 December');
+      await lastAssistant(page).locator('.step-actions').waitFor({ timeout: 15000 });
+      const id = chatIdOf(page);
+      await shot(page, S, '5-question');
+      await newChat(page);
+      await page.locator('.chat-row .chat-asks').waitFor({ timeout: 25000 });
+      assert((await page.title()).includes('Your answer is needed'), `the title is ${await page.title()}`);
+      await page.keyboard.press('Control+k');
+      await page.locator('.palette').waitFor();
+      assert((await page.locator('.palette .palette-group-label').allInnerTexts())[0].toLowerCase() === 'going on now', 'the quick jump does not start with what is going on');
+      await shot(page, S, '6-quick-jump');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Control+Shift+Y');
+      await until(async () => chatIdOf(page) === id, 'the chat that waits to open');
+      await until(() => page.evaluate(() => !!document.activeElement.closest('.step')), 'the question to have the keyboard');
+      assert(!(await page.evaluate(() => /^allow/.test(document.activeElement.dataset.answer || ''))), 'the keyboard is on a button that allows');
+      await lastAssistant(page).locator('[data-answer="deny"]').click();
+      await waitReplyDone(page);
+    });
+
+    await step(page, P, 'unify: the quick jump opens all documents, the thinking menu and a temporary chat', async () => {
+      const jump = async (text) => {
+        await page.keyboard.press('Control+k');
+        await page.locator('.palette-input').fill(text);
+        await page.locator('.palette .palette-item', { hasText: text }).first().click();
+        await page.locator('.palette').waitFor({ state: 'detached' });
+      };
+      await jump('All documents');
+      await page.locator('.docs-dialog').waitFor();
+      await page.waitForTimeout(400);
+      await shot(page, S, '7-documents');
+      await page.keyboard.press('Escape');
+      await page.locator('.docs-dialog').waitFor({ state: 'detached' });
+      await jump('Choose a model');
+      await page.locator('.popover').first().waitFor();
+      await page.keyboard.press('Escape');
+      await jump('New temporary chat');
+      await page.locator('.composer .tool-pill', { hasText: 'Temporary' }).first().waitFor();
+      await page.keyboard.press('Control+Shift+A');
+      await page.locator('.perm-dialog').waitFor();
+      await page.keyboard.press('Escape');
+      const monitor = page.locator('.sidebar .monitor');
+      const before = await monitor.isVisible();
+      await page.keyboard.press('Control+j');
+      await until(async () => await monitor.isVisible() !== before, 'Ctrl+J to show or hide the Monitor');
+      await page.keyboard.press('Control+j');
+    });
+
+    await step(page, P, 'unify: the model\'s settings have the speed modes and compare them', async () => {
+      await page.goto(`${base}/?as=pc#/settings/models/model:${encodeURIComponent(GEMMA)}`);
+      const compare = page.locator('.row', { hasText: 'Compare speeds' });
+      await compare.waitFor();
+      assert((await page.locator('.segmented[aria-label="Speed"] button, [aria-label="Speed"] button').allInnerTexts()).join() === 'Standard,Eco,Fast,Turbo', 'the four modes are not offered');
+      await compare.getByRole('button', { name: 'Compare speeds' }).click();
+      await compare.getByRole('button', { name: 'Stop' }).waitFor();
+      await compare.locator('.speed-row.is-best').waitFor({ timeout: 15000 });
+      await compare.scrollIntoViewIfNeeded();
+      await shot(page, S, '8-speed');
+      await compare.getByRole('button', { name: 'Use Fast' }).click();
+      assert((await page.locator('.settings-page').innerText()).includes('Guesses words'), 'Fast was not chosen');
+    });
+  }
+  if (con.errors.length) failures.push(`${P} unify: console errors: ${con.errors.join(' | ')}`);
+  await ctx.close();
+}
+
 /**
  * Oracle's own tools (Oracle 2.6): Settings → Tools → "In every chat", a program that asks before
  * it runs (never "Allow all"), a reminder that is set, comes due and is closed, the reminders
@@ -7482,6 +7666,11 @@ async function main() {
       await livePart(browser, await preview([]), 'desktop');
       await livePart(browser, await preview([]), 'phone');
     }
+    if (wanted('unify')) {
+      log('Oracle 3.10 (desktop, then a paired phone): temporary chats, branches, text files, draft pictures, the question shortcut, speed modes');
+      await unifyPart(browser, await preview([]), 'desktop');
+    }
+    if (wanted('unify-phone')) await unifyPart(browser, await preview([]), 'phone');
     if (wanted('polish')) {
       log('Oracle 3.0 look and usability (desktop and paired phone): quick jump, shortcuts, drafts, Appearance, download, code wrap');
       await polishPart(browser, await preview([]), 'desktop');

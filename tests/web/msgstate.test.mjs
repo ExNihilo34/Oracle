@@ -81,15 +81,15 @@ test('which actions a message offers', () => {
   assert.deepEqual(actionsFor(chat({ kind: 'thread' }), user('u1')), { copy: true, edit: false, delete: false, versions: false });
   assert.deepEqual(actionsFor(c, user('u1', { via: 'oracle:task' })), { copy: false, edit: false, delete: false, versions: false });
 
-  assert.deepEqual(actionsFor(c, reply('a1')), { copy: true, react: true, retry: true, delete: true, versions: false });
-  assert.deepEqual(actionsFor(c, reply('a1', { pending: true })), { copy: false, react: false, retry: false, delete: false, versions: false });
+  assert.deepEqual(actionsFor(c, reply('a1')), { copy: true, react: true, retry: true, delete: true, branch: true, versions: false });
+  assert.deepEqual(actionsFor(c, reply('a1', { pending: true })), { copy: false, react: false, retry: false, delete: false, branch: false, versions: false });
   assert.equal(actionsFor(c, reply('local-1')).react, false); // not saved on the PC yet
-  assert.deepEqual(actionsFor(c, reply('a1'), { live: true }), { copy: true, react: true, retry: false, delete: false, versions: false });
+  assert.deepEqual(actionsFor(c, reply('a1'), { live: true }), { copy: true, react: true, retry: false, delete: false, branch: false, versions: false });
   // In a thread: only the newest reply can be retried, and a reaction is still welcome.
   const t = chat({ kind: 'thread' });
-  assert.deepEqual(actionsFor(t, reply('a1')), { copy: true, react: true, retry: false, delete: false, versions: false });
+  assert.deepEqual(actionsFor(t, reply('a1')), { copy: true, react: true, retry: false, delete: false, branch: false, versions: false });
   assert.equal(actionsFor(t, reply('a1'), { newest: true }).retry, true);
   // A reply that failed has nothing to copy or rate, but can be retried.
   assert.deepEqual(actionsFor(c, { id: 'a9', role: 'assistant', content: '', error: 'It failed.' }),
-    { copy: false, react: false, retry: true, delete: true, versions: false });
+    { copy: false, react: false, retry: true, delete: true, branch: false, versions: false });
 });

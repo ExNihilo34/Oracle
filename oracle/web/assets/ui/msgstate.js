@@ -25,6 +25,8 @@ export const T = Object.freeze({
   send: 'Send',
   emptyEdit: 'Write something first.',
   delete: 'Delete',
+  branch: 'Continue in a new chat',
+  branched: 'This is a new chat. The one before stays as it was.',
   deleteTitle: 'Delete this message?',
   deleteUser: 'Your message and Oracle’s reply to it are deleted from this chat.',
   deleteUserAlone: 'Your message is deleted from this chat.',
@@ -146,6 +148,7 @@ export function actionsFor(chat, m, { live = false, newest = false } = {}) {
     react: own && written && !!m.content && !!m.id && !String(m.id).startsWith('local-'),
     retry: own && written && !live && (newest || edit),
     delete: written && edit && !live,
+    branch: written && edit && !live && !!m.content && !!m.id && !String(m.id).startsWith('local-'),
     versions: edit && !!versionsOf(m),
   };
 }
