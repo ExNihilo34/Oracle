@@ -3085,17 +3085,17 @@ class App:
         client = self._router_client()
         if client is None:
             raise UserError("llama.cpp stopped during the comparison.")
-        began = time.monotonic()
+        began = time.perf_counter()
         first = 0.0
 
         def heard(content: str, reasoning: str) -> None:
             nonlocal first
             if not first and (content.strip() or reasoning.strip()):
-                first = time.monotonic() - began
+                first = time.perf_counter() - began
 
         result = await client.chat_stream(model_id, [{"role": "user", "content": task}], options=dict(speed_mod.OPTIONS),
                                           on_delta=heard)
-        total = time.monotonic() - began
+        total = time.perf_counter() - began
         self._speed_alone(model_id)  # (another request at the same time makes the numbers worthless)
         stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
         return speed_mod.Sample(int(stats.get("completionTokens") or 0), first, total)

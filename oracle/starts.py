@@ -614,7 +614,7 @@ class _Walk:
         if self.network:
             return
         went = [base for base in (bases[list(bases).index(self.base):] if self.base in bases else bases) if base.is_dir()]
-        for base in dict.fromkeys(went if self.base in bases else went[-1:]):
+        for base in dict.fromkeys(went if bases[0] == self.base else went[-1:]):
             if base == went[-1] or not base.as_posix().startswith("/etc"):
                 self.maybe.append(_project(base))
 

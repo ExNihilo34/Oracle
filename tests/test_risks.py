@@ -829,6 +829,19 @@ def test_where_a_script_lies_says_nothing_about_the_line(tmp_path: Path, monkeyp
     assert r.command(f". {etc.as_posix()}/profile", here) == "money"
 
 
+def test_a_script_that_changes_its_folder_says_nothing_about_the_project(tmp_path: Path):
+    """Maven's mvn.cmd goes up through the folders itself (``cd ..``) and then starts what a variable names:
+    no riddle for the project where it is started (GitHub's Windows has Maven, 2026-12-26)."""
+    script = ('set "EXEC_DIR=%CD%"\nset "WDIR=%EXEC_DIR%"\n:findBaseDir\nIF EXIST "%WDIR%"\\.mvn goto baseDirFound\ncd ..\n'
+              'IF "%WDIR%"=="%CD%" goto baseDirNotFound\nset "WDIR=%CD%"\ngoto findBaseDir\n:baseDirFound\ncd "%EXEC_DIR%"\ngoto end\n'
+              ':baseDirNotFound\ncd "%EXEC_DIR%"\n:end\ncall "%JAVACMD%"\n')
+    tool = put(tmp_path / "maven" / "bin", {"mvn.cmd": script}) / "mvn.cmd"
+    here = str(put(tmp_path / "w" / "p", {**GARDEN, **STAND_IN}))
+    assert r.command(f"{tool.as_posix()} package", here) == ""
+    # What the line itself goes to still counts.
+    assert r.command('cd /tmp && "$JAVACMD" x', here) == "money"
+
+
 def test_the_programs_of_the_system():
     assert not any(starts._of_system(Path(p)) for p in ("/usr/local/bin/x", "/opt/x/bin/x", "/usr/lib/x/x", "/usr/bin/x/y", "x"))
     if sys.platform != "win32":
