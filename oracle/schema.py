@@ -283,6 +283,7 @@ class ModelSettings(TypedDict, total=False):
     placement: str  # "auto" | "local" | "pool": this machine only, or across the paired machines
     contextSize: int  # 0 = Auto, -1 = model maximum, >0 = exact
     gpuLayers: str  # "" | "auto" | "all" | "<number>"
+    speed: str  # "" (Standard) | "eco" | "fast" | "turbo" (Oracle 3.10, oracle.speed)
     thinking: str  # "" | "auto" | "on" | "off"
     temperature: float
     topP: float
@@ -807,6 +808,7 @@ class Chat(TypedDict, total=False):
     kind: str  # one of CHAT_KINDS; absent = an ordinary chat (Oracle 2.1)
     thread: ThreadInfo  # kind "thread" only
     folders: list[str]  # ids of the folders switched on in this chat (Oracle 2.4); absent = none
+    temporary: bool  # in memory only, never listed or saved (Oracle 3.10); absent = an ordinary chat
 
 
 class QueuedMessage(TypedDict, total=False):
@@ -1243,6 +1245,10 @@ class Backend(Protocol):
     async def unload_model(self) -> str: ...  # "" or a sentence: Unload waits for a reply
     async def reload_model(self) -> str: ...  # "" or a sentence: Reload waits for a reply
     async def set_model_settings(self, model_id: str, settings: ModelSettings) -> Model: ...
+    async def speed_state(self) -> dict[str, Any]:
+        """Oracle 3.10: the speed comparison that runs or ran last (oracle.speed)."""
+    async def start_speed_test(self, model_id: str) -> dict[str, Any]: ...
+    async def stop_speed_test(self) -> dict[str, Any]: ...
     async def set_model_context(self, model_id: str, size: int) -> dict[str, Any]:
         """Change only the context size of a model (the message box's Context button); its other
         settings stay. {"model": Model, "notice": "" or a sentence when the reload waits for a reply}."""
@@ -1265,7 +1271,11 @@ class Backend(Protocol):
     async def chats(self) -> list[ChatSummary]: ...
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
-                          folders: Optional[list] = None) -> Chat: ...
+                          folders: Optional[list] = None, temporary: bool = False) -> Chat: ...
+    async def branch_chat(self, chat_id: str, message_id: str) -> Chat:
+        """Oracle 3.10: a new chat with this one's messages up to that reply."""
+    async def keep_chat(self, chat_id: str) -> Chat:
+        """Oracle 3.10: a temporary chat becomes an ordinary, saved one."""
     async def get_chat(self, chat_id: str) -> Chat: ...
     async def update_chat(self, chat_id: str, title: Optional[str] = None,
                           system_prompt: Optional[str] = None,

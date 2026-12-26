@@ -209,6 +209,12 @@ function chatOfStep(step) {
 async function answerStep(step, answer) {
   const chat = chatOfStep(step) || state.chat;
   if (!chat?.id) throw new Error('No chat');
+  // (Oracle 3.10: it covers changes nobody has seen yet, so one stray press must not be enough)
+  if (answer === 'allow-all' && !await confirmDialog({
+    title: 'Allow all changes in this reply?',
+    message: 'Oracle can then make, change, move and delete files in this chat’s folders until this reply ends, without asking again.',
+    confirm: 'Allow all',
+  })) throw new Error('Not now');
   try {
     await api.post(`/api/chats/${encodeURIComponent(chat.id)}/steps/${encodeURIComponent(step.id)}/answer`,
       // (askId: the question's own name, so a late answer can't answer a later question)

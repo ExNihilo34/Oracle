@@ -61,6 +61,7 @@ from oracle import selfupdate
 from oracle import threads as threads_mod
 from oracle import toolkit as toolkit_mod
 from oracle import speech as speech_mod
+from oracle import speed as speed_mod
 from oracle import split as split_mod
 from oracle import sync as sync_mod
 from oracle import sharedfolder as shared_mod
@@ -291,9 +292,10 @@ SCREEN_TICK_SECONDS = 60.0  # how often switched-on chats are checked for their 
 SCREEN_PURGE_SECONDS = 24 * 3600.0  # screenshots past their keep-days are removed once a day
 _MODEL_SETTINGS_KEYS = {
     "contextSize", "gpuLayers", "thinking", "temperature", "topP", "topK", "minP",
-    "presencePenalty", "vision", "systemPrompt", "placement",
+    "presencePenalty", "vision", "systemPrompt", "placement", "speed",
 }
 PLACEMENTS = ("auto", "local", "pool")
+TEMPORARY_SECONDS = 24 * 3600.0  # a temporary chat nobody wrote in for a day is deleted
 RPC_RETRY_SECONDS = 600.0  # a llama.cpp build a lending machine couldn't get is tried again after this
 
 
@@ -508,6 +510,11 @@ class App:
         backend = screen_mod.make_backend()
         self.screen_testing = isinstance(backend, screen_mod.TestScreen)
         self._diagnosing = False  # "Save a test report" is running
+        # Oracle 3.10: the comparison of the speed modes (oracle.speed): what it tries right now
+        # (model id, mode), in place of the model's saved mode; its task; and what the page shows.
+        self._speed_trial: Optional[tuple[str, str]] = None
+        self._speed_task: Optional[asyncio.Task] = None
+        self._speed_state: dict[str, Any] = {"running": False}
         self.screen: Any = screen_mod.ScreenController(
             backend, settings=lambda: self.config.get()["settings"], state=self.toolstate,
             shots_dir=self.paths.screens_dir, on_change=self._emit, names=self._screen_names,
@@ -971,7 +978,8 @@ class App:
         parts = (("tools", self.toolkit), ("projects", self.project_store), ("screen", self.screen))
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
-            "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google", "approvals", "commands"]
+            "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google", "approvals", "commands",
+            "branch", "temporary", "speed"]
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -1914,7 +1922,7 @@ class App:
         for m in self._local:
             if not m.usable:
                 continue
-            s: ModelSettings = cfg["models"].get(m.id, {})
+            s: ModelSettings = self._speed_checked(m.id, cfg["models"].get(m.id, {}))
             args = llamasrv.build_args(s, backend, m.context_max, has_gpu,
                                        models_mod.auto_context(m.context_max, self._hw))
             args = pool(m.id, s, m.size_bytes, m.moe, args)
@@ -1939,7 +1947,7 @@ class App:
                 # Its files are gone (deleted, or moved by hand): a section would keep llama.cpp
                 # listing it, and loading it would quietly download it all again.
                 continue
-            s = cfg["models"].get(mid, {})
+            s = self._speed_checked(mid, cfg["models"].get(mid, {}))
             # A downloaded model gets a section only for settings that must be set when it loads.
             # Such a section makes llama.cpp list it as a "preset" model from its next start on
             # (delete_model copes with that); sampling settings are sent with each request instead.
@@ -2953,6 +2961,142 @@ class App:
             await self._apply_model_settings(model_id)
         return await self._model_entry(model_id)
 
+    # -- speed modes and their comparison (Oracle 3.10, oracle.speed) ------------------------
+
+    def _speed_checked(self, model_id: str, s: ModelSettings) -> ModelSettings:
+        """The model's settings with the speed mode it loads with: the one being tried, else its
+        own; none when this llama.cpp build lacks an option of it (blocking the first time)."""
+        trial = self._speed_trial
+        mode = trial[1] if trial is not None and trial[0] == model_id else (s or {}).get("speed") or ""
+        if mode in speed_mod.STORED and mode not in speed_mod.supported(self._server_path() or ""):
+            log.warning("this llama.cpp build doesn't have the options of the speed mode %s", mode)
+            mode = ""
+        out = {k: v for k, v in (s or {}).items() if k != "speed"}
+        if mode in speed_mod.STORED:
+            out["speed"] = mode
+        return out  # type: ignore[return-value]
+
+    async def speed_state(self) -> dict[str, Any]:
+        """GET /api/models/speed: {"running", "modelId", "mode", "step", "steps", "rows",
+        "fastest", "message", "supported"}."""
+        modes = await asyncio.to_thread(speed_mod.supported, self._server_path() or "")
+        return {**self._speed_state, "supported": [m for m in speed_mod.MODES if m in modes]}
+
+    async def start_speed_test(self, model_id: str) -> dict[str, Any]:
+        """Load the selected model once in every mode and time the same tasks. Only when nothing
+        else uses a model; a message that comes meanwhile ends it."""
+        if self._speed_task is not None and not self._speed_task.done():
+            raise UserError("A comparison is already running.", 409)
+        if engines_mod.is_remote(model_id):
+            raise UserError("This model runs on another machine. Compare its speeds in Oracle there.", 409)
+        if not await self._known_model(model_id):
+            raise NotFound("That model isn't on this PC any more.")
+        if model_id != self.config.get()["lastModelId"]:
+            raise UserError("Choose this model for your chats first, then compare its speeds.", 409)
+        if self._model_busy() or not self._model_free():
+            raise UserError("The model is in use right now. Try again when the reply is finished.", 409)
+        if self._router_client() is None:
+            raise UserError("llama.cpp isn't running. Try Settings → llama.cpp → Restart.", 503)
+        modes = await asyncio.to_thread(speed_mod.supported, self._server_path() or "")
+        if len(modes) < 2:
+            raise UserError("This llama.cpp build doesn't have the speed modes. Update llama.cpp in Settings.", 409)
+        order = [m for m in speed_mod.MODES if m in modes]
+        self._speed_state = {"running": True, "modelId": model_id, "mode": order[0], "step": 0,
+                             "steps": len(order) * len(speed_mod.TASKS), "rows": [], "fastest": "", "message": ""}
+        self._speed_task = self._spawn(self._compare_speeds(model_id, order))
+        return await self.speed_state()
+
+    async def stop_speed_test(self) -> dict[str, Any]:
+        task = self._speed_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait([task])
+        return await self.speed_state()
+
+    async def _compare_speeds(self, model_id: str, modes: list[str]) -> None:
+        state = self._speed_state
+        kept: Optional[list[speed_mod.Sample]] = None
+        try:
+            for mode in modes:
+                state["mode"] = mode
+                await self._load_speed(model_id, mode)
+                try:
+                    await self._speed_sample(model_id, speed_mod.WARM_UP)  # (the first one after a load is slower)
+                    samples = []
+                    for task in speed_mod.TASKS:
+                        samples.append(await self._speed_sample(model_id, task))
+                        state["step"] += 1
+                    found = speed_mod.row(mode, samples, kept)
+                except ValueError:
+                    if kept is None:
+                        raise UserError("The model wrote nothing that could be timed.") from None
+                    continue
+                if kept is None:
+                    kept = samples
+                state["rows"].append(found)
+            state["fastest"] = speed_mod.fastest(state["rows"])
+        except asyncio.CancelledError:
+            state["message"] = "The comparison was stopped."
+        except UserError as e:
+            state["message"] = e.message
+        except Exception:  # noqa: BLE001 - the model must get its own mode back
+            log.exception("the speed comparison failed")
+            state["message"] = "The comparison didn't work this time."
+        finally:
+            self._speed_trial = None
+            state["running"] = False
+            if not self._stopping:
+                self._after_work(f"speed:{model_id}", lambda: self._reapply(model_id))
+
+    async def _reapply(self, model_id: str) -> None:
+        if await asyncio.to_thread(self._write_presets):
+            await self._apply_model_settings(model_id)
+
+    async def _load_speed(self, model_id: str, mode: str) -> None:
+        self._speed_alone(model_id)
+        self._speed_trial = (model_id, mode)
+        await self._reapply(model_id)
+        deadline = time.monotonic() + LOAD_WAIT_SECONDS
+        started = False
+        while time.monotonic() < deadline:
+            self._speed_alone(model_id)
+            rm = self._router_models.get(model_id)
+            if rm is not None and rm.status in ("loaded", "sleeping") and not self._oracle_unloads:
+                return
+            if rm is not None and rm.failed:
+                raise UserError(f"The model couldn't load in the mode {speed_mod.NAMES[mode]}.")
+            if rm is not None and rm.status == "unloaded" and not started:
+                started = True
+                self._begin_load(model_id)
+            await self._wait_change(0.5)
+            await self._refresh_router_models()  # (the event stream may be down)
+        raise UserError("The model took too long to load.")
+
+    def _speed_alone(self, model_id: str) -> None:
+        """The person comes first: a reply or another model ends the comparison."""
+        if self.chat_manager.busy() or self._model_busy() or self.config.get()["lastModelId"] != model_id:
+            raise UserError("The comparison stopped because the model was needed for something else.")
+
+    async def _speed_sample(self, model_id: str, task: str) -> speed_mod.Sample:
+        self._speed_alone(model_id)
+        client = self._router_client()
+        if client is None:
+            raise UserError("llama.cpp stopped during the comparison.")
+        began = time.monotonic()
+        first = 0.0
+
+        def heard(content: str, reasoning: str) -> None:
+            nonlocal first
+            if not first and (content.strip() or reasoning.strip()):
+                first = time.monotonic() - began
+
+        result = await client.chat_stream(model_id, [{"role": "user", "content": task}], options=dict(speed_mod.OPTIONS),
+                                          on_delta=heard)
+        total = time.monotonic() - began
+        self._speed_alone(model_id)  # (another request at the same time makes the numbers worthless)
+        stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
+        return speed_mod.Sample(int(stats.get("completionTokens") or 0), first, total)
+
     async def set_model_context(self, model_id: str, size: int) -> dict[str, Any]:
         """The Context button of the message box: change the context size of ``model_id`` and
         keep its other settings. ``size``: 0 = Auto, -1 = the model's maximum, else 1024 or more
@@ -3369,10 +3513,16 @@ class App:
                                         chat_id=chat["id"], chat_title=chat.get("title") or "")
             except UserError as exc:  # (an empty one, or too many wait here)
                 log.warning("a reminder of a chat from another machine wasn't kept: %s", exc)
+        return await self._own_artifacts(chat), True
+
+    async def _own_artifacts(self, chat: Chat) -> Chat:
+        """A chat whose messages were copied (from another machine, or a branch) gets its own
+        copies of the artifacts in them; a temporary one gets none."""
         sealed: dict[str, list] = {}
         for msg in chat.get("messages") or ():
             text = msg.get("content")
-            if msg.get("role") == "assistant" and isinstance(text, str) and "artifact" in text.lower():
+            if msg.get("role") == "assistant" and isinstance(text, str) and "artifact" in text.lower() \
+                    and chat.get("temporary") is not True:
                 sealed[msg.get("id") or ""] = await asyncio.to_thread(
                     self.artifact_store.seal, chat["id"], msg.get("id") or "", text,
                     model_name=msg.get("modelName") or "", ended_well=not msg.get("error"))
@@ -3389,8 +3539,7 @@ class App:
                     changed = True
             return changed
 
-        chat = await self.chat_store.patch_async(chat["id"], change)
-        return chat, True
+        return await self.chat_store.patch_async(chat["id"], change)
 
     async def _sync_remotes(self) -> None:
         """Keep one llama.cpp client per paired machine whose models can be used now."""
@@ -4094,8 +4243,9 @@ class App:
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
-                          folders: Optional[list] = None) -> Chat:
-        """A new chat. With a ``tools`` object that has no web switch it gets the setting
+                          folders: Optional[list] = None, temporary: bool = False) -> Chat:
+        """A new chat. (``temporary``, Oracle 3.10: in memory only, never listed, learned from or
+        saved; it is gone when it is deleted or Oracle closes.) With a ``tools`` object that has no web switch it gets the setting
         webSearchDefault, as switched on at the PC (that setting can only be changed there).
         Without ``tools`` at all (an app from before 2.0, which can't show or switch web search)
         web search stays off. It starts with the council style of councilDefault (Oracle 2.3)."""
@@ -4109,7 +4259,10 @@ class App:
             mid = self.config.get()["lastModelId"]
             system_prompt = self.config.get()["models"].get(mid, {}).get("systemPrompt", "") if mid else ""
         chat = self.chat_store.create(title or "", system_prompt or "", project_id=project_id or "",
-                                      tools=switches, by=by)
+                                      tools=switches, by=by, temporary=temporary)
+        for old in self.chat_store.stale_temporary(TEMPORARY_SECONDS) if temporary else ():
+            with contextlib.suppress(NotFound):
+                await self.delete_chat(old)
         if switches is None and isinstance(tools, dict) and self.config.get()["settings"].get("webSearchDefault") is True:
             chat = await self.chat_store.update_async(chat["id"], tools={"web": True}, by="pc")
         settings = self.config.get()["settings"]
@@ -4121,6 +4274,15 @@ class App:
         if screen is True:
             self._screen_switch(chat["id"], True)
         return self._with_screen(chat)
+
+    async def branch_chat(self, chat_id: str, message_id: str) -> Chat:
+        """A new chat that goes on from this reply (ChatStore.branch)."""
+        chat = await self._own_artifacts(await self.chat_store.branch(chat_id, message_id))
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(chat)))
+
+    async def keep_chat(self, chat_id: str) -> Chat:
+        """A temporary chat becomes an ordinary, saved one (ChatStore.keep)."""
+        return chats_mod.light_chat(self._with_screen(self._hide_gone_project(await self.chat_store.keep(chat_id))))
 
     async def get_chat(self, chat_id: str) -> Chat:
         chat = await self.chat_store.get_async(chat_id)
@@ -4379,7 +4541,7 @@ class App:
             async def search(query: str, limit: int) -> list:
                 return await self._search_chats(query, limit=limit, project_id=project_id, skip=chat_id)
             kit.search = search
-        if settings.get("memory") is True:
+        if settings.get("memory") is True and chat.get("temporary") is not True:
             async def remember(scope: str, subject: str, note: str) -> bool:
                 return await self._own_remember(scope, subject, note, chat)
             kit.remember = remember
@@ -5018,7 +5180,8 @@ class App:
         kept (``oracle.artifacts``) and the reply notes which version each one is."""
         msg.pop("artifacts", None)  # type: ignore[misc]
         text = msg.get("content")
-        if self.config.get()["settings"].get("artifacts") is not True or not isinstance(text, str):
+        if self.config.get()["settings"].get("artifacts") is not True or not isinstance(text, str) \
+                or chat.get("temporary") is True:
             return
         if "artifact" not in text.lower():
             return  # (nearly every reply: no need to leave the event loop)
@@ -5067,7 +5230,8 @@ class App:
         """A reply has ended and its last event went out."""
         self._forget_question(chat_id)
         self.threads.reply_done(chat_id, msg, error)
-        self.keeper.reply_done(chat_id, msg, error)
+        if not self.chat_store.is_temporary(chat_id):  # (nothing of a temporary chat is remembered)
+            self.keeper.reply_done(chat_id, msg, error)
         self.lesson_book.reply_done()
 
     # -- the memory keeper's view of the PC ------------------------------------
@@ -5082,7 +5246,7 @@ class App:
         """Nothing else needs the model: no reply, no thread at work or in line, no screen run,
         no council at work."""
         threads = self.threads.status()
-        return not (self.chat_manager.busy() or self.screen.active_chat() or self._diagnosing
+        return not (self.chat_manager.busy() or self.screen.active_chat() or self._diagnosing or self._speed_trial
                     or threads["working"] or threads["queued"] or self._stopping or self._holds)
 
     def _keeper_free(self) -> bool:
@@ -5901,6 +6065,12 @@ def _clean_model_settings(s: dict) -> ModelSettings:
             v = bool(v)
         elif k == "systemPrompt":
             v = str(v)[:20000]
+        elif k == "speed":
+            v = str(v).lower()
+            if v not in speed_mod.MODES:
+                raise UserError("The speed must be Standard, Eco, Fast or Turbo.")
+            if v == "standard":
+                continue  # (the default)
         elif k == "placement":
             v = str(v).lower()
             if v not in PLACEMENTS:

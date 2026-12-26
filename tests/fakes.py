@@ -378,6 +378,19 @@ class FakeBackend:
         m["settings"] = dict(settings)
         return copy.deepcopy(m)
 
+    async def speed_state(self) -> dict[str, Any]:
+        self._call("speed_state")
+        return {"running": False, "supported": ["standard", "eco"]}
+
+    async def start_speed_test(self, model_id: str) -> dict[str, Any]:
+        self._call("start_speed_test", model_id)
+        self._model(model_id)
+        return {"running": True, "modelId": model_id}
+
+    async def stop_speed_test(self) -> dict[str, Any]:
+        self._call("stop_speed_test")
+        return {"running": False}
+
     async def set_model_context(self, model_id: str, size: int) -> dict[str, Any]:
         self._call("set_model_context", model_id, size)
         m = self._model(model_id)
@@ -481,9 +494,9 @@ class FakeBackend:
 
     async def create_chat(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                           tools: Optional[dict] = None, from_pc: bool = False, by: str = "",
-                          folders: Optional[list] = None) -> dict[str, Any]:
+                          folders: Optional[list] = None, temporary: bool = False) -> dict[str, Any]:
         self._call("create_chat", title, system_prompt, project_id=project_id, tools=tools, from_pc=from_pc, by=by,
-                   **_given(folders=folders))
+                   **_given(folders=folders), **({"temporary": True} if temporary else {}))
         chat_id = uuid.uuid4().hex[:16]
         now = _now()
         chat = {"id": chat_id, "title": title, "systemPrompt": system_prompt, "createdAt": now,
@@ -494,8 +507,25 @@ class FakeBackend:
             chat["systemPromptBy"] = by
         self._set_chat_extras(chat, project_id or None, tools, by)
         self._set_folders(chat, folders)
+        if temporary:
+            chat["temporary"] = True
         self._chats[chat_id] = chat
         return self._chat_out(chat)
+
+    async def branch_chat(self, chat_id: str, message_id: str) -> dict[str, Any]:
+        self._call("branch_chat", chat_id, message_id)
+        source = self._chat(chat_id)
+        at = next((i for i, m in enumerate(source["messages"]) if m["id"] == message_id), None)
+        if at is None:
+            raise NotFound("That message isn't in this chat any more.")
+        chat = copy.deepcopy({**source, "id": uuid.uuid4().hex[:16], "messages": source["messages"][:at + 1]})
+        self._chats[chat["id"]] = chat
+        return self._chat_out(chat)
+
+    async def keep_chat(self, chat_id: str) -> dict[str, Any]:
+        self._call("keep_chat", chat_id)
+        self._chat(chat_id).pop("temporary", None)
+        return self._chat_out(self._chat(chat_id))
 
     async def get_chat(self, chat_id: str) -> dict[str, Any]:
         self._call("get_chat", chat_id)

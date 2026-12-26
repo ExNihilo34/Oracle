@@ -276,6 +276,8 @@ STRICT_KEYS: dict[str, str] = {  # key -> value kind
     "flash-attn": "onoffauto", "fa": "onoffauto", "reasoning": "onoffauto", "fit": "onoffauto",
     "c": "int", "ctx-size": "int", "fit-ctx": "int", "stop-timeout": "int", "top-k": "int",
     "n-gpu-layers": "layers", "ngl": "layers", "gpu-layers": "layers",
+    "poll": "int", "threads": "int", "threads-batch": "int", "ubatch-size": "int", "cache-ram": "int",
+    "spec-type": "text", "spec-ngram-simple-size-n": "int", "spec-ngram-simple-size-m": "int", "spec-draft-n-max": "int",
     "temp": "float", "top-p": "float", "min-p": "float", "presence-penalty": "float",
 }
 
@@ -1987,8 +1989,14 @@ def _read_key_file(path: str) -> list[str]:
         return [line.rstrip("\r\n") for line in f if line.rstrip("\r\n") and not line.startswith("#")]
 
 
+# (oracle.speed reads which of these a build has)
+SPEED_HELP = ("Model options:\n--poll --threads --threads-batch --ubatch-size --cache-ram --spec-type [none,ngram-simple]\n"
+              "--spec-ngram-simple-size-n --spec-ngram-simple-size-m --spec-draft-n-max")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="llama-server", description="Mock llama.cpp server (router mode).")
+    p = argparse.ArgumentParser(prog="llama-server", description="Mock llama.cpp server (router mode).",
+                                epilog=SPEED_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--models-preset", metavar="PATH", help="path to the INI file with model presets")
     p.add_argument("--models-max", type=int, default=4, metavar="N",
                    help="maximum number of models loaded at once (0 = unlimited)")

@@ -196,7 +196,7 @@ three arguments serves every reply without tools."""
 _ID_RE = re.compile(r"[a-f0-9]{8,32}")
 _ROLES = ("user", "assistant", "system")
 _CHAT_KEYS = ("id", "title", "systemPrompt", "createdAt", "updatedAt", "starred", "messages", "generating",
-              "projectId", "tools", "systemPromptBy", "effort", "queue", "kind", "thread", "council")
+              "projectId", "tools", "systemPromptBy", "effort", "queue", "kind", "thread", "council", "temporary")
 _MESSAGE_KEYS = ("id", "role", "content", "images", "reasoning", "modelId", "modelName", "createdAt",
                  "stats", "pending", "error", "truncated", "via", "steps", "sources", "notices", "stepsSummary",
                  "effort", "retryEffort", "artifacts", "spoken", "alts", "alt", "reaction", "retryNote", "council")
@@ -869,6 +869,8 @@ def _clean_chat(raw: Any, chat_id: str) -> Chat:
             chat["thread"] = thread
         elif raw["kind"] == "thread":
             del chat["kind"]  # a thread without its record is an ordinary chat of the project
+    if raw.get("temporary") is True:
+        chat["temporary"] = True
     for key, value in raw.items():
         if key not in _CHAT_KEYS:
             chat[key] = copy.deepcopy(value)
@@ -1495,6 +1497,9 @@ class ChatStore:
         self._generating: set[str] = set()
         self._asking: set[str] = set()  # ... of these, the ones that wait for the person's answer
         self._deleted: set[str] = set()
+        # Oracle 3.10: temporary chats. They live in memory only (``create(temporary=True)``):
+        # no file, not in the chat list, and gone when they are deleted or Oracle closes.
+        self._temporary: set[str] = set()
         self._seq = itertools.count(1)
         self._latest: dict[str, int] = {}  # newest snapshot taken, per chat
         self._written: dict[str, int] = {}  # newest snapshot on disk, per chat (updated by worker threads)
@@ -1517,6 +1522,8 @@ class ChatStore:
         """Summaries of all chats, most recently active first."""
         out: list[ChatSummary] = []
         for s in self._summaries.values():
+            if s["id"] in self._temporary:
+                continue
             item = dict(s)
             item["generating"] = s["id"] in self._generating
             if s["id"] in self._asking:
@@ -1557,12 +1564,13 @@ class ChatStore:
 
     def create(self, title: str = "", system_prompt: str = "", *, project_id: str = "",
                tools: Optional[dict] = None, by: str = "", kind: str = "",
-               thread: Optional[dict] = None, council: str = "") -> Chat:
+               thread: Optional[dict] = None, council: str = "", temporary: bool = False) -> Chat:
         """Create and save a new empty chat. ``project_id``: the project it belongs to ("" for
         none). ``tools``: its switches (``{"web": bool}``; only web search is stored). ``by``
         says who creates it ("pc" or a device id) and is recorded as ``systemPromptBy`` when
         there is a system prompt and as ``tools.webBy`` when there is a web switch. ``council``:
-        the chat's council style (Oracle 2.3; "" or "off": none)."""
+        the chat's council style (Oracle 2.3; "" or "off": none). ``temporary``: the chat is
+        never written to the disk or listed (see ``keep``)."""
         title = self._check_title(title)
         council = council_mod.check_style(council) if council else "off"
         system_prompt = self._check_prompt(system_prompt)
@@ -1587,6 +1595,11 @@ class ChatStore:
                 chat["kind"] = kind
             if info is not None:
                 chat["thread"] = info
+        if temporary:
+            chat["temporary"] = True
+            self._temporary.add(chat_id)
+            live = self._live[chat_id] = _Live(chat)
+            live.refs = 1  # (nothing on the disk could bring it back: it stays in memory)
         try:
             self.save(chat)
         except OSError as exc:
@@ -1595,6 +1608,89 @@ class ChatStore:
         result = copy.deepcopy(chat)
         result["generating"] = False
         return result
+
+    def is_temporary(self, chat_id: str) -> bool:
+        return chat_id in self._temporary
+
+    def stale_temporary(self, older_than: float) -> list[str]:
+        """The temporary chats nobody wrote in for ``older_than`` seconds (no reply is being
+        written in them): a page that was closed can't delete its own."""
+        limit = time.time() - older_than
+        out = []
+        for chat_id in self._temporary:
+            if chat_id in self._generating:
+                continue
+            try:
+                at = datetime.fromisoformat(self._summaries[chat_id]["updatedAt"].replace("Z", "+00:00")).timestamp()
+            except (KeyError, ValueError):
+                continue
+            if at < limit:
+                out.append(chat_id)
+        return out
+
+    async def keep(self, chat_id: str) -> Chat:
+        """A temporary chat becomes an ordinary one: it is saved and listed from now on.
+        Nothing changes for a chat that is one already. Raises NotFound, or UserError when it
+        can't be written (it then stays temporary)."""
+        chat = await self._attach_async(chat_id)
+        try:
+            if chat_id in self._temporary:
+                self._temporary.discard(chat_id)
+                chat.pop("temporary", None)  # type: ignore[misc]
+                self._written.pop(chat_id, None)
+                try:
+                    await self._save_checked_async(chat)
+                except OSError as exc:
+                    self._temporary.add(chat_id)
+                    chat["temporary"] = True
+                    raise _disk_error("save this chat", exc) from exc
+                self._detach(chat_id)  # (the hold that kept it in memory)
+                self._bump()
+            result = copy.deepcopy(chat)
+            result["generating"] = chat_id in self._generating
+            return result
+        finally:
+            self._detach(chat_id)
+
+    async def branch(self, chat_id: str, message_id: str) -> Chat:
+        """Oracle 3.10: a new chat that starts with this one's messages up to and including
+        ``message_id``, a reply (the versions that are shown). This one stays as it is. The new chat
+        keeps the project, system prompt, web switch, thinking level and council style; folders
+        and screen control are switched on by the person, so they aren't copied. A branch of a
+        temporary chat is temporary too. Raises NotFound / UserError."""
+        source = await self.get_async(chat_id)
+        at = _message_index(source, message_id, "assistant")
+        messages = []
+        for msg in source["messages"][:at + 1]:
+            if msg.get("pending"):
+                raise UserError("Oracle is still writing this reply. Wait until it is finished.", 409)
+            new = {k: v for k, v in msg.items() if k not in _STORED_ONLY}
+            new["id"] = new_message_id()
+            if isinstance(new.get("steps"), list):  # (undoing a change or opening a screenshot belongs to the first chat)
+                new["steps"] = [{k: v for k, v in s.items() if k not in ("change", "undone", "shot")}
+                                for s in new["steps"] if isinstance(s, dict)]
+            messages.append(new)
+        temporary = source.get("temporary") is True
+        title = source.get("title") or ""
+        chat = self.create((title[:MAX_TITLE - 10] + " (branch)") if title else "", source.get("systemPrompt") or "",
+                           project_id=source.get("projectId") or "", tools=source.get("tools"), temporary=temporary)
+        new_id = chat["id"]
+
+        def fill(target: Chat) -> bool:
+            target["messages"] = messages  # type: ignore[typeddict-item]
+            for key in ("systemPromptBy", "tools", "effort", "council"):
+                if key in source:
+                    target[key] = copy.deepcopy(source[key])  # type: ignore[literal-required]
+                else:
+                    target.pop(key, None)  # type: ignore[misc]
+            target["updatedAt"] = now_iso()
+            return True
+
+        try:
+            return await self.patch_async(new_id, fill)
+        except UserError:
+            self.delete(new_id)
+            raise
 
     def import_chat(self, raw: Any, *, origin: str, project_id: str = "") -> tuple[Chat, bool]:
         """Oracle 3.0: keep a chat another machine made while it couldn't reach this one (or had
@@ -1618,6 +1714,7 @@ class ChatStore:
                 break
         clean = {k: copy.deepcopy(v) for k, v in raw.items() if k in _CHAT_KEYS and k not in ("id", "generating")}
         clean.pop("projectId", None)
+        clean.pop("temporary", None)
         clean.pop("queue", None)  # (messages waiting to be sent there: not sent here by surprise)
         if project_id:
             clean["projectId"] = project_id
@@ -1778,6 +1875,9 @@ class ChatStore:
                 raise UserError(f"Oracle couldn't delete this chat ({_reason(exc)}). Try again in a moment.",
                                 500) from exc
         self._summaries.pop(chat_id, None)
+        if chat_id in self._temporary:
+            self._temporary.discard(chat_id)
+            self._detach(chat_id)  # (the hold that kept it in memory)
         self._maybe_drop(chat_id)
         for origin in [k for k, v in self._imported.items() if v == chat_id]:
             del self._imported[origin]
@@ -2081,6 +2181,9 @@ class ChatStore:
         data = _encode(record)
         with self._io_lock(chat_id):
             if chat_id in self._deleted or seq <= self._written.get(chat_id, 0):
+                return
+            if chat_id in self._temporary:
+                self._written[chat_id] = seq
                 return
             write_bytes_atomic(self._path(chat_id), data)
             self._written[chat_id] = seq

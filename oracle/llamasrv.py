@@ -43,6 +43,7 @@ from typing import Any
 import aiohttp
 
 from oracle import procutil
+from oracle import speed as speed_mod
 from oracle.config import write_bytes_atomic
 from oracle.schema import EFFORTS, MessageStats, ModelSettings, UserError
 
@@ -277,6 +278,7 @@ def build_args(s: ModelSettings, backend: str, context_max: int, has_gpu: bool, 
 
     if s.get("vision") is False:
         out["no-mmproj"] = "true"
+    out.update(speed_mod.arguments(s.get("speed")))  # (Oracle 3.10; the caller drops a mode the build doesn't know)
     return out
 
 

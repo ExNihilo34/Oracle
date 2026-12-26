@@ -9,6 +9,7 @@
 import { icon as iconSvg } from '../icons.js';
 import { safeUrl } from '../markdown.js';
 import { T as REACH, isRemoteStep, remoteAnswers } from './reachstate.js';
+import { shownRequest, shownLine } from './shownrequest.js';
 
 export const STEP_STATUSES = Object.freeze(['running', 'waiting', 'done', 'error', 'refused', 'stopped']);
 const STEP_ICONS = {
@@ -519,6 +520,43 @@ function diffView(diff, asText = false) {
   return pre;
 }
 
+// Questions whose covered parts the person asked to see (by askId), so a step drawn anew keeps them shown.
+const uncovered = new Set();
+
+/**
+ * What a waiting step asks about (Oracle 3.10, ui/shownrequest.js): keys and passwords covered
+ * until "Show them", unseen characters written out, the number of lines, then the buttons.
+ * draw(text) makes the view. Allowing waits while a covered part could hold a command.
+ */
+function askView(step, raw, draw, answers, between = null) {
+  const req = shownRequest(raw);
+  const key = `${step.id}:${str(step.askId)}`;
+  const box = el('div', { class: 'step-request' });
+  const paint = () => {
+    const open = uncovered.has(key);
+    const kids = [];
+    if (req.lines > 1) kids.push(el('div', { class: 'step-ask step-lines' }, `${req.lines.toLocaleString('en-US')} lines`));
+    if (raw.trim()) kids.push(draw(req.whole && open ? req.whole : req.text));
+    for (const note of req.notes) kids.push(el('div', { class: 'step-caution step-note' }, note));
+    if (req.blocked) kids.push(el('div', { class: 'step-error' }, req.blocked));
+    if (req.whole) {
+      const b = el('button', { type: 'button', class: 'btn btn-secondary btn-sm step-uncover', 'aria-pressed': String(open) }, open ? 'Cover them again' : 'Show what is covered');
+      b.addEventListener('click', () => {
+        if (open) uncovered.delete(key); else uncovered.add(key);
+        paint();
+        box.querySelector('.step-uncover')?.focus();
+      });
+      kids.push(b);
+    }
+    if (between) kids.push(between);
+    const may = !req.blocked && (!req.mustShow || open);
+    kids.push(folderAsk(step, may ? answers : answers.filter((a) => a.answer === 'deny')));
+    box.replaceChildren(...kids.filter(Boolean));
+  };
+  paint();
+  return box;
+}
+
 /** The buttons of a waiting step that asks (a folder change, a program); one press sends the answer and the others wait. */
 function folderAsk(step, answers = FOLDER_ANSWERS) {
   if (!stepActions) return null;
@@ -556,9 +594,8 @@ function codeParts(step, status) {
   const out = [];
   const name = step.tool === 'run_command' ? 'The command' : 'The program';
   if (status === 'waiting') {
-    if (code.trim()) out.push(codeBlock(code, name));
-    if (step.tool !== 'running_programs') out.push(el('div', { class: 'step-caution' }, CODE_CAUTION));
-    out.push(folderAsk(step, CODE_ANSWERS));
+    out.push(askView(step, code, (text) => codeBlock(text, name), CODE_ANSWERS,
+      step.tool !== 'running_programs' ? el('div', { class: 'step-caution' }, CODE_CAUTION) : null));
     return out;
   }
   if (code.trim()) out.push(el('details', { class: 'step-diff-box' }, el('summary', {}, name), codeBlock(code, name)));
@@ -591,7 +628,7 @@ export function stepLine(step) {
   const head = el('div', { class: 'step-head' },
     svg(stepIcon(step.kind), 16, 'step-icon'),
     el('span', { class: 'step-title' }, str(step.title).trim() || 'Used a tool'),
-    str(step.detail).trim() ? el('span', { class: 'step-detail' }, step.detail) : null,
+    str(step.detail).trim() ? el('span', { class: 'step-detail' }, status === 'waiting' ? shownLine(step.detail) : step.detail) : null,
     result ? el('span', { class: 'step-result' }, result) : null,
     step.kind === 'screen' && step.shot ? shotThumb(step) : null);
   const kids = [head];
@@ -599,7 +636,7 @@ export function stepLine(step) {
   if (step.auto === true) kids.push(el('div', { class: 'step-auto' }, svg('shieldCheck', 14), el('span', {}, 'Went ahead without asking')));
   if (failed && str(step.error).trim()) kids.push(el('div', { class: 'step-error' }, step.error));
   // (Another device gets the same words for the detail and the question of a typing step: once is enough.)
-  if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, step.ask));
+  if (status === 'waiting' && str(step.ask).trim() && str(step.ask).trim() !== str(step.detail).trim()) kids.push(el('div', { class: 'step-ask' }, shownLine(step.ask)));
   if (status === 'waiting' && str(step.autoWhy).trim()) kids.push(el('div', { class: 'step-ask step-why' }, `Oracle is asking because ${step.autoWhy.trim()}.`));
   if (status === 'waiting' && step.kind === 'screen') {
     // On another machine's screen (Oracle 3.3) the person answers here, in the chat; the bar on
@@ -609,11 +646,12 @@ export function stepLine(step) {
     if (answers) kids.push(folderAsk(step, answers));
   }
   if (step.kind === 'folder') {
-    if (str(step.diff).trim() && (status === 'waiting' || status === 'done')) {
-      const view = diffView(step.diff, step.askOnce === true);
-      if (view) kids.push(status === 'waiting' ? view : el('details', { class: 'step-diff-box' }, el('summary', {}, 'What changed'), view));
+    const once = step.askOnce === true;
+    if (str(step.diff).trim() && status === 'done') {
+      const view = diffView(step.diff, once);
+      if (view) kids.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'What changed'), view));
     }
-    if (status === 'waiting') kids.push(folderAsk(step, step.askOnce === true ? ONCE_ANSWERS : FOLDER_ANSWERS));
+    if (status === 'waiting') kids.push(askView(step, str(step.diff), (text) => diffView(text, once), once ? ONCE_ANSWERS : FOLDER_ANSWERS));
     if (status === 'done') kids.push(undoButton(step));
   }
   if (GOOGLE_KINDS.includes(step.kind) && status === 'done' && str(step.diff).trim()) {

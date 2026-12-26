@@ -1055,6 +1055,7 @@ _SETTING_RULES: dict[str, tuple[Callable[[Any], bool], str]] = {
                     "a whole number (0 = Auto, -1 = maximum)"),
     "gpuLayers": (lambda v: isinstance(v, str) and re.fullmatch(r"|auto|all|\d{1,5}", v) is not None,
                   "Auto, All or a number"),
+    "speed": (lambda v: v in ("", "standard", "eco", "fast", "turbo"), "Standard, Eco, Fast or Turbo"),
     "thinking": (lambda v: v in ("", "auto", "on", "off"), "Auto, On or Off"),
     "temperature": (lambda v: _number(v) and 0 <= v <= 10, "a number from 0 to 10"),
     "topP": (lambda v: _number(v) and 0 <= v <= 1, "a number from 0 to 1"),
@@ -1357,6 +1358,17 @@ class _Api:
         settings = clean_model_settings(body.get("settings"))
         return json_response(await self.backend.set_model_settings(model_id, settings))  # type: ignore[arg-type]
 
+    async def speed_state(self, _request: web.Request) -> web.Response:
+        return json_response(await self.backend.speed_state())
+
+    async def start_speed_test(self, request: web.Request) -> web.Response:
+        """Oracle 3.10: compare the speed modes with this model, {"id"} (oracle.speed)."""
+        body = await read_json_object(request, MAX_JSON_BODY)
+        return json_response(await self.backend.start_speed_test(_check_id(body.get("id"))), status=202)
+
+    async def stop_speed_test(self, _request: web.Request) -> web.Response:
+        return json_response(await self.backend.stop_speed_test())
+
     async def model_context(self, request: web.Request) -> web.Response:
         """The Context button of the message box: {"id", "contextSize"} (0 Auto, -1 Max, tokens)."""
         body = await read_json_object(request, MAX_JSON_BODY)
@@ -1424,7 +1436,16 @@ class _Api:
         tools = _chat_tools(body, r, keep_empty=True)
         return self._chat(request, await self.backend.create_chat(
             title, prompt, project_id=project_id, tools=tools, from_pc=r.from_pc, by=_caller(r),
-            **_folders_arg(body)))
+            **({"temporary": True} if _opt_bool(body, "temporary") else {}), **_folders_arg(body)))
+
+    async def branch_chat(self, request: web.Request) -> web.Response:
+        """Oracle 3.10: go on from a reply in a new chat; this one stays as it is."""
+        chat_id, message_id = _chat_id(request), _message_id(request)
+        return self._chat(request, await self.backend.branch_chat(chat_id, message_id), status=201)
+
+    async def keep_chat(self, request: web.Request) -> web.Response:
+        """Oracle 3.10: a temporary chat becomes an ordinary, saved one."""
+        return self._chat(request, await self.backend.keep_chat(_chat_id(request)))
 
     async def get_chat(self, request: web.Request) -> web.Response:
         return self._chat(request, await self.backend.get_chat(_chat_id(request)))
@@ -2431,6 +2452,9 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_post("/api/models/reload", api.reload_model)
     r.add_post("/api/models/settings", api.model_settings)
     r.add_post("/api/models/context", api.model_context)
+    r.add_get("/api/models/speed", api.speed_state)
+    r.add_post("/api/models/speed", api.start_speed_test)
+    r.add_delete("/api/models/speed", api.stop_speed_test)
     r.add_post("/api/models/rescan", api.rescan)
     r.add_post("/api/models/find", api.find_models)
     r.add_post("/api/models/find/cancel", api.cancel_find_models)
@@ -2452,6 +2476,8 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_delete("/api/chats/{id}/messages/{message}", api.delete_message)
     r.add_post("/api/chats/{id}/messages/{message}/version", api.show_version)
     r.add_put("/api/chats/{id}/messages/{message}/reaction", api.react)
+    r.add_post("/api/chats/{id}/messages/{message}/branch", api.branch_chat)
+    r.add_post("/api/chats/{id}/keep", api.keep_chat)
     r.add_post("/api/chats/{id}/stop", api.stop, name=ROUTE_CHAT_STOP)
     r.add_post("/api/chats/{id}/queue", api.queue_message)
     r.add_patch("/api/chats/{id}/queue/{item}", api.edit_queued)
