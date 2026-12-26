@@ -13,6 +13,8 @@ doesn't answer.**
   the question, with the page's date when it is known.
 * **More than one try.** Up to 8 searches and 8 pages for one reply (before: 4 and 4), and the model is told to search
   again with other words, to check hours and holidays, and to look at dates.
+* **Answers checked against what was found.** The model is told to give only numbers, dates and names that a source
+  has, to work comparisons out from them, and to say what it couldn't confirm.
 * **More pages can be read.** PDFs, and pages found by a search that need JavaScript or don't answer Oracle.
 * **Places** without opening hours on the map: the model now looks them up on the web when web search is on.
 
@@ -30,6 +32,8 @@ doesn't answer.**
 
 * The services set how many free searches they give and don't publish the number. When one is used up, Oracle
   leaves it alone for ten minutes and asks the next.
+* A model on your own computer can still get a detail wrong, small models more often than large ones. The numbers in
+  brackets lead to the sources.
 * What a page says can be out of date or wrong, so check hours on a holiday with the place itself.
 
 # What came in 3.10.0

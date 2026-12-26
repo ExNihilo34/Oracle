@@ -110,6 +110,11 @@ _TOOLS_WEB = (
     "place's or maker's own site, and mind how old a result is. To say whether something is open, compare its hours "
     "with the date and time now. On a holiday, say that hours may differ unless a source gives that day's hours. If "
     "sources disagree, say so.",
+    "- Answer what was asked, and add only the few side facts that matter for it: every extra one can be wrong.",
+    "- Before you answer, check it against the results. Every number, date and name must stand in a source you cite; "
+    "leave out what no source says, or say that it is your own guess. When you compare (cheaper, earlier, more), work "
+    "it out from the numbers you give, so that the words and the numbers agree. Say that you read a page only if you "
+    "called read_page for it.",
     "- Oracle chooses the search service. If the user names one, call web_search all the same, and don't say that it "
     "was the one they named unless the result says so.",
     "- When you use a source, put its number after the sentence, like this: [1]. Never make up sources or "
