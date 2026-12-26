@@ -1,4 +1,38 @@
-# Oracle v3.10.0
+# Oracle v3.11.0
+
+**Web search that searches the whole web, reads more kinds of pages, and looks again when the first try
+doesn't answer.**
+
+## Web search
+
+* **What went wrong.** The search pages Oracle used (Startpage, DuckDuckGo and Mojeek) turn programs away. When
+  all of them did, only news headlines and Wikipedia were left, so opening hours or a price couldn't be found.
+* **The whole web, dependably.** Oracle now asks **Parallel**, **Exa** or **Tavily** first: search services made
+  for programs, free, without an account or a key. When one doesn't answer, the next is asked.
+* **More from each search.** Instead of two lines per result, the model gets the passages of the page that fit
+  the question, with the page's date when it is known.
+* **More than one try.** Up to 8 searches and 8 pages for one reply (before: 4 and 4), and the model is told to search
+  again with other words, to check hours and holidays, and to look at dates.
+* **More pages can be read.** PDFs, and pages found by a search that need JavaScript or don't answer Oracle.
+* **Places** without opening hours on the map: the model now looks them up on the web when web search is on.
+
+## What leaves your computer
+
+* **The search words and your internet address** go to the service that is asked, as with any search page. Your
+  name, your chats and your files don't. For a page Oracle can't read itself, its address goes there too.
+* **These services may use searches to improve what they offer.** If you don't want that, switch off **Settings →
+  Tools → Search the whole web with Parallel, Exa and Tavily**. Search is then as limited as before, unless you
+  run a SearXNG of your own, which is always asked first.
+* **An address you type goes to its own site only**, because it can be a private link. When a site refuses
+  Oracle, nobody else is asked for that page.
+
+## Honest limits
+
+* The services set how many free searches they give and don't publish the number. When one is used up, Oracle
+  leaves it alone for ten minutes and asks the next.
+* What a page says can be out of date or wrong, so check hours on a holiday with the place itself.
+
+# What came in 3.10.0
 
 **One Oracle for Windows again: the classic one, with what the native Windows app did better.**
 
@@ -795,7 +829,7 @@ internet address, as any website does when you browse. None of it is written to 
 | converts money or looks up a price | currency codes, a ticker symbol or a name ("apple") | Frankfurter, ExchangeRate-API, Coinbase, CoinGecko, Yahoo Finance |
 | checks scores | the league or the team | ESPN |
 | reads the news | the topic's words | Bing News, Google News |
-| searches the web (when switched on) | the search words, and the addresses of pages it opens | your own SearXNG if you set one, Startpage, DuckDuckGo, Mojeek; last resort Bing News and Wikipedia |
+| searches the web (when switched on) | the search words, and the addresses of pages it opens | your own SearXNG if you set one, Parallel, Exa or Tavily (can be switched off), Startpage, DuckDuckGo, Mojeek; last resort Bing News and Wikipedia |
 | Oracle finds your location automatically | nothing but the request itself (the service reads your internet address) | ipwho.is, or when it doesn't answer GeoJS, ipapi.is, ifconfig.co, ipinfo.io |
 
 * **Switch it off:** live information as a whole with **Settings → Tools → Live information**;
@@ -951,20 +985,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.10.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.11.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.10.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.11.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.10.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.11.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.10.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.11.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

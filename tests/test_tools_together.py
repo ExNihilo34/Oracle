@@ -191,7 +191,8 @@ async def test_search_then_read_then_answer(store: ChatStore, make_manager: Any)
     assert system.startswith("# Tools\nToday is Saturday, 5 December 2026.") and "Web search is on." in system
     (found,) = tool_texts(comp.requests[1])
     assert found.startswith("<<web content ") and "\n[2] Result 2\n    https://example2.org/page-2\n" in found
-    assert found.endswith("To read one page, call read_page with its number.\n"
+    assert found.endswith("To read one page, call read_page with its number. If the answer is not here, search again with "
+                          "other words.\n"
                           "When you use a source in your answer, cite it like [1].")
     _, page = tool_texts(comp.requests[2])
     assert page.splitlines()[1] == "[2] Result 2 in full - https://example2.org/page-2"
@@ -337,22 +338,22 @@ async def test_when_only_the_last_resort_answered_the_answer_says_so(store: Chat
 
 
 async def test_the_per_tool_limit_ends_in_one_forced_answer(store: ChatStore, make_manager: Any) -> None:
-    search = FakeSearch([hits(2, start=1), hits(2, start=3), hits(2, start=5), hits(2, start=7), hits(2, start=9)])
-    provider = WebProvider(search, FakePages())
-    comp = ScriptedCompleter([said(calls=[call("web_search", {"query": f"question {i}"})]) for i in range(1, 6)]
+    search = FakeSearch([hits(2, start=i) for i in range(1, 19, 2)])
+    provider = WebProvider(search, FakePages(), max_rounds=loop_mod.WEB_MAX_ROUNDS)
+    comp = ScriptedCompleter([said(calls=[call("web_search", {"query": f"question {i}"})]) for i in range(1, 10)]
                              + [said("Here is what I found [1] [8].")])
     mgr = make_manager(store, comp, provider)
     chat = store.create()
     events = await ask(mgr, provider, chat["id"], "Look very hard.")
 
     final = events[-1]["message"]
-    assert [s["status"] for s in final["steps"]] == ["done"] * 4 + ["refused"]
-    assert len(search.calls) == loop_mod.PER_TOOL["web_search"] == 4
+    assert [s["status"] for s in final["steps"]] == ["done"] * 8 + ["refused"]
+    assert len(search.calls) == loop_mod.PER_TOOL["web_search"] == 8
     # Numbers run on over the searches of one reply.
-    assert [s["n"] for s in final["sources"]] == list(range(1, 9))
+    assert [s["n"] for s in final["sources"]] == list(range(1, 17))
     assert [s["n"] for s in final["sources"] if s.get("cited")] == [1, 8]
-    assert final["stepsSummary"] == "Searched the web 4 times"
-    assert final["notices"] == [texts.NOTICE_STEP_LIMIT.format(n=4)]
-    assert [r["extra"]["tool_choice"] for r in comp.requests] == ["auto"] * 5 + ["none"]
-    assert tool_texts(comp.requests[5])[-1] == texts.PER_TOOL_LIMIT.format(name="web_search")
+    assert final["stepsSummary"] == "Searched the web 8 times"
+    assert final["notices"] == [texts.NOTICE_STEP_LIMIT.format(n=8)]
+    assert [r["extra"]["tool_choice"] for r in comp.requests] == ["auto"] * 9 + ["none"]
+    assert tool_texts(comp.requests[9])[-1] == texts.PER_TOOL_LIMIT.format(name="web_search")
     check_requests(comp, provider)

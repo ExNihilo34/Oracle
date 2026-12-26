@@ -313,11 +313,11 @@ class _CannedProvider:
 class _CannedPages:
     """``PageReader`` for test mode: the canned pages, nothing else."""
 
-    async def read(self, url: str) -> PageText:
-        found = _CANNED_PAGES.get(url.rstrip("/")) or _CANNED_PAGES.get(url)
-        if found is None:
+    async def read(self, url: str, *, found: bool = False) -> PageText:
+        page = _CANNED_PAGES.get(url.rstrip("/")) or _CANNED_PAGES.get(url)
+        if page is None:
             raise PageError("That page doesn't exist any more.")
-        return PageText(url, found[0], found[1])
+        return PageText(url, page[0], page[1])
 
     async def close(self) -> None:
         return None
@@ -454,7 +454,7 @@ class Toolkit:
         self._sees_pictures = sees_pictures
         self._router = router
         self.search = search if search is not None else websearch.Search()
-        self.pages = pages if pages is not None else PageReader()
+        self.pages = pages if pages is not None else PageReader(elsewhere=self.search.read_elsewhere)
         self.projects = projects
         self.screen = screen
         self._test_tools = list(test_tools)
@@ -740,7 +740,8 @@ class Toolkit:
             trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section, trial_house),
                                                            [t.spec for t in offered]),
                                   user=user, tools_on=True, plain=only and project is None,
-                                  tool_cap=min(OWN_TOOL_TOKENS, n_ctx // OWN_TOOL_SHARE) if only else None)
+                                  tool_cap=min(OWN_TOOL_TOKENS, n_ctx // OWN_TOOL_SHARE) if only else None,
+                                  web=web and project is None)
             if trial.tools_fit:
                 budget, tools, house, own_only, own_offered = trial, offered, trial_house, only, bool(extra)
                 live_names = {n for n in names if n in LIVE_PER_TOOL}
@@ -783,6 +784,8 @@ class Toolkit:
             self._hold_to_its_word(plan, chat, folders=bool(folder_list))
         if tools:
             plan.per_tool = dict(loop_mod.PER_TOOL)
+            if web and not force_tool:
+                plan.max_rounds = max(plan.max_rounds, loop_mod.WEB_MAX_ROUNDS)
             if folders_on:
                 plan.per_tool.update(FOLDER_PER_TOOL)
                 if not force_tool:

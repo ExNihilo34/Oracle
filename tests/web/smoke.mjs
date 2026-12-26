@@ -3062,7 +3062,7 @@ async function phone(browser, base, P = 'phone') {
 // ---------------------------------------------------------------------------------------------
 
 const WEB_FOOT = 'Runs on your PC. Web search is on: search words go to the internet.';
-const WEB_NOTE_TEXT = 'The words the model searches for go to a search service (Startpage or DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
+const WEB_NOTE_TEXT = 'The words the model searches for go to a search service (Parallel, Exa or Tavily unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC.';
 const HOSTILE_TAG = '<img src=x onerror="console.error(1)">';
 const GEMMA = 'gemma-4-12b-it-Q4_K_M';
 const LLAMA = 'llama-3.3-8b-instruct-Q8_0';
@@ -3481,7 +3481,7 @@ async function tools(browser, base, P) {
     }
     const text = await pageText(page);
     for (const want of ['Web search', 'Lets the model look things up on the internet in chats where you switch it on.', 'On in new chats',
-      'New chats start with web search switched on.', 'DuckDuckGo: working']) assert(text.includes(want), `Settings → Tools has no "${want}"`);
+      'New chats start with web search switched on.', 'Search the whole web with Parallel, Exa and Tavily', 'Parallel: working', 'DuckDuckGo: working']) assert(text.includes(want), `Settings → Tools has no "${want}"`);
     if (phone) {
       // (Artifacts is not PC-only: it changes how replies are shown, not what the PC does. Nor are
       // the date and time, the search in earlier chats and reminders. "Run programs" is, and a

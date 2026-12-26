@@ -132,7 +132,7 @@ def custom_home() -> str   # ORACLE_LOCALAI_HOME; else ORACLE_HOME, but only if 
 ```
 
 Settings of web search and screen control (`docs/API.md` has the table): `webSearch` (true),
-`webSearchDefault` (false), `searxngUrl` (""), `screenControl` (false), `screenConfirm` ("each",
+`webSearchDefault` (false), `searxngUrl` (""), `searchServices` (true), `screenControl` (false), `screenConfirm` ("each",
 in `CHOICES`), `screenMaxActions` (15) and `screenMaxMinutes` (10) with their ranges in
 `INT_RANGES`, `screenKeepDays` (1, one of `SCREEN_KEEP_DAYS`). `normalize()` puts a value of the
 wrong kind back to its default and clamps the two ranges; `clean_searxng_url(value) -> str | None`
@@ -233,7 +233,8 @@ def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid")
 
 BUDGET_CTX = 32_768; TOOLS_MIN_TOKENS = 1_500; TOOL_RUN_MIN_TOKENS = 500; PICTURE_TOKENS = 1_100
 Budgets(budget_ctx, reserve, tool_tokens, history_tokens, part_chars, tools_fit)     # frozen
-def budgets(n_ctx, *, fixed, user, tools_on, plain) -> Budgets
+def budgets(n_ctx, *, fixed, user, tools_on, plain, tool_cap=None, web=False) -> Budgets
+    # b = min(n_ctx, BUDGET_CTX), or WEB_BUDGET_CTX (65,536) for a reply that may search the web (3.11).
     # R = 20 % of n_ctx (1,024..4,096); T = min(35 % of b, what is left beside R, F, U and a little
     # history), tools not offered under TOOLS_MIN_TOKENS; H = the rest. R + F + U + T + H <= b <= n_ctx.
 def part_chars(budget_ctx) -> int                   # 8,000 from 16,384 tokens on, else 4,000
@@ -263,7 +264,7 @@ def step_notices(steps) -> list[str]                # [NOTICE_SEARCH_FAILED] whe
 
 ## oracle/tools/loop.py
 ```python
-MAX_ROUNDS = 8;  PER_TOOL = {"web_search": 4, "read_page": 4, "search_files": 3, "read_file": 6}
+MAX_ROUNDS = 8;  WEB_MAX_ROUNDS = 14 (web search on);  PER_TOOL = {"web_search": 8, "read_page": 8, "search_files": 3, "read_file": 6}
 MAX_SECONDS = 900.0;  STEP_MAX_TOKENS = 8192;  SCREEN_STEP_MAX_TOKENS = 2048
 async def run_loop(*, complete, model_id, history, plan: RunPlan, sink: StepSink,
                    make_context: Callable[[int, bool], ToolContext],     # (budget_chars, more_room)
@@ -405,26 +406,41 @@ Web search without keys or accounts: the search services, the order they are tri
 ```python
 HONEST_UA     # "Mozilla/5.0 (compatible; OracleLocalAI/<major.minor>; +https://github.com/...)": the only name
 LIMITED_IDS = ("bing-news", "wikipedia")                     # the last resort
-Hit(title, url, snippet)                                     # outside text, as the service gave it
+SERVICE_IDS = ("parallel", "exa", "tavily")                  # made for programs; the setting searchServices
+Hit(title, url, snippet, date="")                            # outside text, as the service gave it
+ForeignPage(title, text, provider_name)                      # a page as such a service read it
 SearchOutcome(hits, provider_id, provider_name, wikipedia_only, limited)
 class SearchBlocked(Exception); class SearchFailed(Exception)   # .connect, .sentence
 class SearchUnavailable(Exception)                              # .message (the sentence), .offline
 class Search:
-    def __init__(self, *, session_factory=None, searxng_url=None, clock=time.monotonic, providers=None, ...)
+    def __init__(self, *, session_factory=None, searxng_url=None, services=None, clock=time.monotonic, providers=None, ...)
     async def search(self, query, *, count=5, lang="en") -> SearchOutcome   # raises SearchUnavailable
+    async def read_elsewhere(self, address) -> ForeignPage | None   # never for an address the user typed
     def health(self) -> list[schema.WebProvider]
     def offline(self) -> bool
     async def test(self) -> list[schema.WebProvider]             # "Test search"; costs no search
     async def probe(self, save_dir: Path | None = None) -> list[dict]
     async def close(self) -> None
+class Parallel, Exa, Tavily          # .read (a search), .read_page(address)
 class Startpage, DuckDuckGoLite, DuckDuckGo, Mojeek, BingNews, Wikipedia, SearXNG   # one request, one reading
 def clean_query(text) -> str         # one line, 200 characters, no leading "!bang" or "\"
 def guarded_session() -> aiohttp.ClientSession    # netguard.make_session with HONEST_UA
 parse_duckduckgo(html), parse_mojeek(html), parse_startpage(html) -> list[Hit] | None   # None: a block page or unreadable
 startpage_form(html) -> dict | None                               # the hidden fields of its search form
 parse_bing_news(body), parse_searxng(obj), parse_wikipedia(obj, lang) -> list[Hit]      # ValueError: not such an answer
+parse_exa(text) -> list[Hit]; parse_exa_page(text) -> (title, text)                     # ValueError: the same
 ```
-* **Order (3.4):** the owner's SearXNG (only when `searxng_url()` gives an address; a plain
+* **The services made for programs (3.11).** Parallel, Exa and Tavily publish an address that any
+  program may ask without an account or key (the first two with one JSON-RPC call of the Model
+  Context Protocol, the third with plain JSON). They answer with whole passages (`Hit.snippet` holds
+  up to 1,500 characters) and the date of a page. One is asked at a time, the next only when it
+  refused, failed or found nothing. 401, 402, 403, 429, 432 and an error text about limits mean that the
+  free searches are used up: 10 minutes of rest. Half a second between two requests, and 120
+  searches an hour while one of them can be asked. What a service says about itself is not read.
+  `read_elsewhere` gives the text of a page Oracle could not read, 30 seconds for all three together.
+  The probe of December 2026: the search pages below refused every search from a home connection,
+  Startpage included, which left headlines and Wikipedia; these three answered every time.
+* **Order (3.4; since 3.11 the services above go between the first two):** the owner's SearXNG (only when `searxng_url()` gives an address; a plain
   session, JSON only, no redirect, never rests, and its failures come with a sentence of their
   own), then the search pages: Startpage (its home page, then the form that page holds, with
   the token it hands out; no cookie is kept), DuckDuckGo's light page, DuckDuckGo's
@@ -458,19 +474,24 @@ The tools `web_search` and `read_page`, and the page reader.
 class WebSearchTool:  def __init__(self, search: Search, *, today=date.today, lang="en")
 class ReadPageTool:   def __init__(self, pages: PageReader)
 class PageReader:
-    def __init__(self, session_factory=None, *, clock=time.monotonic, now=datetime.now, parse_seconds=4.0)
-    async def read(self, url: str) -> PageText        # raises PageError(message)
+    def __init__(self, session_factory=None, *, elsewhere=None, clock=time.monotonic, now=datetime.now, parse_seconds=4.0)
+    async def read(self, url: str, *, found=False) -> PageText        # raises PageError(message)
     async def close(self) -> None
-PageText(url, title, text); class PageError(Exception)   # .message: the sentence for step and model
+PageText(url, title, text, via=""); class PageError(Exception)   # .message: the sentence for step and model
 def split_parts(text, size) -> list[str]; def typed_addresses(texts) -> set; def site_of(address) -> str
 CUT_MARK = "[Cut here to save room.]"
 ```
 * **`PageReader`** (one for the PC): 2 MB and 20 s per page, 5 redirects, each hop checked; HTML,
-  XHTML, feeds, plain text and JSON are read, anything else is named (`a PDF / picture / file`);
+  XHTML, feeds, plain text, JSON and PDFs (up to 15 MB, in a child process, `oracle.extract`) are read,
+  anything else is named (`a picture / file`);
   HTML becomes text in a thread of its own with a 4-second deadline, one page at a time and at
   most two waiting (a third gets the "too long" sentence at once); 120 reads an hour and 10 an
   hour per site, with the time in the sentence; the last 20 texts are kept for 15 minutes so
   "part 2" does not fetch again. Every failure is one of the sentences at the top of the module.
+* **A page Oracle can't read itself (3.11)** (JavaScript, the site is down or too slow, no text) is asked
+  for once at a service made for programs (`elsewhere`), only with `found=True`: the address came from
+  a search and the user never typed it, because a typed address can be a private link. After a
+  refusal (401, 403, 429) nobody is asked. The model is told which service the text came from.
 * **Forgiving input:** `q` / `search` / `keywords` / a list for `query`; for `url` also `link`,
   `href`, a number in any spelling (`3`, `"[3]"`, `"result 3"`), an address without `https://`.
   A call it can't use is answered with one sentence that says what to send (`invalid=True`).
@@ -488,7 +509,7 @@ CUT_MARK = "[Cut here to save room.]"
 * **Result texts** (exact, see the tests): one `wrap_untrusted("web content", …)` block with every
   outside string inside it (for a page, title and address are its first line), then Oracle's own
   closing line, which does not invite another call when `ctx.more_room` is false or the part was
-  the last. A search result takes at most 2,400 characters and `ctx.budget_chars` (snippets are
+  the last. A search result takes at most 2,400 characters (7,000 from a context of 32,768 on, 3.11) and `ctx.budget_chars` (snippets are
   shortened first, then results dropped, with `CUT_MARK`); a page comes in parts of 8,000
   characters (4,000 under 16,384 tokens of context), cut with `CUT_MARK` when the budget is smaller.
 * The tools know only the fixed control names of `defang`; the loop's `plan.verify` checks every
@@ -549,7 +570,7 @@ def in_test_mode(environ=None) -> bool;  def make_test_tools() -> list[Tool];  d
   `search_files` and `read_file` after the web tools. When the tools' share doesn't fit, they are
   dropped and the list loses its lines about them (the passages stay). Instructions over 25 % of
   the budget context end the reply with `instructions_problem`'s sentence (`plan.error`). A reply
-  with project text budgets against `min(n_ctx, 32,768)`, and its history is always sized.
+  with project text budgets against `min(n_ctx, 32,768)` (65,536 with web search on and no project), and its history is always sized.
 * **Test mode** (`ORACLE_TEST_TOOLS=1`, read once by `App.__init__`, never in the installed
   program): `canned_web()` answers searches and pages from three example.org/.com/.net texts without
   the network, and a message that names `get_code` gets that tool forced with `max_rounds=1`

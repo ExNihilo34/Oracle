@@ -2058,3 +2058,12 @@ async def test_a_route_without_steps_still_tells_its_length() -> None:
 
 def test_the_live_zone_of_these_tests_is_chicagos() -> None:
     assert LIVE_NOW.astimezone(LIVE_ZONE).isoformat() == "2026-12-20T16:30:00-06:00"
+
+
+@pytest.mark.parametrize("web", [True, False])
+async def test_missing_opening_hours_are_for_web_search_when_it_is_on(web: bool) -> None:
+    kit = live_kit(_places_world())
+    kit.web = web
+    result = await run_live(FindPlacesTool, kit, {"what": "coffee near me"})
+    hint = "For opening hours that are missing here, call web_search with the place's name and town."
+    assert (hint in result.text) is web and hint not in inside(result)

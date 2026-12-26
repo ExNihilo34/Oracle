@@ -1615,9 +1615,9 @@ function openAddMachine(view, done) {
 
 // ---- Tools ----------------------------------------------------------------------------------
 
-const WEB_PRIVACY = 'When web search is on in a chat, the words the model searches for are sent to a search service (Startpage, DuckDuckGo or Mojeek, with Bing News and Wikipedia as the last resort, or your own SearXNG), and the sites it reads see your internet address, just as when you browse. Your chats stay on this PC. Every search and every page it reads is shown in the chat.';
+const WEB_PRIVACY = 'When web search is on in a chat, the words the model searches for are sent to a search service: Parallel, Exa or Tavily, or a search page such as Startpage when none of them answers, or your own SearXNG. They get the words and your internet address, not your name or your chat, and Parallel and Exa say they may use searches to improve their services. If Oracle can’t read a page it found, it may ask one of the three for the page’s text. The sites it reads see your internet address, just as when you browse. Your chats stay on this PC. Every search and every page it reads is shown in the chat.';
 const WEB_OFFLINE = "This PC doesn't seem to be connected to the internet.";
-const WEB_ORDER = 'Oracle tries them from the top and always says that it is Oracle, never a browser. A service that refuses programs is left alone for half an hour. Bing News and Wikipedia are the last resort, and an answer that only had those says so.';
+const WEB_ORDER = 'Oracle tries them from the top and always says that it is Oracle, never a browser. Parallel, Exa and Tavily are made for programs and have a free limit; when it is used up, the next one is asked. A search page that refuses programs is left alone for half an hour. Bing News and Wikipedia are the last resort, and an answer that only had those says so.';
 const PROVIDER_DOTS = { ok: 'ok', resting: 'warn', error: 'err' };
 
 /** On a paired device a PC-only switch is shown as its state in words. */
@@ -1694,6 +1694,9 @@ function toolsPage(ctx) {
   const web = group('Web search', [
     row({ label: 'Web search', desc: 'Lets the model look things up on the internet in chats where you switch it on.', control: pc ? settingSwitch('webSearch', 'Web search') : stateText(s.webSearch !== false) }),
     row({ label: 'On in new chats', desc: 'New chats start with web search switched on.', control: pc ? settingSwitch('webSearchDefault', 'On in new chats') : stateText(s.webSearchDefault === true) }),
+    typeof s.searchServices === 'boolean'
+      ? row({ label: 'Search the whole web with Parallel, Exa and Tavily', desc: 'Free, without an account. Switched off, Oracle only asks search pages made for browsers, which often refuse it.', control: pc ? settingSwitch('searchServices', 'Search the whole web with Parallel, Exa and Tavily') : stateText(s.searchServices) })
+      : null,
     pc
       ? row({ label: 'Your own SearXNG address (optional)', id: 'set-searxng', desc: 'If you run SearXNG, Oracle searches through it first. Example: http://127.0.0.1:8888', control: searx, cls: 'wrap-control searx-row' })
       : row({ label: 'Your own SearXNG address', desc: s.searxngUrl ? h('code', { class: 'row-desc mono' }, s.searxngUrl) : 'Not set' }),

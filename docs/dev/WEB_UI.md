@@ -542,7 +542,7 @@ them as constants).
 * **Model picker**: rows of models Oracle has seen loaded say `Tools` or `No tools` in the meta
   line.
 * **Settings → Tools** (tab shown with the feature): the privacy paragraph, the switches `Web
-  search` and `On in new chats`, the field `Your own SearXNG address (optional)` (saved on Enter or
+  search` and `On in new chats`, `Search the whole web with Parallel, Exa and Tavily`, the field `Your own SearXNG address (optional)` (saved on Enter or
   when it loses focus; red when the PC refuses it), and `Search services`: one line per service in
   the order they are tried (`GET /api/web/status`) with `Test search` (`POST /api/web/test`) and
   the offline sentence. On another device the switches are their state in words with "You can
@@ -1088,7 +1088,7 @@ part: the words, the choices and the decisions, tested in `tests/web/livestate.t
   (`FAILED_PHRASES`; the PC's list is `_LIVE_FAILED` in `oracle/tools/prompt.py`), and the
   quiet line under the reply says the same in a sentence.
 * **Web search's services** (Settings → Tools → Search services): the list comes from
-  `GET /api/web/status` in the order they are tried, Startpage first since 3.4; the note under
+  `GET /api/web/status` in the order they are tried, Parallel first since 3.11 (the switch `searchServices`); the note under
   it (`WEB_ORDER`) says that Oracle always says it is Oracle and that a service that refuses
   programs is left alone for half an hour.
 * `tools/ui_preview.py` plays all of it without a PC: `/__preview/live?state=…` decides how

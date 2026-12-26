@@ -255,7 +255,7 @@ class FakePages:
         self.calls: list[str] = []
         self.closed = False
 
-    async def read(self, url: str) -> PageText:
+    async def read(self, url: str, *, found: bool = False) -> PageText:
         self.calls.append(url)
         page = self.pages.get(url)
         if page is None:

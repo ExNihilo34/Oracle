@@ -197,10 +197,11 @@ offered (`RunPlan`), sized for local models of 27B to 35B: few tools, short desc
 capped to the room left in the context.
 
 * **Web search** (`websearch.py`, `tools/web.py`): the owner's own SearXNG if set, then the
-  search pages (since 3.4: Startpage, DuckDuckGo's two plain pages, Mojeek), and when none of
+  services made for programs (since 3.11: Parallel, Exa, Tavily; no account, one setting switches them
+  off), then the search pages (Startpage, DuckDuckGo's two plain pages, Mojeek), and when none of
   them answers Bing News and Wikipedia together, marked as a limited search. Every service is
   asked under Oracle's own name; a page that refuses programs rests for half an hour. Pages are
-  fetched by Oracle itself,
+  fetched by Oracle itself (one it can't read, found by a search, is asked for at those services),
   turned into text (`pagetext.py`) and cut to fit. `netguard.py` lets the tools reach the public
   internet only: never this PC, the home network or Tailscale (every resolved address and every
   redirect is checked, and the gateway refuses any request that carries the tools' User-Agent).

@@ -111,7 +111,7 @@ import java.io.ByteArrayOutputStream
 const val NO_PICTURES = "This model can't see pictures."
 const val NO_TOOLS = "This model can't use tools."
 const val WEB_MASTER_OFF = "Web search is turned off on your PC: Settings → Tools."
-const val WEB_NOTE = "The words the model searches for go to a search service (Startpage or DuckDuckGo unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC. The PC does the searching."
+const val WEB_NOTE = "The words the model searches for go to a search service (Parallel, Exa or Tavily unless you set your own), and the sites it reads see your internet address, as when you browse. Your chats stay on this PC. The PC does the searching."
 private const val MAX_IMAGES = 8
 
 /** A bottom sheet in Oracle's colours, with a title. */

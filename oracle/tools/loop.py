@@ -47,7 +47,8 @@ __all__ = ["run_loop"]
 # ---------------------------------------------------------------------------
 
 MAX_ROUNDS = 8  # model turns that end in a tool call, per reply (RunPlan.max_rounds)
-PER_TOOL = {"web_search": 4, "read_page": 4, "search_files": 3, "read_file": 6}  # calls per reply
+WEB_MAX_ROUNDS = 14  # the same for a reply that may search the web: several searches, and pages read in between
+PER_TOOL = {"web_search": 8, "read_page": 8, "search_files": 3, "read_file": 6}  # calls per reply
 MAX_SECONDS = 900.0  # one reply, not counting model loading (RunPlan.max_seconds)
 STEP_MAX_TOKENS = 8192  # max_tokens of one step, when that much is free
 SCREEN_STEP_MAX_TOKENS = 2048  # the same for a screen run (RunPlan.step_max_tokens)

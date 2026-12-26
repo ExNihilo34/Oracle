@@ -228,8 +228,8 @@ from oracle import risks  # noqa: E402
 from oracle.autopilot import MODES, Autopilot  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.10.0"
-PREVIEW_NEXT_VERSION = "3.10.1"  # the newer release the preview's update check "finds"
+VERSION = "3.11.0"
+PREVIEW_NEXT_VERSION = "3.11.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -291,6 +291,7 @@ PC_ONLY_SETTINGS = {
     "webSearch": "Web search",
     "webSearchDefault": "“Web search in new chats”",
     "searxngUrl": "The address of your own search service",
+    "searchServices": "Which search services Oracle uses",
     "screenControl": "Screen control",
     "screenConfirm": "How screen control asks",
     "screenMaxActions": "The limits of screen control",
@@ -988,8 +989,10 @@ def live_status(settings: dict[str, Any], state: str, looking: bool, *, here: bo
             "looking": bool(looking), "unitsNow": "°C and kilometers" if metric else "°F and miles"}
 
 
-# The search services in oracle.websearch's order: the search pages, then the last resort.
-WEB_SERVICES = (("startpage", "Startpage"), ("duckduckgo-lite", "DuckDuckGo Lite"), ("duckduckgo", "DuckDuckGo"),
+# The search services in oracle.websearch's order: those made for programs, the search pages, then
+# the last resort.
+WEB_SERVICES = (("parallel", "Parallel"), ("exa", "Exa"), ("tavily", "Tavily"),
+                ("startpage", "Startpage"), ("duckduckgo-lite", "DuckDuckGo Lite"), ("duckduckgo", "DuckDuckGo"),
                 ("mojeek", "Mojeek"), ("bing-news", "Bing News"), ("wikipedia", "Wikipedia"))
 
 
@@ -3045,6 +3048,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "webSearch": True,
             "webSearchDefault": False,
             "searxngUrl": "",
+            "searchServices": True,
             "screenControl": False,
             "screenConfirm": "each",
             "screenMaxActions": 15,

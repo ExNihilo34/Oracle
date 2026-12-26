@@ -974,7 +974,7 @@ class Project(TypedDict, total=False):
 
 
 class WebProvider(TypedDict, total=False):
-    id: str  # "searxng" | "duckduckgo" | "mojeek" | "wikipedia"
+    id: str  # "searxng" | "parallel" | "exa" | "tavily" | "startpage" | "duckduckgo" | "mojeek" | "wikipedia" ...
     name: str  # "DuckDuckGo"
     state: str  # "ok" | "resting" | "unknown" | "error"
     message: str  # plain English, e.g. "DuckDuckGo: working"
@@ -1135,6 +1135,7 @@ class Settings(TypedDict, total=False):
     # Tools (all of them can only be changed on the PC itself)
     webSearch: bool  # web search can be switched on in chats (default True); off: no chat searches
     webSearchDefault: bool  # new chats start with web search switched on (default False)
+    searchServices: bool  # Oracle 3.11: search with the services made for programs (default True)
     searxngUrl: str  # the owner's own SearXNG, searched first ("" = none); http(s), at most 300 characters
     screenControl: bool  # screen control can be switched on in chats (default False)
     screenConfirm: Literal["each"]  # when screen control asks: before every action (the only mode)

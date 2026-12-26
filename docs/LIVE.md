@@ -145,18 +145,21 @@ Oracle's log.
 | Sports | The league or the team | ESPN |
 | News | The topic's words, and your country for the top stories | Bing News, Google News |
 | Your location, found automatically | Nothing but the request itself: the service reads the internet address it came from | [ipwho.is](https://ipwho.is); when it doesn't answer, GeoJS, ipapi.is, ifconfig.co or ipinfo.io, one after the other |
-| Web search (only when switched on) | The search words; the addresses of pages the model opens | Your own SearXNG when you have set one; Startpage, DuckDuckGo, Mojeek; as a last resort Bing News and Wikipedia |
+| Web search (only when switched on) | The search words; the addresses of pages the model opens | Your own SearXNG when you have set one; Parallel, Exa or Tavily (can be switched off); Startpage, DuckDuckGo, Mojeek; as a last resort Bing News and Wikipedia |
 
 How Oracle behaves towards these services:
 
 * **It always says that it is Oracle.** Every request carries Oracle's own name
   (`OracleLocalAI`, with a link to this repository), the search pages of web search included.
   Oracle never poses as a browser. Some search pages are made for browsers and turn programs
-  away: tried from a home connection in December 2026, Startpage answered every time, and
-  DuckDuckGo and Mojeek refused every time. That is why Startpage is asked first. (Until 3.3,
-  Oracle asked DuckDuckGo and Mojeek the way a browser does. They refused it all the same, and
-  3.4 no longer does that.) Your own SearXNG (Settings → Tools) is always asked first, and is
-  the dependable choice if you search a lot.
+  away; in December 2026 Startpage, DuckDuckGo and Mojeek all did. Since 3.11 Oracle therefore
+  asks Parallel, Exa and Tavily first: search services made for programs, free and without an
+  account. They get the search words and your internet address, not your name or your chat, and
+  they may use the searches to improve their services. **Settings → Tools** has a switch that
+  turns them off. Your own SearXNG (Settings → Tools) is always asked before all of them.
+* **An address you type goes to its own site only.** When Oracle can't read a page it found by
+  searching (it needs JavaScript, for example), it asks one of those three for the page's text.
+  It never does that with an address you typed, and never when the site refused Oracle.
 * It pauses between requests, keeps to a limit per hour for each service, remembers an answer
   for a while instead of asking twice, and leaves a service alone for 15 to 30 minutes after
   that service turned it away. It never tries again in disguise.
@@ -239,12 +242,12 @@ These can only be changed on the computer that runs Oracle, not from a phone.
 * **The model never looks anything up.** Check that Live information is on, that the model can
   use tools and that its context size is 12K or more (see [What it needs](#what-it-needs)).
   In a project chat or a thread, lookups aren't offered.
-* **"Web search was limited this time."** No search page answered, so the model got news
+* **"Web search was limited this time."** No search service answered, so the model got news
   headlines and Wikipedia only. **Settings → Tools → Test search** shows which search services
-  work from your connection; one that turned Oracle away is tried again after 30 minutes. It
-  is normal for DuckDuckGo and Mojeek to read "resting": they refuse programs that say what
-  they are. As long as Startpage reads "working", web search works. If it stops answering too,
-  the way out is a SearXNG of your own: a free search program you run yourself, whose address
+  work from your connection; one that turned Oracle away is tried again after 10 to 30
+  minutes. It is normal for Startpage, DuckDuckGo and Mojeek to read "resting": they refuse
+  programs that say what they are. As long as Parallel, Exa or Tavily reads "working", web search
+  works; check that their switch is on. If they stop answering too, the way out is a SearXNG of your own: a free search program you run yourself, whose address
   goes into **Settings → Tools**. Oracle then asks it before anything else.
 * **A ZIP code gives the wrong town.** Add the country or the state ("60601, USA"), or type
   the town's name. A code of digits alone is looked for in your own country first. The ZIP

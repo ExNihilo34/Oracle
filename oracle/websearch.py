@@ -1,17 +1,26 @@
 """Web search for the model: the search services, the order they are tried in, and manners.
 
-Order: the owner's own SearXNG (only when an address is set); then the search pages:
-Startpage, DuckDuckGo's light page, DuckDuckGo's no-JavaScript page, Mojeek. When none of them
-answers, the last resort: Bing News' feed and Wikipedia's API together, and the answer says
-that it is limited (``SearchOutcome.limited``). None needs a key or an account.
+Order: the owner's own SearXNG (only when an address is set); then the search services made
+for programs (``SERVICE_IDS``: Parallel, Exa, Tavily; the setting ``searchServices``); then the
+search pages: Startpage, DuckDuckGo's light page, DuckDuckGo's no-JavaScript page, Mojeek. When
+none of them answers, the last resort: Bing News' feed and Wikipedia's API together, and the
+answer says that it is limited (``SearchOutcome.limited``). None needs a key or an account.
+
+**The services made for programs** (Oracle 3.11) publish an address that any program may ask
+without an account, at a rate they set. They search the whole web and send the passages of each
+page that fit the question, so one search often answers it. They can also hand over the text of
+a page that Oracle can't read itself (``Search.read_elsewhere``). One is asked at a time: the
+next one only when the one before it did not answer. No id of the chat, the PC or the owner is
+sent along.
 
 Each service has four outcomes: results; really no results (its own "no results" marker);
-blocked (it turned Oracle away); failed (could not connect, timed out, an answer nobody could
-read). Blocked and failed move on to the next service. A service that blocked is left alone for
-30 minutes; a failed connection never starts such a rest, and when every service failed to
-connect the answer is "this PC is offline". Oracle never tries again in disguise.
+blocked (it turned Oracle away, or its free searches are used up for now); failed (could not
+connect, timed out, an answer nobody could read). Blocked and failed move on to the next service. A service that blocked is left alone for
+30 minutes (a service made for programs: 10); a failed connection never starts such a rest, and
+when every service failed to connect the answer is "this PC is offline". Oracle never tries again in disguise.
 
-Manners: 2 seconds between two requests to one service, 30 searches an hour for the whole PC,
+Manners: 2 seconds between two requests to one search page (half a second for the services made
+for programs), 30 searches an hour for the whole PC (120 while such a service answers),
 the first page of results only, and the same question within 10 minutes is answered from memory.
 
 **User-Agent.** Every service is asked under Oracle's own name (``HONEST_UA``, which contains
@@ -21,7 +30,7 @@ time, and DuckDuckGo's two pages and Mojeek never did. Oracle does not call itse
 to get past that. (Until 3.1 it did, and they refused it all the same.) A page that refuses is
 left alone for 30 minutes, which is why Startpage goes first; the owner's own SearXNG is the
 way to a search that always answers. Nothing else identifies Oracle to the outside, and
-nothing but the query leaves the PC.
+nothing but the query (or the address of a page to read) leaves the PC.
 
 Queries and addresses are never written to the log (logs can be read by paired devices).
 Search results are outside text: whoever puts them into a prompt defangs and wraps them
@@ -58,7 +67,7 @@ __all__ = [
     "DuckDuckGoLite", "Hit", "Mojeek", "Provider", "Search", "SearchBlocked", "SearchFailed", "SearchOutcome",
     "SearchUnavailable", "SearXNG", "Startpage", "Wikipedia", "clean_query", "clock_time", "guarded_session",
     "parse_bing_news", "parse_duckduckgo", "parse_mojeek", "parse_searxng", "parse_startpage", "parse_wikipedia",
-    "startpage_form",
+    "startpage_form", "SERVICE_IDS", "Exa", "ForeignPage", "Parallel", "Tavily", "parse_exa", "parse_exa_page",
 ]
 
 log = logging.getLogger(__name__)
@@ -72,19 +81,27 @@ HONEST_UA = (f"Mozilla/5.0 (compatible; {netguard.FETCH_UA_MARK}{'.'.join(__vers
 MAX_QUERY = 200  # characters sent to a search service
 MAX_RESULTS = 5  # per search
 MAX_TITLE = 100  # characters of Hit.title
-MAX_SNIPPET = 300  # characters of Hit.snippet
+MAX_SNIPPET = 300  # characters of a snippet where a list is shown to a person
+MAX_EXCERPT = 1500  # characters of Hit.snippet (the services made for programs send whole passages)
 PACE_SECONDS = 2.0  # between two requests to one service
 REST_SECONDS = 30 * 60.0  # a service that blocked is left alone this long
+SERVICE_PACE_SECONDS = 0.5  # the same for a service made for programs ...
+SERVICE_REST_SECONDS = 10 * 60.0  # ... which says no when its free searches are used up for now
 HOURLY_SEARCHES = 30  # for the whole PC
+HOURLY_SERVICE_SEARCHES = 120  # ... while a service made for programs can be asked
 CACHE_SECONDS = 10 * 60.0
 LIMITED_CACHE_SECONDS = 2 * 60.0  # an answer from the last resort is remembered only briefly
 CACHE_ENTRIES = 50
 PROVIDER_TIMEOUT = 10.0  # seconds for one request to a service
+PAGE_TIMEOUT = 20.0  # seconds for a page that a service made for programs reads ...
+ELSEWHERE_SECONDS = 30.0  # ... and for all of them together
+SERVICE_BYTES = 3_000_000  # of one answer of such a service
 FORM_TIMEOUT = 6.0  # seconds for the page that holds a service's search form (Startpage)
 TEST_QUERY = "weather"  # "Test search" and the probe: one fixed, harmless word
 # The last resort, asked together when no search page answered: headlines and an encyclopedia
 # are not a web search, and an answer made of them says so (SearchOutcome.limited).
 LIMITED_IDS = ("bing-news", "wikipedia")
+SERVICE_IDS = ("parallel", "exa", "tavily")  # the services made for programs, in the order they are asked
 
 MSG_OFFLINE = "This PC doesn't seem to be connected to the internet."
 MSG_UNAVAILABLE = "Web search isn't available right now. Try again in a while."
@@ -111,6 +128,7 @@ class Hit:
     title: str
     url: str
     snippet: str
+    date: str = ""  # the day the page says it is from ("2026-12-05"), when the service knows it
 
 
 class SearchBlocked(Exception):
@@ -147,6 +165,14 @@ class SearchOutcome(NamedTuple):
     # No search page answered: these are news headlines and Wikipedia articles (or one of the
     # two), not what a web search would find. Whoever shows them says so.
     limited: bool = False
+
+
+class ForeignPage(NamedTuple):
+    """The text of a page as a service made for programs read it (outside text)."""
+
+    title: str
+    text: str
+    provider_name: str
 
 
 class Provider(Protocol):
@@ -855,6 +881,237 @@ class SearXNG(_Service):
 
 
 # ---------------------------------------------------------------------------
+# The services made for programs
+# ---------------------------------------------------------------------------
+
+_DAY = re.compile(r"(\d{4}-\d{2}-\d{2})(?:T|\Z)")
+_USED_UP = re.compile(r"rate.?limit|too many requests|quota|usage limit|credits|sign in|sign up|api key|unauthori[sz]ed",
+                      re.IGNORECASE)
+_EXA_FIELDS = re.compile(r"Title: (?P<title>[^\n]*)\nURL: (?P<url>[^\n]*)\n(?:Published: (?P<day>[^\n]*)\n)?"
+                         r"(?:Author: [^\n]*\n)?(?:Highlights:|Text:)?(?P<text>.*)", re.DOTALL)
+_EXA_NEXT = re.compile(r"\n\s*---\s*\n+(?=Title: )")
+_REFUSING = (401, 402, 403, 418, 429, 432, 433)
+
+
+def _day(value: object) -> str:
+    """"2026-12-05" from a service's date, or ""."""
+    match = _DAY.match(value.strip()) if isinstance(value, str) else None
+    return match.group(1) if match else ""
+
+
+def _hits_of(entries: object, text_of: Callable[[dict], str], day: str) -> list[Hit]:
+    """The hits in a list of result objects. Raises ``ValueError`` when it is no such list."""
+    if not isinstance(entries, list):
+        raise ValueError("not a list of results")
+    hits = []
+    for entry in entries[:50]:
+        if isinstance(entry, dict) and isinstance(entry.get("url"), str) and entry["url"]:
+            title = entry.get("title")
+            hits.append(Hit(title if isinstance(title, str) else "", entry["url"], text_of(entry),
+                            _day(entry.get(day))))
+    return hits
+
+
+def _passages(entry: dict) -> str:
+    parts = entry.get("excerpts")
+    return " ... ".join(p for p in parts if isinstance(p, str)) if isinstance(parts, list) else ""
+
+
+def parse_exa(text: str) -> list[Hit]:
+    """The results in Exa's answer, which is text: a block per page (``Title:``, ``URL:``,
+    ``Published:``, ``Highlights:``) with ``---`` between them. Raises ``ValueError`` when no
+    block can be read."""
+    hits = []
+    for block in _EXA_NEXT.split(text[:1_000_000].strip()):
+        match = _EXA_FIELDS.match(block)
+        if match is None:
+            continue
+        title = match["title"].strip()
+        hits.append(Hit("" if title == "N/A" else title, match["url"].strip(), match["text"].strip(),
+                        _day(match["day"])))
+    if not hits and not re.match(r"no (?:search )?results", text.strip(), re.IGNORECASE):
+        raise ValueError("not a list of results")
+    return hits
+
+
+def parse_exa_page(text: str) -> tuple[str, str]:
+    """(title, text) of the page in Exa's answer: ``# title``, ``URL: ...`` and further lines of
+    that kind, an empty line, the text."""
+    head, _, body = text.partition("\n\n")
+    if "\nURL: " not in head or not body.strip():
+        raise ValueError("not a page")
+    return head.split("\n", 1)[0].lstrip("# ").strip(), body
+
+
+class _ForPrograms(_Service):
+    """A service whose makers publish an address that programs may ask without an account."""
+
+    suffix = ".json"
+    url = ""
+
+    def __init__(self, session: Callable[[], aiohttp.ClientSession], url: str = "") -> None:
+        super().__init__(session)
+        self.url = url or type(self).url
+
+    async def _post(self, body: dict[str, Any], *, url: str = "", timeout: float = PROVIDER_TIMEOUT,
+                    headers: dict[str, str] | None = None) -> netguard.Fetched:
+        return await netguard.fetch(
+            self._session(), url or self.url, method="POST", data=json.dumps(body).encode("utf-8"),
+            headers={"User-Agent": HONEST_UA, "Content-Type": "application/json",
+                     "Accept": "application/json, text/event-stream", **(headers or {})},
+            same_host_only=True, timeout=timeout, max_bytes=SERVICE_BYTES)
+
+    @staticmethod
+    def _json(got: netguard.Fetched) -> dict[str, Any]:
+        """The JSON object of an answer. Raises ``SearchBlocked`` or ``SearchFailed``."""
+        if got.status in _REFUSING:
+            raise SearchBlocked(f"status {got.status}")
+        if got.status != 200 or got.cut:
+            raise SearchFailed(f"status {got.status}")
+        text = got.body.decode("utf-8", "replace")
+        if got.content_type == "text/event-stream":  # one event, with the answer in its data
+            text = next((line[5:] for line in text.splitlines() if line.startswith("data:")), "")
+        try:
+            answer = json.loads(text)
+        except (ValueError, RecursionError):
+            answer = None
+        if not isinstance(answer, dict):
+            raise SearchFailed("the answer could not be read")
+        return answer
+
+    def read(self, got: netguard.Fetched, lang: str) -> list[Hit]:
+        answer = self._json(got)
+        try:
+            return self.hits(answer)
+        except ValueError:
+            raise SearchFailed("the answer could not be read") from None
+
+    def hits(self, answer: dict[str, Any]) -> list[Hit]:
+        raise NotImplementedError
+
+    async def _page_answer(self, address: str) -> netguard.Fetched:
+        raise NotImplementedError
+
+    def page(self, answer: dict[str, Any]) -> tuple[str, str]:
+        """(title, text) of the page in an answer. Raises ``ValueError``."""
+        raise NotImplementedError
+
+    async def read_page(self, address: str) -> ForeignPage:
+        try:
+            got = await self._page_answer(address)
+        except (OSError, asyncio.TimeoutError, aiohttp.ClientError, ValueError) as exc:
+            raise _failure(exc) from None
+        answer = self._json(got)
+        try:
+            title, text = self.page(answer)
+        except ValueError:
+            raise SearchFailed("the page could not be read") from None
+        return ForeignPage(title, text, self.name)
+
+
+class _Mcp(_ForPrograms):
+    """A service that is asked with one JSON-RPC call (the Model Context Protocol). Only its
+    results are read: what it says about how to use it reaches neither the model nor the owner."""
+
+    async def _call(self, tool: str, arguments: dict[str, Any], **kwargs: Any) -> netguard.Fetched:
+        return await self._post({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": tool, "arguments": arguments}}, **kwargs)
+
+    @staticmethod
+    def _json(got: netguard.Fetched) -> dict[str, Any]:
+        result = _ForPrograms._json(got).get("result")
+        if not isinstance(result, dict):
+            raise SearchFailed("the answer could not be read")
+        if result.get("isError"):
+            raise SearchBlocked("used up for now") if _USED_UP.search(_Mcp.text(result)) else SearchFailed("an error")
+        return result
+
+    @staticmethod
+    def text(result: dict[str, Any]) -> str:
+        parts = result.get("content")
+        return "\n".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)) \
+            if isinstance(parts, list) else ""
+
+
+class Parallel(_Mcp):
+    id = "parallel"
+    name = "Parallel"
+    url = "https://search.parallel.ai/mcp"
+
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
+        return await self._call("web_search", {"objective": query, "search_queries": [query]})
+
+    @staticmethod
+    def _results(result: dict[str, Any]) -> list[Any]:
+        found = result.get("structuredContent")
+        if not isinstance(found, dict):
+            found = json.loads(_Mcp.text(result))
+        entries = found.get("results") if isinstance(found, dict) else None
+        if not isinstance(entries, list):
+            raise ValueError("not a list of results")
+        return entries
+
+    def hits(self, answer: dict[str, Any]) -> list[Hit]:
+        return _hits_of(self._results(answer), _passages, "publish_date")
+
+    async def _page_answer(self, address: str) -> netguard.Fetched:
+        return await self._call("web_fetch", {"urls": [address], "full_content": True}, timeout=PAGE_TIMEOUT)
+
+    def page(self, answer: dict[str, Any]) -> tuple[str, str]:
+        entry = next((e for e in self._results(answer) if isinstance(e, dict)), {})
+        text = entry.get("full_content")
+        text = text if isinstance(text, str) and text.strip() else _passages(entry)
+        if not text.strip():
+            raise ValueError("no text")
+        title = entry.get("title")
+        return title if isinstance(title, str) else "", text
+
+
+class Exa(_Mcp):
+    id = "exa"
+    name = "Exa"
+    url = "https://mcp.exa.ai/mcp"
+
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
+        return await self._call("web_search_exa", {"query": query, "objective": query, "numResults": 8})
+
+    def hits(self, answer: dict[str, Any]) -> list[Hit]:
+        return parse_exa(self.text(answer))
+
+    async def _page_answer(self, address: str) -> netguard.Fetched:
+        return await self._call("web_fetch_exa", {"urls": [address], "maxCharacters": 40_000}, timeout=PAGE_TIMEOUT)
+
+    def page(self, answer: dict[str, Any]) -> tuple[str, str]:
+        return parse_exa_page(self.text(answer))
+
+
+class Tavily(_ForPrograms):
+    id = "tavily"
+    name = "Tavily"
+    url = "https://api.tavily.com/search"
+    _KEYLESS = {"X-Tavily-Access-Mode": "keyless"}
+
+    async def request(self, query: str, *, lang: str) -> netguard.Fetched:
+        return await self._post({"query": query, "max_results": 8}, headers=self._KEYLESS)
+
+    def hits(self, answer: dict[str, Any]) -> list[Hit]:
+        return _hits_of(answer.get("results"), lambda e: e["content"] if isinstance(e.get("content"), str) else "",
+                        "published_date")
+
+    async def _page_answer(self, address: str) -> netguard.Fetched:
+        return await self._post({"urls": [address]}, url=str(URL(self.url).with_path("/extract")),
+                                headers=self._KEYLESS, timeout=PAGE_TIMEOUT)
+
+    def page(self, answer: dict[str, Any]) -> tuple[str, str]:
+        entries = answer.get("results")
+        entry = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else {}
+        text, title = entry.get("raw_content"), entry.get("title")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("no text")
+        return title if isinstance(title, str) else "", text
+
+
+# ---------------------------------------------------------------------------
 # The chain
 # ---------------------------------------------------------------------------
 
@@ -874,13 +1131,15 @@ class Search:
 
     ``session_factory`` makes the session for the public internet (``guarded_session`` by
     default; it must come from ``netguard.make_session``). ``searxng_url`` returns the setting
-    ``searxngUrl`` ("" = none). ``clock`` is a monotonic clock. The rest is for tests:
+    ``searxngUrl`` ("" = none), ``services`` the setting ``searchServices`` (may the services made
+    for programs be asked? Without it: yes). ``clock`` is a monotonic clock. The rest is for tests:
     ``providers`` replaces the services on the internet (those whose id is in ``LIMITED_IDS``
     are the last resort, whatever their place in the list), ``sleep`` and ``now`` (the time of
     day) go with a fake clock."""
 
     def __init__(self, *, session_factory: Callable[[], aiohttp.ClientSession] | None = None,
                  searxng_url: Callable[[], str] | None = None,
+                 services: Callable[[], bool] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  plain_session_factory: Callable[[], aiohttp.ClientSession] | None = None,
                  providers: Sequence[Provider] | None = None,
@@ -889,6 +1148,7 @@ class Search:
         self._session_factory = session_factory or guarded_session
         self._plain_factory = plain_session_factory or _plain_session
         self._searxng_url = searxng_url or (lambda: "")
+        self._services_on = services or (lambda: True)
         self._clock = clock
         self._sleep = sleep
         self._now = now
@@ -896,9 +1156,11 @@ class Search:
         self._plain: aiohttp.ClientSession | None = None
         self._searxng = SearXNG(self._get_plain, self._searxng_url)
         self._searxng_seen = ""
-        # Startpage first: it is the one that answers a program that says what it is. The others
-        # refuse today; they stay in the chain for the day one of them does not.
+        # The services made for programs, then the pages made for browsers. Of those Startpage goes
+        # first: it answers a program that says what it is on some days. The others refuse today;
+        # they stay in the chain for the day one of them does not.
         self._providers: list[Provider] = list(providers) if providers is not None else [
+            Parallel(self._get_session), Exa(self._get_session), Tavily(self._get_session),
             Startpage(self._get_session), DuckDuckGoLite(self._get_session), DuckDuckGo(self._get_session),
             Mojeek(self._get_session), BingNews(self._get_session), Wikipedia(self._get_session)]
         self._health: dict[str, _Health] = {}
@@ -932,7 +1194,8 @@ class Search:
         if address != self._searxng_seen:  # another address: what was known about the old one is void
             self._searxng_seen = address
             self._health.pop(self._searxng.id, None)
-        return ([self._searxng] if address else []) + self._providers
+        on = self._services_on() is True
+        return ([self._searxng] if address else []) + [p for p in self._providers if on or p.id not in SERVICE_IDS]
 
     def _order(self) -> tuple[list[Provider], list[Provider]]:
         """The services for the next search: the search pages in the order to try them, and the
@@ -951,22 +1214,26 @@ class Search:
         return health.state == "resting"
 
     def _rest(self, provider: Provider) -> None:
-        """``provider`` turned Oracle away: it is left alone for half an hour."""
-        self._health[provider.id] = _Health("resting", until=self._clock() + REST_SECONDS, rested=True)
+        """``provider`` turned Oracle away: it is left alone for half an hour (a service made for
+        programs for ten minutes: it only counts what is free)."""
+        seconds = SERVICE_REST_SECONDS if provider.id in SERVICE_IDS else REST_SECONDS
+        self._health[provider.id] = _Health("resting", until=self._clock() + seconds, rested=True)
+        log.info("Web search: %s turned Oracle away; resting for %d minutes.", provider.id, int(seconds // 60))
 
     async def _ask(self, provider: Provider, query: str, count: int, lang: str) -> list[Hit]:
-        """One paced request to one service; its health is noted. Raises SearchBlocked / SearchFailed."""
+        """One paced search at one service; its health is noted. Raises SearchBlocked / SearchFailed."""
+        return await self._paced(provider, lambda: provider.search(query, count=count, lang=lang))
+
+    async def _paced(self, provider: Provider, ask: Callable[[], Awaitable[Any]]) -> Any:
         lock = self._locks.setdefault(provider.id, asyncio.Lock())
         async with lock:
             wait = self._next_at.get(provider.id, 0.0) - self._clock()
             if wait > 0:
                 await self._sleep(wait)
             try:
-                hits = await provider.search(query, count=count, lang=lang)
+                answer = await ask()
             except SearchBlocked:
                 self._rest(provider)
-                log.info("Web search: %s turned Oracle away; resting for %d minutes.", provider.id,
-                         int(REST_SECONDS // 60))
                 raise
             except SearchFailed as exc:
                 self._health[provider.id] = _Health("error", connect=exc.connect, sentence=exc.sentence)
@@ -980,9 +1247,10 @@ class Search:
                 log.warning("Web search: %s failed unexpectedly (%s).", provider.id, type(exc).__name__)
                 raise SearchFailed(type(exc).__name__) from None
             finally:
-                self._next_at[provider.id] = self._clock() + PACE_SECONDS
+                self._next_at[provider.id] = self._clock() + (
+                    SERVICE_PACE_SECONDS if provider.id in SERVICE_IDS else PACE_SECONDS)
             self._health[provider.id] = _Health("ok")
-            return hits
+            return answer
 
     @staticmethod
     def _select(hits: Sequence[Hit], count: int) -> list[Hit]:
@@ -1001,7 +1269,8 @@ class Search:
                 continue
             seen.add(url)
             site = (address.raw_host or "").lower().removeprefix("www.")
-            good.append((site, Hit(_squash(hit.title, MAX_TITLE) or site, url, _squash(hit.snippet, MAX_SNIPPET))))
+            good.append((site, Hit(_squash(hit.title, MAX_TITLE) or site, url, _squash(hit.snippet, MAX_EXCERPT),
+                                   hit.date if _DAY.fullmatch(hit.date) else "")))
         picked: list[int] = []
         sites: set[str] = set()
         for i, (site, _hit) in enumerate(good):
@@ -1037,8 +1306,11 @@ class Search:
             return cached[1]
         while self._recent and now - self._recent[0] >= 3600.0:
             self._recent.popleft()
-        if len(self._recent) >= HOURLY_SEARCHES:
-            raise SearchUnavailable(MSG_SEARCH_LIMIT.format(time=clock_time(self._until(self._recent[0] + 3600.0))))
+        most = HOURLY_SERVICE_SEARCHES if any(p.id in SERVICE_IDS and not self._resting(p) for p in self._chain()) \
+            else HOURLY_SEARCHES
+        if len(self._recent) >= most:
+            raise SearchUnavailable(MSG_SEARCH_LIMIT.format(
+                time=clock_time(self._until(self._recent[len(self._recent) - most] + 3600.0))))
         self._recent.append(now)
         pages, last = self._order()
         tried: list[tuple[Provider, Exception | None]] = []  # None: resting, not asked
@@ -1053,7 +1325,8 @@ class Search:
                 tried.append((provider, exc))
                 continue
             outcome = SearchOutcome(self._select(hits, count), provider.id, provider.name, False)
-            break
+            if outcome.hits or provider.id not in SERVICE_IDS:
+                break  # (a service made for programs that knows nothing: the next one may)
         if outcome is None:
             outcome = await self._last_resort(last, query, count, lang, tried)
         if outcome is None:
@@ -1063,6 +1336,28 @@ class Search:
         while len(self._cache) > CACHE_ENTRIES:
             self._cache.popitem(last=False)
         return outcome
+
+    async def read_elsewhere(self, address: str) -> ForeignPage | None:
+        """The text of a public page as a service made for programs reads it (it can run the
+        page's JavaScript), or None. Whoever calls this makes sure that the address came from a
+        search: an address the owner typed can be a private link and is never sent anywhere."""
+        try:
+            async with asyncio.timeout(ELSEWHERE_SECONDS):
+                return await self._read_elsewhere(address)
+        except TimeoutError:
+            return None
+
+    async def _read_elsewhere(self, address: str) -> ForeignPage | None:
+        for provider in self._chain():
+            if not isinstance(provider, _ForPrograms) or self._resting(provider):
+                continue
+            try:
+                page: ForeignPage = await self._paced(provider, lambda p=provider: p.read_page(address))
+            except (SearchBlocked, SearchFailed):
+                continue
+            if page.text.strip():
+                return page
+        return None
 
     async def _last_resort(self, providers: Sequence[Provider], query: str, count: int, lang: str,
                            tried: list[tuple[Provider, Exception | None]]) -> SearchOutcome | None:
@@ -1132,8 +1427,10 @@ class Search:
                 message = f"{label}: working"
             elif health.state == "resting":
                 when = self._until(health.until)
+                why = "its free searches are used up for now" if provider.id in SERVICE_IDS \
+                    else "it refused automated searches"
                 until = when.astimezone().isoformat(timespec="seconds")
-                message = f"{label}: resting until {clock_time(when)} (it refused automated searches)"
+                message = f"{label}: resting until {clock_time(when)} ({why})"
             elif health.state == "error":
                 message = health.sentence or (f"{label}: couldn't be reached" if health.connect
                                               else f"{label}: didn't work the last time")

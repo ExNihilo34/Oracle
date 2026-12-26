@@ -281,10 +281,11 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
 
 ### Tools, said honestly
 
-* **Web search** asks Startpage, DuckDuckGo and Mojeek (your own SearXNG first, if you have
-  one), with no account and no key, and always under Oracle's own name: it never poses as a
-  browser. DuckDuckGo and Mojeek currently turn such programs away, so in practice Startpage
-  answers. When none of them does, Oracle falls back to Bing News headlines and Wikipedia and
+* **Web search** asks Parallel, Exa or Tavily (your own SearXNG first, if you have one), search
+  services made for programs, with no account and no key, and always under Oracle's own name: it
+  never poses as a browser. They may use the searches to improve their services; a switch in
+  Settings → Tools turns them off. Behind them come Startpage, DuckDuckGo and Mojeek, which
+  currently turn programs away. When nobody answers, Oracle falls back to Bing News headlines and Wikipedia and
   says under the reply that the search was limited. Only the search words the model writes and
   the pages it opens leave your PC, never your chat itself. Small models search less well than
   big ones: Oracle tells you when a search didn't work.

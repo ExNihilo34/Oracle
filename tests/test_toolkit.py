@@ -117,13 +117,14 @@ async def test_a_chat_with_web_search_on_gets_the_two_web_tools() -> None:
     assert names(plan) == ["web_search", "read_page"] and plan.notices == [] and plan.error == ""
     assert plan.system_text == texts.tools_section(today=TODAY, web=True, screen=False)
     assert plan.system_text.startswith("# Tools\nToday is Saturday, 5 December 2026.")
-    # The budgets of design 2.5: against at most 32,768 tokens, whatever the model was given.
-    assert (plan.n_ctx, plan.budget_ctx, plan.reserve, plan.tool_tokens) == (131_072, 32_768, 4_096, 11_469)
+    # The budgets of design 2.5: against at most 65,536 tokens (web search on), whatever
+    # the model was given.
+    assert (plan.n_ctx, plan.budget_ctx, plan.reserve, plan.tool_tokens) == (131_072, 65_536, 4_096, 22_938)
     assert plan.history_tokens is not None and plan.history_tokens > 10_000
     assert plan.reserve + plan.tool_tokens + plan.history_tokens < plan.budget_ctx
     assert plan.per_tool == loop_mod.PER_TOOL and plan.per_tool is not loop_mod.PER_TOOL
     assert plan.step_extra == {"presence_penalty": 0}
-    assert plan.max_rounds == loop_mod.MAX_ROUNDS and plan.force_tool == "" and plan.user_prefix == ""
+    assert plan.max_rounds == loop_mod.WEB_MAX_ROUNDS and plan.force_tool == "" and plan.user_prefix == ""
     assert plan.count is not None and plan.verify is not None and plan.refresh is not None
     assert plan.session is None
 

@@ -248,7 +248,7 @@ def test_a_legacy_data_folder_with_every_file_oracle_writes_is_still_oracles(
 # Oracle 2.0: the settings of web search and screen control, toolstate.json, and the App's stubs
 # ---------------------------------------------------------------------------
 
-TOOL_DEFAULTS = {"webSearch": True, "webSearchDefault": False, "searxngUrl": "", "screenControl": False,
+TOOL_DEFAULTS = {"webSearch": True, "webSearchDefault": False, "searxngUrl": "", "searchServices": True, "screenControl": False,
                  "screenConfirm": "each", "screenMaxActions": 15, "screenMaxMinutes": 10, "screenKeepDays": 1}
 
 
@@ -433,12 +433,12 @@ async def test_the_app_accepts_the_new_settings(tmp_path: Path) -> None:
     loaded = app.settings()
     assert {key: loaded[key] for key in TOOL_DEFAULTS} == TOOL_DEFAULTS
     saved = await app.update_settings({
-        "webSearch": False, "webSearchDefault": True, "searxngUrl": " http://192.168.1.5:8080 ",
+        "webSearch": False, "webSearchDefault": True, "searxngUrl": " http://192.168.1.5:8080 ", "searchServices": False,
         "screenConfirm": "each", "screenMaxActions": 20, "screenMaxMinutes": 5.0, "screenKeepDays": 7,
         "screenControl": False})
     assert {key: saved[key] for key in TOOL_DEFAULTS} == {
         "webSearch": False, "webSearchDefault": True, "searxngUrl": "http://192.168.1.5:8080",
-        "screenControl": False, "screenConfirm": "each", "screenMaxActions": 20, "screenMaxMinutes": 5,
+        "searchServices": False, "screenControl": False, "screenConfirm": "each", "screenMaxActions": 20, "screenMaxMinutes": 5,
         "screenKeepDays": 7}
     assert type(saved["screenMaxMinutes"]) is int
     assert ConfigStore(app.paths.config).get()["settings"]["searxngUrl"] == "http://192.168.1.5:8080"
@@ -447,7 +447,7 @@ async def test_the_app_accepts_the_new_settings(tmp_path: Path) -> None:
     assert await app.update_settings(dict(app.settings())) == app.settings()
 
     wrong = {
-        "webSearch": ["yes", 1, None], "webSearchDefault": ["on", 0], "screenControl": ["on", 1, None],
+        "searchServices": ["off", 0, None], "webSearch": ["yes", 1, None], "webSearchDefault": ["on", 0], "screenControl": ["on", 1, None],
         "searxngUrl": ["ftp://nas/", "nas:8888", "http://user:pw@nas/", 5, None, "http://nas/" + "a" * 300],
         "screenConfirm": ["never", "risky", "", None, True, 1],
         "screenMaxActions": [4, 31, 0, -1, 15.5, "15", True, None, math.inf, math.nan],

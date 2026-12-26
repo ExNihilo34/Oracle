@@ -143,6 +143,7 @@ PC_ONLY_SETTINGS = {
     # What leaves the PC (web search), and what may act on it (screen control).
     "webSearch": "Web search",
     "webSearchDefault": "“Web search in new chats”",
+    "searchServices": "Which search services Oracle uses",
     "searxngUrl": "The address of your own search service",
     "lendMachine": "Lending this machine to your other machines",
     "machineName": "This machine's name",

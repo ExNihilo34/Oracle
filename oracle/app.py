@@ -238,6 +238,7 @@ _SETTING_LABELS = {
     "talk": "Voice conversations", "speakVoice": "Oracle's voice", "speakSpeed": "How fast Oracle speaks",
     "talkMode": "How you take turns", "talkInterrupt": "Interrupt by talking",
     "webSearch": "Web search", "webSearchDefault": "Web search in new chats",
+    "searchServices": "Search services made for programs",
     "searxngUrl": "The address of your own search service", "screenControl": "Screen control",
     "screenMaxActions": "Actions per screen run", "screenMaxMinutes": "Minutes per screen run",
     "screenKeepDays": "How long screenshots are kept",
@@ -493,8 +494,9 @@ class App:
         if self.testing:
             search, pages = toolkit_mod.canned_web()
         else:
-            search = websearch.Search(searxng_url=lambda: str(self.config.get()["settings"].get("searxngUrl") or ""))
-            pages = PageReader()
+            search = websearch.Search(searxng_url=lambda: str(self.config.get()["settings"].get("searxngUrl") or ""),
+                                      services=lambda: self.config.get()["settings"].get("searchServices") is True)
+            pages = PageReader(elsewhere=search.read_elsewhere)
         # Each part is None until its package wires it in. Status.features lists what is there
         # (see _features), and until then the Backend methods of a part answer NotYet.
         # Projects: folders under projects/, files read one at a time in a child process.

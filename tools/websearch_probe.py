@@ -10,7 +10,10 @@ that search services refuse more often). It makes one search per service, with o
 harmless query and under Oracle's own name (``oracle.websearch.HONEST_UA``), and prints one
 line each::
 
-    Startpage        status 200  10 results
+    Parallel         status 200  10 results
+    Exa              status 200  8 results
+    Tavily           status 200  8 results
+    Startpage        status 403  blocked (status 403)
     DuckDuckGo Lite  status 202  blocked (block page)
     DuckDuckGo       status 202  blocked (block page)
     Mojeek           status 403  blocked (status 403)
@@ -71,7 +74,7 @@ def advice(report: list[dict[str, Any]]) -> list[str]:
     if any(entry["results"] for entry in pages):
         lines.append("A web search works from this connection.")
     elif pages:
-        lines.append("No search page answered: a search from this connection gets headlines and Wikipedia only. "
+        lines.append("No search service answered: a search from this connection gets headlines and Wikipedia only. "
                      "Your own SearXNG (--searxng) is the way to a search that always answers.")
     return lines
 

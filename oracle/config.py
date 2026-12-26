@@ -214,6 +214,7 @@ def default_settings() -> dict[str, Any]:
         # Tools. Only the PC itself may change these (oracle.gateway.server.PC_ONLY_SETTINGS).
         "webSearch": True,  # the master switch: off = no chat can search the web
         "webSearchDefault": False,  # new chats start with web search switched on
+        "searchServices": True,  # ask Parallel, Exa and Tavily (free, no account); off: only the search pages
         "searxngUrl": "",  # the owner's own SearXNG (searched first); may be on this PC or the home network
         "screenControl": False,  # the master switch of screen control
         "screenConfirm": "each",  # when screen control asks: before every action (the only mode so far)

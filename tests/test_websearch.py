@@ -753,7 +753,7 @@ def test_results_are_checked_cleaned_and_spread_over_sites() -> None:
         Hit("With a password", "https://user:pw@b.example.org/", "s"),
         Hit("B", "https://b.example.org/b", "s"),
         Hit("", "https://c.example.org/c", ""),
-        Hit("T" * 300 + "\x00\u202e\n\nline", " https://d.example.org/d ", "S" * 900),
+        Hit("T" * 300 + "\x00\u202e\n\nline", " https://d.example.org/d ", "S" * 3000),
         "not a hit",
         Hit("E", None, "s"),  # type: ignore[arg-type]
     ]
@@ -761,7 +761,7 @@ def test_results_are_checked_cleaned_and_spread_over_sites() -> None:
     assert [h.url for h in picked] == ["https://a.example.org/1", "https://a.example.org/2", "https://b.example.org/b",
                                        "https://c.example.org/c", "https://d.example.org/d"]
     assert picked[3].title == "c.example.org"
-    assert len(picked[4].title) <= 100 and len(picked[4].snippet) <= 300
+    assert len(picked[4].title) <= 100 and len(picked[4].snippet) <= websearch.MAX_EXCERPT
     assert "\n" not in picked[4].title and "\x00" not in picked[4].title and "\u202e" not in picked[4].title
     assert [h.url for h in Search._select(hits, 2)] == ["https://a.example.org/1", "https://b.example.org/b"]  # type: ignore[arg-type]
     for hit in picked:
@@ -1522,13 +1522,15 @@ def test_the_one_name_oracle_goes_by() -> None:
 def test_the_real_services_are_asked_over_https() -> None:
     search = Search()
     urls = [p.url for p in search._providers]  # type: ignore[attr-defined]
-    assert urls == ["https://www.startpage.com/", "https://lite.duckduckgo.com/lite/",
+    assert urls == ["https://search.parallel.ai/mcp", "https://mcp.exa.ai/mcp", "https://api.tavily.com/search",
+                    "https://www.startpage.com/", "https://lite.duckduckgo.com/lite/",
                     "https://html.duckduckgo.com/html/", "https://www.mojeek.com/search",
                     "https://www.bing.com/news/search", "https://{lang}.wikipedia.org/w/api.php"]
-    # Startpage first: it is the one that answers a program that says what it is.
-    assert [p.id for p in search._providers] == ["startpage", "duckduckgo-lite", "duckduckgo", "mojeek", "bing-news",
+    # The services made for programs first; of the search pages Startpage, which sometimes
+    # answers a program that says what it is.
+    assert [p.id for p in search._providers] == [*websearch.SERVICE_IDS, "startpage", "duckduckgo-lite", "duckduckgo", "mojeek", "bing-news",
                                                  "wikipedia"]
-    assert [p.name for p in search._providers] == ["Startpage", "DuckDuckGo Lite", "DuckDuckGo", "Mojeek",
+    assert [p.name for p in search._providers] == ["Parallel", "Exa", "Tavily", "Startpage", "DuckDuckGo Lite", "DuckDuckGo", "Mojeek",
                                                    "Bing News", "Wikipedia"]
     assert websearch.LIMITED_IDS == ("bing-news", "wikipedia")
     assert [p["id"] for p in search.health()] == [p.id for p in search._providers]
@@ -1590,7 +1592,7 @@ def test_the_probe_tool_says_what_the_answers_mean() -> None:
               _entry("bing-news", "Bing News", 200, 12), _entry("wikipedia", "Wikipedia", 200, 5)]
     assert tool.advice(nobody) == [
         "Refused Oracle's own name: Startpage, DuckDuckGo.",
-        "No search page answered: a search from this connection gets headlines and Wikipedia only. Your own SearXNG "
+        "No search service answered: a search from this connection gets headlines and Wikipedia only. Your own SearXNG "
         "(--searxng) is the way to a search that always answers."]
     own = [_entry("searxng", "SearXNG", 200, 9), *nobody]
     assert tool.advice(own) == ["Refused Oracle's own name: Startpage, DuckDuckGo.",

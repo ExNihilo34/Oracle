@@ -60,7 +60,7 @@ Paired devices (browsers, the native app) get `403` with a plain-English reason 
 | `POST /api/remote` with a different mode | sending the current mode again is fine |
 | `POST /api/remote` with `resolve` or `target` | always, also when the mode stays the same: it changes what Tailscale shares |
 | `PUT /api/settings` changing `enginePath`, `engineBackend`, `remoteMode`, `requireLoginOnPC`, `startAtLogin`, `appUpdates` or `engineAutoUpdate` | values sent back unchanged are fine |
-| `PUT /api/settings` changing `webSearch`, `webSearchDefault`, `searxngUrl`, `screenControl`, `screenConfirm`, `screenMaxActions`, `screenMaxMinutes` or `screenKeepDays` | what leaves the PC, and what may act on it; values sent back unchanged are fine |
+| `PUT /api/settings` changing `webSearch`, `webSearchDefault`, `searxngUrl`, `searchServices`, `screenControl`, `screenConfirm`, `screenMaxActions`, `screenMaxMinutes` or `screenKeepDays` | what leaves the PC, and what may act on it; values sent back unchanged are fine |
 | `PUT /api/settings` adding to `modelFolders` | removing folders is fine |
 | `POST /api/models/find`, `POST /api/models/find/cancel` | looking for models on the PC's disks |
 | `POST /api/folders/list` | the names of the PC's folders are shown on the PC only |
@@ -501,6 +501,7 @@ machine is using this one, it does so whatever the setting says.
 | `webSearch` | bool, `true` | | Master switch. Off: no chat can search. |
 | `webSearchDefault` | bool, `false` | | Web search switched on in new chats (it decides that new chats send words to a search service). |
 | `searxngUrl` | string, `""` | `""`, or an `http://` / `https://` address of at most 300 characters without a user name or password | The owner's own search service. It may point at this PC or the home network on purpose. Changing it waits for a Yes on the PC while screen control is switched on. |
+| `searchServices` | bool, `true` | | Oracle 3.11: search the whole web with Parallel, Exa and Tavily, services made for programs that need no account. Off: only the search pages and the last resort are asked. |
 | `screenControl` | bool, `false` | | Master switch of screen control. Turning it on asks on the PC and needs "Check this PC" to have passed (403 `Screen control stays off.`, 409 `Check this PC first.`); turning it off stops a running screen run. |
 | `screenConfirm` | `"each"` | only `"each"` | When to ask. Anything else: 400 `Oracle 2.0 asks before every action.` |
 | `screenMaxActions` | int, `15` | 5 to 30 | |
@@ -812,12 +813,13 @@ switch is the setting `webSearch`.
 | POST | `/api/server-start` | PC only. `{"mode":"server"\|"interactive"}` → the same shape, read back from the Mac. |
 | POST | `/api/web/test` | PC only. `{}` → the same shape after one live query per service, plus `"offline":bool` (nothing answered at all). |
 
-The services since 3.4, in the order they are tried (`id`): the owner's `searxng` (only when
-the setting `searxngUrl` has an address), then the search pages `startpage`, `duckduckgo-lite`,
+The services since 3.11, in the order they are tried (`id`): the owner's `searxng` (only when
+the setting `searxngUrl` has an address), then the services made for programs `parallel`, `exa`
+and `tavily` (only while the setting `searchServices` is on), then the search pages `startpage`, `duckduckgo-lite`,
 `duckduckgo` and `mojeek`, then the last resort `bing-news` and `wikipedia`, which are asked
 together only when no search page answered. Every one is asked under Oracle's own name
 (`OracleLocalAI/<major.minor>`); a search page that refuses programs reads `"resting"` for 30
-minutes. A search step that only had the last resort carries `"limited": true`, and when every
+minutes, a service whose free searches are used up for 10. A search step that only had the last resort carries `"limited": true`, and when every
 search of a reply was like that the message gets the notice `Web search was limited this time:
 the search services weren't answering, so only news headlines and Wikipedia were searched.`
 
