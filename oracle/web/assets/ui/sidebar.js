@@ -6,7 +6,7 @@ import { openMenu } from './overlay.js';
 import { chatTitle, setStarred, renameChat, deleteChat } from './chatops.js';
 import { projectsSupported, projectName, starredProjects } from './projectops.js';
 import { openMoveDialog, renameProject, deleteProject, setProjectStarred } from './projects.js';
-import { plainChats, threadsSupported, stateOf } from './threadstate.js';
+import { plainChats, inSidebar, threadsSupported, stateOf } from './threadstate.js';
 import { api } from '../api.js';
 import { ownSupported, searchable, searchPlan, SEARCH_DELAY_MS } from './ownstate.js';
 import { createMonitor } from './monitor.js';
@@ -259,11 +259,14 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
       list.appendChild(group);
     };
     if (!q) projectSection();
-    section('Starred', chats.filter((c) => c.starred));
+    // (A project's chats are on its page; a search still finds them.)
+    const listed = q ? chats : chats.filter(inSidebar);
+    section('Starred', listed.filter((c) => c.starred));
     const now = Date.now();
     const groups = new Map(DATE_GROUPS.map((g) => [g, []]));
-    for (const c of chats) if (!c.starred) groups.get(dateGroup(c.updatedAt, now)).push(c);
+    for (const c of listed) if (!c.starred) groups.get(dateGroup(c.updatedAt, now)).push(c);
     for (const [label, items] of groups) section(label, items);
+    if (!q && !listed.length) list.appendChild(h('div', { class: 'list-empty' }, icon('folder', 18), 'The chats of your projects are in Projects.'));
     if (inText.length) {
       list.appendChild(h('div', { class: 'list-label' }, 'Found in the text'));
       const group = h('div', { role: 'list', 'aria-label': 'Found in the text' });

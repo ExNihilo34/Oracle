@@ -618,6 +618,9 @@ struct ChatSummary: Decodable, Equatable, Identifiable, Hashable {
 
     /// An ordinary chat of the person (not a project's own chat or a thread).
     var isPlain: Bool { kind.isEmpty }
+    /// In the sidebar while nothing is searched: a project's chats stay on its page, except a starred one
+    /// and one that waits for an answer (ui/threadstate.js, inSidebar).
+    var inSidebar: Bool { isPlain && (projectId.isEmpty || starred || asking) }
 
     init(chat: Chat) {
         self.init(

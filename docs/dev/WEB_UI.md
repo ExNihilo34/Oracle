@@ -757,6 +757,8 @@ builds the DOM. Every module is in `sw.js`'s `SHELL`.
   itself (`Message.via` starts with `oracle`) are notes (`.msg-note`), not bubbles; the message
   box says `Write to this thread` or `Type your answer`. These chats are not in the chat list
   (`plainChats`), cannot be moved to another project, and the project chat is not renamed.
+  A project's ordinary chats are left out of the sidebar too while nothing is searched (`inSidebar`),
+  except a starred one and one that waits for an answer; the phones do the same.
   The page follows `Status.threads.version`.
 * **Memory** (`ui/memorystate.js`, `ui/memory.js`): `openMemory({scope})` is one window for
   Oracle's memory and for a project's: the notes on the left, the open note's editor on the

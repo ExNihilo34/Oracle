@@ -9,7 +9,7 @@ import { state, navigate } from './store.js';
 import { openModal } from './overlay.js';
 import { toast } from './toasts.js';
 import { chatTitle, setStarred } from './chatops.js';
-import { plainChats } from './threadstate.js';
+import { plainChats, inSidebar } from './threadstate.js';
 import { projectsSupported, projectName } from './projectops.js';
 import { ownSupported, searchable, SEARCH_DELAY_MS } from './ownstate.js';
 import { sortedModels, selectModel, machineOf } from './modelpicker.js';
@@ -259,7 +259,7 @@ export function buildSections(q, found, ctx) {
   const chats = plainChats(state.chats);
   const openId = state.route.name === 'chat' ? state.route.id : '';
   if (!q) {
-    const recent = [...chats].filter((c) => c.id !== openId)
+    const recent = chats.filter((c) => c.id !== openId && inSidebar(c))
       .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
       .slice(0, LIMITS.recent).map((c) => chatItem(c));
     return [

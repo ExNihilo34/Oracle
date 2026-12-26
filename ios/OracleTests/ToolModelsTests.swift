@@ -409,6 +409,14 @@ final class ToolModelsTests: XCTestCase {
         XCTAssertFalse(listed.isPlain)
     }
 
+    /// A project's chats stay on its page, except a starred one and one that waits for an answer.
+    func testTheSidebarLeavesTheChatsOfProjectsOut() throws {
+        let json = #"[{"id":"a"},{"id":"b","projectId":"p"},{"id":"c","projectId":"p","starred":true},{"id":"d","projectId":"p","asking":true},{"id":"e","projectId":"p","kind":"thread","asking":true}]"#
+        let chats = try JSONDecoder().decode([ChatSummary].self, from: Data(json.utf8))
+        XCTAssertEqual(chats.filter(\.inSidebar).map(\.id), ["a", "c", "d"])
+        XCTAssertEqual(chats.filter(\.isPlain).map(\.id), ["a", "b", "c", "d"])
+    }
+
     // MARK: Folder steps (Oracle 2.4)
 
     func testAFolderStepKeepsItsChangeAndDiff() throws {

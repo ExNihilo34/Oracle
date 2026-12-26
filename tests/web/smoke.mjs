@@ -4072,9 +4072,12 @@ async function projectsPart(browser, base, P) {
       const rows = await page.locator('.project-row:not(.all-projects) .chat-title').allInnerTexts();
       assert(rows.join('|') === 'House renovation|Book club', `starred projects: ${rows.join('|')}`);
       await page.locator('.all-projects', { hasText: 'All projects' }).waitFor();
-      const suffix = await page.locator('.chat-row:not(.project-row)', { hasText: 'Compare the roof offers' }).locator('.chat-project').innerText();
-      assert(suffix === 'House renovation', `suffix: ${suffix}`);
+      // (A project's chats are on its page, not in the sidebar; a search finds them.)
+      const roof = page.locator('.sidebar .chat-row:not(.project-row)', { hasText: 'Compare the roof offers' });
+      assert(await roof.count() === 0, "a project's chat is among the chats of the sidebar");
       await page.locator('.sidebar .search input').fill('roof');
+      const suffix = await roof.locator('.chat-project').innerText();
+      assert(suffix === 'House renovation', `suffix: ${suffix}`);
       assert(await page.locator('.project-row').count() === 0, 'the projects section shows while searching');
       await page.locator('.sidebar .search input').fill('');
     });
@@ -4334,7 +4337,7 @@ async function projectsPart(browser, base, P) {
     const summary = async () => (await api(base, 'GET', '/api/chats')).find((c) => c.title === title);
     const club = '77aa88bb99cc0011';
     await until(async () => (await summary())?.projectId === club, 'the chat to move');
-    if (!phone) await page.locator('.chat-row', { hasText: title }).locator('.chat-project', { hasText: 'Book club' }).waitFor();
+    if (!phone) await page.locator('.sidebar .chat-row', { hasText: title }).waitFor({ state: 'detached' });
     // From the chat's own title menu: into a new project.
     if (phone) await page.keyboard.press('Escape').catch(() => {});
     await page.evaluate((id) => { location.hash = `#/chat/${id}`; }, (await summary()).id);
