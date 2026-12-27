@@ -65,9 +65,12 @@ KEEP_WORKING = (
     "and nobody has to say \"continue\". Compare what you made with what the user asked for: test it, fix what is wrong, "
     "add what is missing, then make it better, all within the user's task. Leave alone what the user said no to. Go on now "
     "with the next tool call. Only when really nothing useful is left, say so in one sentence without a tool call.)")
+TIME_NEARLY_OVER = ("The user wants this to end soon, and little time is left. Start nothing new. Answer now: what you did, "
+                    "what a test showed, and what is left.")
 TIME_OVER = ("The time the user asked you to work is over. Bring what you are doing to a state that works, in a few steps, "
              "then answer: what you did, what a test showed, and what is left.")
 STEP_WORK_TIME = "Working for {time}"
+STEP_WORK_LIMIT = "Working for at most {time}"
 STEP_WORKED = "Worked for {time}"
 STEP_NOTING = "Noting the progress to make room"
 STEP_NOTED = "Noted the progress and went on"

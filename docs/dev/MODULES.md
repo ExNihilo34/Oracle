@@ -309,7 +309,14 @@ of Oracle but `oracle.schema`, `oracle.tools` and the error types `llamasrv.Mode
   in circles or a full context first gets fresh notes, once until something new has worked (`_recover`). With
   `plan.work_seconds`, a turn without a call while time is left is sent back to work, at most `IDLE_ENDS`
   times in a row (`_keep_working`); when the time is over the model is told to finish (`TIME_OVER`). The clock
-  stands still while a step waits for the person, and nothing ever answers in their place.
+  stands still while a step waits for the person, and nothing ever answers in their place. "Until 6 PM"
+  ends by the clock: a late answer leaves at most `total_seconds - work_seconds` to finish (`_Timer`, `grace`).
+  "At most 10 minutes" is a limit (`plan.work_limit`): nothing sends the model back to work, it is told to
+  finish shortly before, and the reply ends then. A look at a program that still runs waits (10 to 30 seconds,
+  or as long as the model asks with `wait`) and uses up no step (`ToolResult.waiting`, `moving`).
+* **A limit sent meanwhile (3.12).** What the person writes during a reply waits in the queue, but it is in
+  `ctx.user_texts` from the next step on, so "ask me first" holds in Auto at once. It also ends "Allow all in
+  this reply" (`ChatManager(on_limit=)`, `Asks.forget_all`), which only the machine of the chat keeps.
 * **A model that went away (3.8.1).** `ModelLost` from `complete` (llama.cpp or the machine it is on
   restarted, the connection broke): `come_back(error, wrote)` waits until it is loaded again, what the turn
   had written is taken back (`sink.take_back`) and the turn is asked for again; finished steps are not done

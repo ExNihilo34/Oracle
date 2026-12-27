@@ -84,6 +84,8 @@ NOTES_MARGIN = 400  # tokens the question for them and the template add
 NOTES_LAST = 12  # the last steps that Oracle itself names beside them ...
 NOTES_REFUSED = 10  # ... and what the person said no to
 IDLE_ENDS = 2  # with an asked-for time: how often in a row a turn without a step is sent back to work
+LIMIT_SPARE = (0.2, 300.0)  # of a time that is a limit: the share, and the most seconds, kept for the answer
+MIN_GRACE = 120.0  # "until 6 PM", and the answer to a question came later: time to finish
 WORK_LEFT_MIN = 60.0  # ... while at least this many seconds are left
 # Oracle 2.7.1: a slow model (one that writes a few tokens a second because it doesn't fit in the
 # graphics card) may think for the whole reply's time and never answer. When the model's speed is
@@ -117,8 +119,10 @@ class _Timer:
     """The time a reply has left. It stands still while it is paused: while the model is being
     loaded and while a step waits for the user."""
 
-    def __init__(self, clock: Callable[[], float], seconds: float, total: float = 0.0):
-        """``total``: the most ``more`` can make of it (0: it can't)."""
+    def __init__(self, clock: Callable[[], float], seconds: float, total: float = 0.0, grace: float | None = None):
+        """``total``: the most ``more`` can make of it (0: it can't). ``grace``: the total ends at a time of day,
+        so a pause uses it up too; at most this much of it is left after a long one."""
+        self._grace = grace
         self._clock = clock
         self._start = clock()
         self._deadline = self._start + max(0.0, float(seconds))
@@ -135,10 +139,15 @@ class _Timer:
 
     def resume(self) -> None:
         if self._paused is not None:
-            stood = self._clock() - self._paused
+            now = self._clock()
+            stood = now - self._paused
             self._start += stood
             self._deadline += stood
-            self._end += stood
+            if self._grace is None:
+                self._end += stood
+            else:
+                self._end = max(self._end, now + min(self._grace, max(0.0, self._end - self._paused)))
+                self._deadline = min(self._deadline, self._end)
             self._paused = None
 
     def used(self) -> float:
@@ -339,7 +348,8 @@ class _Run:
 
         # A long job (Oracle 3.12): max_seconds is the time without anything new, total_seconds the whole.
         self.long = plan.total_seconds > 0 and not self.screen
-        self.timer = _Timer(clock, plan.max_seconds, plan.total_seconds if self.long else 0.0)
+        self.timer = _Timer(clock, plan.max_seconds, plan.total_seconds if self.long else 0.0,
+                            max(MIN_GRACE, plan.total_seconds - plan.work_seconds) if self.long and plan.work_until else None)
         self.log: list[tuple[str, bool]] = []  # a line on every step, and whether the person said no to it
         self.notes = ""  # the newest notes, which stand in the run in place of older steps
         self.noted_at = -1  # the step they were taken after
@@ -640,18 +650,23 @@ class _Run:
             return 0.0
         return plan.work_seconds - (self.clock() - self.t0 if plan.work_until else self.timer.used())
 
+    def _spare(self) -> float:
+        """How long before the end of the asked-for time the model is told to finish."""
+        share, most = LIMIT_SPARE
+        return min(most, share * self.plan.work_seconds) if self.plan.work_limit else 0.0
+
     def _show_time(self) -> None:
         if not self.long or self.plan.work_seconds <= 0:
             return
         self.time_step = {"id": "w0", "kind": "clock", "tool": texts.TIME_TOOL, "status": "done",
-                          "title": texts.STEP_WORK_TIME.format(time=span_text(self.plan.work_seconds)),
+                          "title": (texts.STEP_WORK_LIMIT if self.plan.work_limit else texts.STEP_WORK_TIME).format(time=span_text(self.plan.work_seconds)),
                           "detail": self.plan.work_detail[:MAX_STEP_DETAIL]}
         self.sink.step(dict(self.time_step))
 
     def _keep_working(self) -> bool:
         """A turn without a call, although the person asked for more time than was used: True when the model
         was sent back to work. When it has nothing to add IDLE_ENDS times in a row, it is done."""
-        left = self._work_left()
+        left = 0.0 if self.plan.work_limit else self._work_left()
         if left < WORK_LEFT_MIN or self.choice != "auto" or self.idle_ends >= IDLE_ENDS or self.timer.left() <= 0:
             return False
         self.idle_ends += 1
@@ -1041,7 +1056,13 @@ class _Run:
             self.actions += 1
         if result.ok and tool is not None:
             self.worked[name] += 1
-            if key not in self.done:
+            if result.waiting and self.long:  # (a look at a program that still runs: neither new nor a step used up)
+                self.rounds_before += 1
+                self.used_before[name] += 1
+                if result.moving:
+                    self.idle_ends = 0
+                    self.timer.more(self.plan.max_seconds)
+            elif key not in self.done:
                 self.done.add(key)
                 self.new_done += 1
                 if self.long:  # (it gets somewhere: more time, and earlier trouble is forgotten)
@@ -1062,8 +1083,8 @@ class _Run:
         elif self.choice != "none" and not time_up:
             told = self._limit_reached() or (texts.GO_ON if went_on else "")
             if self.choice == "auto" and self.plan.work_seconds > 0 and self.long and not self.wrapped \
-                    and self._work_left() <= 0:
-                self.wrapped, told = True, texts.TIME_OVER
+                    and self._work_left() <= self._spare():
+                self.wrapped, told = True, texts.TIME_NEARLY_OVER if self.plan.work_limit else texts.TIME_OVER
 
         text = await self._verify(result.text if isinstance(result.text, str) else str(result.text or ""))
         images = [u for u in result.images or () if isinstance(u, str) and u]

@@ -33,6 +33,11 @@ __all__ = ["PER_TOOL", "RunCommandTool", "RunningProgramsTool", "ShellKit", "TOO
 
 TOOL_NAMES = ("run_command", "running_programs")
 PER_TOOL = {"run_command": 16, "running_programs": 10}
+# A model that waits for a program looks again and again. From the second look on, the look itself waits.
+LOOK_LEAST = 10.0  # seconds it takes at least
+LOOK_QUIET = 30.0  # ... and while the program prints nothing new
+LOOK_MOST = 600  # the longest wait a model can ask for
+LOOK_POLL = 0.25
 
 # What the person is asked. The Windows app only allows a question of exactly this form
 # (desktop/.../src/Approval.cs): keep the two the same.
@@ -304,10 +309,13 @@ class RunningProgramsTool(_ShellTool):
         self.spec = ToolSpec(
             name="running_programs",
             description=("See the programs that run_command started with keep_running: a list, or with id what one of them "
-                         "printed. With id and stop, stop it (the user may be asked first)."),
+                         "printed. With id and stop, stop it (the user may be asked first). To wait for a program that "
+                         "takes long, set wait instead of looking again and again."),
             parameters={"type": "object", "properties": {
                 "id": {"type": "string", "description": 'Which program, such as "p1". Leave it out for the list.'},
                 "stop": {"type": "boolean", "description": "true: stop this program."},
+                "wait": {"type": "integer",
+                         "description": f"Wait up to this many seconds for it to end (at most {LOOK_MOST})."},
                 **self._machine_property()},
                 "required": []},
             kind="code", changes_by_itself=True)
@@ -333,9 +341,11 @@ class RunningProgramsTool(_ShellTool):
                 return _failed("Say which program to stop by its id.", invalid=True)
             if not programs:
                 return ToolResult(f"No program that Oracle started is running on {kit.name}.", summary="None")
+            waited, moving = await self._wait(programs, args)
             rows = "\n".join(f"{p.id}: {_first_line(p.command)} ({_state(p)})" for p in programs)
             running = sum(p.running for p in programs)
-            return ToolResult(f"On {kit.name}:\n" + wrap_untrusted("programs", rows), summary=f"{running} running")
+            return ToolResult(f"On {kit.name}:\n" + wrap_untrusted("programs", rows), summary=f"{running} running",
+                              waiting=waited and running > 0, moving=moving)
         program = kit.commands.get(wanted, owner)
         if program is None:
             return _failed("There is no program with that id. Without an id, running_programs lists them.", invalid=True)
@@ -345,11 +355,40 @@ class RunningProgramsTool(_ShellTool):
                                      stops=True):
                 return ToolResult(text=MSG_DENIED, ok=False, refused=True, error=STEP_NOT_STOPPED, step=step)
             await kit.commands.stop(program.id)
+        waited, moving = (False, False) if _flag(args, "stop") else await self._wait([program], args)
         output = program.output.text()
         if output:
             step["output"] = _fit(output, STEP_OUTPUT_CHARS)
         return ToolResult(f"{program.id} on {kit.name}: {_state(program)}.\n\n{_printed(output, ctx)}",
-                          summary=_state(program).capitalize(), step=step)
+                          summary=_state(program).capitalize(), step=step,
+                          waiting=waited and program.running, moving=moving)
+
+    @staticmethod
+    async def _wait(programs: Sequence[commands_mod.Program], args: dict) -> tuple[bool, bool]:
+        """Wait for programs that still run: as long as the model asked, and a little by itself when it looked
+        before. (whether it waited, whether one printed something new since the last look)"""
+        running = [p for p in programs if p.running]
+        raw = args.get("wait")
+        try:
+            asked = 0.0 if isinstance(raw, bool) else min(float(LOOK_MOST), max(0.0, float(raw or 0)))
+        except (TypeError, ValueError):
+            asked = 0.0
+        again = bool(running) and all(p.seen >= 0 for p in running)
+
+        def new() -> bool:
+            return any(p.output.total != max(0, p.seen) for p in running)
+
+        began = time.monotonic()
+        while all(p.running for p in running) and running:
+            stood = time.monotonic() - began
+            least = max(asked, LOOK_LEAST if again else 0.0)
+            if stood >= least and (asked or not again or new() or stood >= LOOK_QUIET):
+                break
+            await asyncio.sleep(LOOK_POLL)
+        moving = new()
+        for p in running:
+            p.seen = p.output.total
+        return time.monotonic() - began >= min(LOOK_LEAST, asked or LOOK_LEAST) and bool(running), moving
 
 
 def make_shell_tools(kit: ShellKit) -> list[Tool]:

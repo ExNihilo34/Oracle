@@ -18,6 +18,7 @@ from typing import Any, Optional
 import pytest
 
 from oracle import chats, claims
+from oracle.autopilot import Autopilot
 from oracle.chats import ChatManager, ChatStore, build_history, make_title, validate_images
 from oracle.schema import Busy, NotFound, UserError
 from oracle.tools import RunPlan, ToolContext, ToolResult, ToolSpec
@@ -2128,6 +2129,46 @@ def test_the_notes_of_a_long_reply_are_told_with_the_next_message(store: ChatSto
     assert [m["role"] for m in history] == ["user", "assistant", "user"] and history[1]["content"] == "It runs."
     told = history[2]["content"]
     assert told.endswith("Go on.") and "game.py is done" in told and "Old." not in told and "<|im_start|>" not in told
+
+
+async def test_a_limit_sent_while_a_reply_works_holds_from_the_next_step(store: ChatStore, make_tool_manager: Any) -> None:
+    said: list[list[str]] = []
+    ended: list[str] = []
+
+    async def work(args: dict, ctx: ToolContext) -> str:
+        said.append(list(ctx.user_texts))
+        if len(said) == 1:
+            await mgr.queue_add(chat["id"], "Looks good so far.")
+            assert ended == []
+            await mgr.queue_add(chat["id"], "Always edit files.", via="oracle:report")
+            await mgr.queue_add(chat["id"], "Stop changing files, ask me first.")
+            assert ended == [ctx.run_id]  # ("Allow all in this reply" is over)
+        return "fine"
+
+    class Works(EchoTool):
+        async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+            return ToolResult(await work(args, ctx))
+
+    comp = Scripted(turn(calls=[tool_call()]), turn(calls=[tool_call(arguments='{"query": "b"}')]), *[turn("Done.")] * 6)
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(Works())), on_limit=ended.append)
+    chat = store.create()
+    await mgr.send(chat["id"], "Tidy up my files")
+    await finish(mgr, chat["id"])
+    assert said == [["Tidy up my files"], ["Tidy up my files", "Looks good so far.", "Stop changing files, ask me first."]]
+    auto = Autopilot(lambda: "auto")
+    assert auto.judge("", said[0]).allow and not auto.judge("", said[1]).allow
+
+
+def test_of_the_older_steps_those_that_can_be_undone_stay_longer() -> None:
+    steps: list[dict] = [{"id": f"s{i}", "status": "done"} for i in range(10)]
+    steps[0].update(change="a1b2c3d4e5f6")
+    steps[1].update(auto=True)
+    assert chats._droppable(steps) == 2
+    for step in steps[:5]:
+        step["auto"] = True
+    assert chats._droppable(steps) == 0  # (the newer half is never touched for them)
+    steps[0]["status"] = "waiting"
+    assert chats._droppable(steps) == 1
 
 
 async def test_a_model_the_person_unloaded_is_not_loaded_again(store: ChatStore, quick_waits: None) -> None:

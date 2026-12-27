@@ -69,6 +69,10 @@ class ToolResult:
     step: dict = field(default_factory=dict)  # extra Step fields ("shot", "typed", "public")
     end_run: str = ""  # non-empty: no more tool calls; becomes a notice
     last: bool = False  # True: no more tool calls after this one (the model then writes its answer)
+    # A look at a program that still runs, and that waited for it (Oracle 3.12): it uses up no step of a long
+    # job. ``moving``: the program printed something new, so the job gets somewhere.
+    waiting: bool = False
+    moving: bool = False
 
 
 @dataclass
@@ -171,6 +175,7 @@ class RunPlan:
     total_seconds: float = 0.0
     work_seconds: float = 0.0
     work_until: bool = False
+    work_limit: bool = False  # ``work_seconds`` is the most the person allows, not a time to fill
     work_detail: str = ""
     per_tool: dict[str, int] = field(default_factory=dict)  # tool name -> calls allowed per reply
     step_max_tokens: int | None = None  # None: min(8192, what is free) per step; screen runs: 2048

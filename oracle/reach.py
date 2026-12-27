@@ -125,7 +125,7 @@ def split_folder_id(folder_id: Any) -> tuple[str, str]:
 def result_out(result: ToolResult) -> dict[str, Any]:
     """A tool's result as it is sent to the machine the chat runs on."""
     out: dict[str, Any] = {"text": result.text, "ok": result.ok}
-    for key in ("invalid", "refused", "acted", "last"):
+    for key in ("invalid", "refused", "acted", "last", "waiting", "moving"):
         if getattr(result, key):
             out[key] = True
     for key in ("summary", "error", "image_note", "short_note", "end_run"):
@@ -161,6 +161,7 @@ def result_in(obj: Any) -> ToolResult:
     return ToolResult(
         text=obj["text"][:RESULT_TEXT], ok=obj.get("ok") is True, invalid=obj.get("invalid") is True,
         refused=obj.get("refused") is True, acted=obj.get("acted") is True, last=obj.get("last") is True,
+        waiting=obj.get("waiting") is True, moving=obj.get("moving") is True,
         summary=_text(obj.get("summary"), 200), error=_text(obj.get("error"), 400),
         image_note=_text(obj.get("image_note"), 2000), short_note=_text(obj.get("short_note"), 200),
         end_run=_text(obj.get("end_run"), 400), images=images, step=step)
@@ -853,11 +854,11 @@ class Reach:
 
     async def _ask(self, link: Any, job: str, fields: dict[str, Any], ctx: ToolContext, *, screen: bool,
                    tool: str = "", args: Optional[dict] = None) -> None:
-        """A question of the other machine's, asked in the chat here. "Allow all in this reply" for
-        a folder holds on both machines; a question about the screen or a command has no "allow
-        all". The mode the person chose on this machine may answer in their place, only this one
-        question; what is risky about it, the other machine says (it knows the file, the script or
-        the window)."""
+        """A question of the other machine's, asked in the chat here. "Allow all in this reply" for a
+        folder is kept here only (it ends when the person writes "ask me first"); a question about the
+        screen or a command has no "allow all". The mode the person chose on this machine may answer in
+        their place, only this one question; what is risky about it, the other machine says (it knows
+        the file, the script or the window)."""
         ask_id, said = fields["askId"], fields.get("risk", "")
         fields = {key: value for key, value in fields.items() if key != "risk"}
         verdict = None
@@ -866,7 +867,7 @@ class Reach:
             verdict = self.auto.judge(risk, ctx.user_texts)
         screen = screen or tool in COMMAND_TOOLS  # (asked each time: no "allow all")
         if not screen and self._asks.allowed_all(ctx.run_id):
-            answer = "allow-all"
+            answer = "allow"
         elif verdict is not None and verdict.allow:
             kept = {key: fields[key] for key in ("diff", "detail", "code") if key in fields}
             ctx.update_step(status="running", auto=True, **kept)
@@ -881,8 +882,6 @@ class Reach:
                 answer = await self._asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=screen, ask_id=ask_id)
             finally:
                 ctx.update_step(status="running")
-            if answer == "allow" and not screen and self._asks.allowed_all(ctx.run_id):
-                answer = "allow-all"
         with contextlib.suppress(ReachError):
             await self._call(link, "POST", f"/jobs/{job}/answer", {"askId": ask_id, "answer": answer})
 

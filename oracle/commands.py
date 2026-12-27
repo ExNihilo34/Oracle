@@ -118,8 +118,10 @@ class Output:
     def __init__(self, head: int = HEAD_CHARS, tail: int = TAIL_CHARS) -> None:
         self._room, self._tail_room = head, tail
         self._head, self._tail, self.dropped = "", "", 0
+        self.total = 0  # characters printed so far
 
     def add(self, text: str) -> None:
+        self.total += len(text)
         take = text[:self._room - len(self._head)]
         self._head += take
         joined = self._tail + text[len(take):]
@@ -161,6 +163,7 @@ class Program:
     code: int | None = None
     stopped: bool = False  # ended because somebody asked for it
     output: Output = field(default_factory=Output)
+    seen: int = -1  # ``output.total`` when a model last looked (-1: it hasn't)
 
     @property
     def running(self) -> bool:

@@ -94,6 +94,7 @@ WORK_SHARES = 100_000
 WORK_TOTAL_SECONDS = 8 * 3_600.0
 WORK_WRAP_SECONDS = 15 * 60.0  # after an asked-for time: to bring it to a good end
 WORK_DETAIL = "Until about {time}, or until nothing is left to do. Stop ends it at any time."
+WORK_DETAIL_LIMIT = "It ends by itself before about {time}. Stop ends it at any time."
 WORK_DETAIL_ACTIVE = ("Until about {time}, or until nothing is left to do. Waiting for your answers doesn't count. "
                       "Stop ends it at any time.")
 ANOTHER_DEVICE = "another device"
@@ -828,9 +829,9 @@ class Toolkit:
         wanted = worktime.asked(asked, now)
         if wanted is None:
             return
-        plan.work_seconds, plan.work_until = wanted.seconds, wanted.until
-        plan.total_seconds = wanted.seconds + WORK_WRAP_SECONDS
-        plan.work_detail = (WORK_DETAIL if wanted.until else WORK_DETAIL_ACTIVE).format(
+        plan.work_seconds, plan.work_until, plan.work_limit = wanted.seconds, wanted.until, wanted.limit
+        plan.total_seconds = wanted.seconds + (0.0 if wanted.limit else WORK_WRAP_SECONDS)
+        plan.work_detail = (WORK_DETAIL_LIMIT if wanted.limit else WORK_DETAIL if wanted.until else WORK_DETAIL_ACTIVE).format(
             time=worktime.clock_text(now + timedelta(seconds=wanted.seconds)))
 
     def _persona(self) -> str:

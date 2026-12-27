@@ -978,7 +978,9 @@ async def test_a_reply_that_works_may_take_hours_and_as_long_as_the_person_said(
     plan = await kit.plan(_chat("Work on the game for two hours.", web=False), from_pc=True, model_id=MODEL)
     assert plan.work_seconds == 7_200 and plan.total_seconds == 7_200 + toolkit_mod.WORK_WRAP_SECONDS
     assert plan.max_seconds == toolkit_mod.OWN_MAX_SECONDS and plan.work_detail.startswith("Until about ")
-    assert "Stop ends it" in plan.work_detail and len(plan.work_detail) < 200
+    assert "Stop ends it" in plan.work_detail and len(plan.work_detail) < 200 and not plan.work_limit
+    plan = await kit.plan(_chat("Work on the game for at most 10 minutes.", web=False), from_pc=True, model_id=MODEL)
+    assert plan.work_limit and plan.work_seconds == plan.total_seconds == 600 and "before about" in plan.work_detail
 
 
 async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() -> None:

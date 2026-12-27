@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -403,3 +404,26 @@ def test_the_program_that_only_opens_the_store_is_no_python(monkeypatch) -> None
 def test_the_running_programs_tool_reads_only_its_owners(commands) -> None:
     assert RunningProgramsTool(kit_of(commands, owner="b" * 32)).describe({"stop": True, "id": "p1"}, False) == \
         ("Stopping a program", "p1")
+
+
+async def test_a_look_at_a_running_program_waits_for_it(commands, monkeypatch) -> None:
+    monkeypatch.setattr(shell, "LOOK_LEAST", 0.4)
+    monkeypatch.setattr(shell, "LOOK_QUIET", 1.0)
+    kit = kit_of(commands, auto=Autopilot(lambda: "auto"))
+    me, tool = Person(kit.asks, "allow"), RunningProgramsTool(kit)
+    program = await commands.start(py("import time; print('one', flush=True); time.sleep(4); print('two', flush=True)"))
+
+    async def look(**args: Any) -> tuple[Any, float]:
+        began = time.monotonic()
+        return await tool.run(args, me.ctx), time.monotonic() - began
+
+    first, took = await look(id=program.id)
+    assert took < 0.4 and not first.waiting and "one" in first.text
+    again, took = await look(id=program.id)
+    assert took >= 0.9 and again.waiting and not again.moving  # (nothing new: it waited a little)
+    listed, took = await look()
+    assert took >= 0.9 and listed.waiting and "running" in listed.summary
+    ended, took = await look(id=program.id, wait=60)
+    assert took < 10 and not ended.waiting and ended.moving and "two" in ended.text and "ended by itself" in ended.text
+    after, took = await look(id=program.id, wait="soon")
+    assert took < 0.4 and not after.waiting and not after.moving

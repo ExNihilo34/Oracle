@@ -546,7 +546,7 @@ class App:
             on_feedback=lambda chat_id, text: self.keeper.feedback(chat_id, text),
             council=council_mod.Desk(_CouncilHooks(self), lambda: self.config.get()["settings"]),
             route=self._route_reply, bring_up=self._bring_up, unloads=lambda: self._unload_gen,
-            borrows=self._borrows_from)
+            borrows=self._borrows_from, on_limit=lambda run_id: self.folder_asks.forget_all(run_id))
         # Oracle 2.1: project threads (chats of a project that work by themselves, one at a
         # time) and the keeper that updates the memory after a reply, when the PC is quiet.
         self.threads = threads_mod.ThreadRunner(

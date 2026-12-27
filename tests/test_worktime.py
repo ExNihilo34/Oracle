@@ -52,6 +52,45 @@ def test_other_times_are_not_taken_for_it(text: object) -> None:
     assert worktime.asked(text, NOW) is None
 
 
+@pytest.mark.parametrize("text, minutes", [
+    ("Work on this for at most 10 minutes.", 10),
+    ("Work on it, at most 10 minutes", 10),
+    ("Fix the tests for no more than 30 minutes", 30),
+    ("Improve the game. Stop after 15 minutes.", 15),
+    ("Fix the tests, then stop after 15 minutes", 15),
+    ("work for up to 2 hours", 120),
+    ("spend up to an hour on it", 60),
+    ("Can you work on this for 2 hours max?", 120),
+    ("Don't take more than 10 minutes", 10),
+    ("Clean this up, but don't spend longer than half an hour", 30),
+    ("Make a snake game. At most 10 minutes, please.", 10),
+    ("Make a snake game. At most 10 minutes please.", 10),
+    ("Make a snake game. You have 20 minutes.", 20),
+    ("Time limit: 45 minutes. Build a website.", 45),
+    ("take no longer than two minutes", 2),
+    ("Keep going for a maximum of 90 minutes", 90),
+    ("Improve the game and stop at 9 pm", 120),
+])
+def test_a_limit_is_not_a_time_to_fill(text: str, minutes: int) -> None:
+    found = worktime.asked(text, NOW)
+    assert found is not None and found.limit and found.seconds == minutes * 60
+    assert found.until is ("stop at" in text)
+
+
+@pytest.mark.parametrize("text", [
+    "Write a timer, beep and stop after 15 minutes", "Work on a script that takes at most 10 minutes",
+    "Work on a talk of at most 10 minutes", "Make a video of at most 10 minutes", "Make a server that doesn't run longer than 2 hours",
+    "Write a program with a loop, then stop after 10 minutes", "I don't work more than 2 hours", "Work on at most 10 files",
+    "It took at most 10 minutes", "Stop at 3 items", "\"Stop after 15 minutes\" is the title. What do you think?",
+])
+def test_a_limit_of_something_else_is_none_for_oracle(text: str) -> None:
+    assert worktime.asked(text, NOW) is None
+
+
+def test_a_time_to_fill_is_no_limit() -> None:
+    assert worktime.asked("work for at least 2 hours", NOW) == worktime.WorkTime(7_200.0)
+
+
 def test_the_words_for_it() -> None:
     assert [worktime.span_text(s) for s in (60, 2700, 3600, 5400, 7200)] == \
         ["1 minute", "45 minutes", "1 hour", "1 hour 30 minutes", "2 hours"]

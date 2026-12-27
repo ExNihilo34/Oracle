@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import importlib.util
 import inspect
 import json
@@ -989,7 +990,9 @@ class Worker:
     refuses a request that doesn't fit its context. ``ends(turn)``: this turn it answers instead."""
 
     def __init__(self, clock: Clock, n_ctx: int, *, pace: float = 60.0, ends: Callable[[int], bool] = lambda turn: False,
-                 args: Callable[[int], dict] | None = None, notes: Any = "NOTES: the game is in game.py, 3 tests pass.") -> None:
+                 args: Callable[[int], dict] | None = None, notes: Any = "NOTES: the game is in game.py, 3 tests pass.",
+                 name: str = "run_command", deaf: bool = False) -> None:
+        self.name, self.deaf = name, deaf  # (deaf: it goes on although it is told that the time is over)
         self.clock, self.n_ctx, self.pace, self.ends, self.notes = clock, n_ctx, pace, ends, notes
         self.args = args or (lambda turn: {"query": f"python test_{turn}.py"})
         self.turn = self.noted = self.most = 0
@@ -1013,12 +1016,12 @@ class Worker:
             on_delta(self.notes, "")
             return said(self.notes, prompt=prompt, completion=30)
         self.turn += 1
-        if extra["tool_choice"] == "none" or texts.TIME_OVER in last or self.ends(self.turn):
+        if extra["tool_choice"] == "none" or (texts.TIME_OVER in last and not self.deaf) or self.ends(self.turn):
             on_delta(f"Answer {self.turn}.", "")
             return said(f"Answer {self.turn}.", prompt=prompt, completion=10)
         on_delta("", "What next? " * 20)
         args = self.args(self.turn)
-        return said(calls=[call("run_command", args)], prompt=prompt, completion=texts.est_tokens(json.dumps(args)) + 60)
+        return said(calls=[call(self.name, args)], prompt=prompt, completion=texts.est_tokens(json.dumps(args)) + 60)
 
     def messages(self, index: int = -1) -> list[dict]:
         return self.requests[index]["messages"]
@@ -1581,3 +1584,68 @@ async def test_several_promises_are_asked_for_one_after_another() -> None:
     assert [m["role"] for m in second["messages"][-5:]] == ["user", "assistant", "tool", "assistant", "user"]
     assert second["messages"][-1]["content"] == "Set the reminder."
     assert second["messages"][-2]["content"] == "I have started the thread and set a reminder."
+
+
+async def test_a_limit_is_kept_and_not_filled() -> None:
+    clock = Clock()
+    # A model that would go on for ever is told to finish in time, and ends at the limit in any case.
+    worker = Worker(clock, 32_768, pace=20.0)
+    tool, plan = _long(work_seconds=600.0, total_seconds=600.0, work_limit=True)
+    result, sink = await run(worker, plan, clock=clock)
+    assert 600 <= clock.now - 1_000.0 <= 700 and result["content"]
+    assert sink.step_events[0]["title"] == "Working for at most 10 minutes"
+    told = [m["content"] for r in worker.requests for m in r["messages"] if texts.TIME_NEARLY_OVER in str(m["content"])]
+    assert told and sink.notices == [texts.NOTICE_TIME_LIMIT.format(minutes=10)]
+    # One that is done early isn't sent back to work.
+    clock = Clock()
+    worker = Worker(clock, 32_768, pace=20.0, ends=lambda turn: turn == 4)
+    tool, plan = _long(work_seconds=600.0, total_seconds=600.0, work_limit=True)
+    result, _ = await run(worker, plan, clock=clock)
+    assert result["content"] == "Answer 4." and len(tool.calls) == 3
+
+
+@pytest.mark.parametrize("night, most", [(7_200.0, 180 + 7_200 + 900), (600.0, 8_100.0), (18_000.0, 180 + 18_000 + 900)])
+async def test_until_six_is_over_soon_after_six_however_late_the_answer_came(night: float, most: float) -> None:
+    clock = Clock()
+
+    async def ask(args: dict, ctx: ToolContext) -> ToolResult:
+        if args["query"].endswith("_3.py"):
+            ctx.update_step(status="waiting", ask="Run it?")
+            clock.now += night
+            await asyncio.sleep(0.01)
+            ctx.update_step(status="running")
+        return ToolResult("fine")
+
+    worker = Worker(clock, 32_768, pace=60.0, deaf=True)
+    tool, plan = _long(work_seconds=7_200.0, total_seconds=8_100.0, work_until=True)
+    tool.results = [ask]
+    await run(worker, plan, clock=clock)
+    assert clock.now - 1_000.0 <= most + 200
+    assert clock.now - 1_000.0 >= min(night, 7_200) and len(tool.calls) > 5  # (there was time to finish)
+
+
+async def test_waiting_for_a_long_program_uses_up_no_steps() -> None:
+    clock = Clock()
+    looks = 0
+
+    def look(args: dict, ctx: ToolContext) -> ToolResult:
+        nonlocal looks
+        looks += 1
+        clock.now += 30.0
+        running = looks < 200
+        return ToolResult("running" if running else "ended", waiting=running, moving=running and looks % 20 == 0)
+
+    programs = Tool("running_programs", look, kind="code")
+    programs.spec = dataclasses.replace(programs.spec, changes_by_itself=True)
+    worker = Worker(clock, 32_768, pace=5.0, ends=lambda turn: looks >= 200, args=lambda turn: {"query": "p1"},
+                    name="running_programs")
+    plan = make_plan(programs, max_rounds=24, shares=100_000, n_ctx=32_768, budget_ctx=32_768, reserve=4_096,
+                     tool_tokens=6_000, per_tool={"running_programs": 10}, total_seconds=8 * 3_600.0, max_seconds=3_600.0)
+    result, sink = await run(worker, plan, clock=clock)
+    assert looks == 200 and sink.notices == [] and result["content"].startswith("Answer ")
+    # A program that says nothing new for an hour doesn't hold the reply for ever.
+    clock, looks = Clock(), -100_000
+    worker = Worker(clock, 32_768, pace=5.0, args=lambda turn: {"query": "p1"}, name="running_programs")
+    programs.results = [lambda args, ctx: (setattr(clock, "now", clock.now + 30.0), ToolResult("running", waiting=True))[1]]
+    result, sink = await run(worker, plan, clock=clock)
+    assert sink.notices == [texts.NOTICE_STALLED.format(minutes=60)] and clock.now - 1_000.0 < 4_200

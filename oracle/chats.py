@@ -43,13 +43,14 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from oracle import artifacts as artifacts_mod
 from oracle import claims
+from oracle.autopilot import sets_limit
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
 from oracle.engines import is_remote
@@ -831,6 +832,13 @@ def _clean_queue(raw: Any) -> list[QueuedMessage]:
         seen.add(qid)
         out.append(clean)
     return out
+
+
+def _waiting_words(chat: Chat) -> list[str]:
+    """What the person wrote while the reply was being written. It is sent when the reply ends, but a limit
+    in it ("stop changing files, ask me first") holds from the next step on (Oracle 3.12)."""
+    return [q["content"] for q in chat.get("queue") or [] if isinstance(q.get("content"), str)
+            and not str(q.get("via") or "").startswith("oracle")]
 
 
 def chat_queue(chat: Chat) -> list[QueuedMessage]:
@@ -2258,6 +2266,15 @@ class ChatStore:
 # ---------------------------------------------------------------------------
 
 
+def _droppable(steps: Sequence[Mapping[str, Any]]) -> int:
+    """The step that goes when there are too many: the oldest that is finished. Of the older half, one that
+    changed a file (it can be undone) or went ahead without asking stays longer than one that only looked."""
+    over = [i for i, old in enumerate(steps) if old.get("status") not in ("running", "waiting")
+            and old.get("tool") != texts.TIME_TOOL]
+    plain = next((i for i in over if i < len(steps) // 2 and not steps[i].get("change") and not steps[i].get("auto")), None)
+    return plain if plain is not None else over[0] if over else 0
+
+
 _RESYNC: Any = object()  # queue marker: "your deltas were dropped, send a fresh snapshot"
 
 
@@ -2390,8 +2407,7 @@ class _Generation:
         else:
             while len(steps) >= MAX_STEPS:
                 # The newest steps are kept: one that isn't shown could ask the person something and wait for ever.
-                oldest = next((i for i, old in enumerate(steps) if old.get("status") not in ("running", "waiting")
-                               and old.get("tool") != texts.TIME_TOOL), 0)
+                oldest = _droppable(steps)
                 del steps[oldest]
                 self.notice(STEPS_DROPPED)
             item["at"] = len(msg.get("reasoning") or "")
@@ -2602,7 +2618,8 @@ class ChatManager:
                  route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None,
                  bring_up: Optional[Callable[[str], Awaitable[None]]] = None,
                  unloads: Optional[Callable[[], int]] = None,
-                 borrows: Optional[Callable[[str], str]] = None):
+                 borrows: Optional[Callable[[str], str]] = None,
+                 on_limit: Optional[Callable[[str], None]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -2647,7 +2664,8 @@ class ChatManager:
         reply another machine writes). ``unloads()``: a number that changes whenever the person
         unloads the model themselves: then a reply doesn't load it again to go on.
 
-        ``borrows(model_id)``: the names of the other machines whose memory that model uses ("": none)."""
+        ``borrows(model_id)``: the names of the other machines whose memory that model uses ("": none).
+        ``on_limit(run_id)``: a message that waits for this reply's end sets a limit ("ask me first")."""
         self._bring_up = bring_up
         self._unloads = unloads
         self._borrows = borrows
@@ -2668,6 +2686,7 @@ class ChatManager:
         self._on_done = on_done
         self._on_asking = on_asking  # (chat id, waits for an answer, somebody follows the reply)
         self._council = council
+        self._on_limit = on_limit
         self._on_feedback = on_feedback  # (chat_id, "a thumbs down (Too long)"): the person rated a reply
         self._gens: dict[str, _Generation] = {}
         self._speeds: dict[str, float] = {}  # model id -> tokens a second of its latest reply (Oracle 2.7.1)
@@ -3243,6 +3262,7 @@ class ChatManager:
         """Store a chat's new queue (the chat is attached) and tell its readers; on a disk error
         the old queue stays and UserError is raised."""
         old = chat.get("queue")
+        before = _waiting_words(chat)
         if queue:
             chat["queue"] = queue
         else:
@@ -3256,6 +3276,10 @@ class ChatManager:
                 chat["queue"] = old
             raise _disk_error("save this chat", exc) from exc
         self._tell_queue(chat)
+        gen = self._gens.get(chat["id"])
+        if gen is not None and self._on_limit is not None \
+                and sets_limit(words for words in _waiting_words(chat) if words not in before):
+            self._on_limit(gen.run_id)
 
     def _tell_queue(self, chat: Chat) -> None:
         gen = self._gens.get(chat["id"])
@@ -3850,7 +3874,7 @@ class ChatManager:
                 chat_id=gen.chat_id, message_id=msg["id"], run_id=gen.run_id, from_pc=gen.from_pc,
                 model_id=model_id, n_ctx=plan.n_ctx, budget_chars=budget_chars, more_room=more_room,
                 user_texts=[m["content"] for m in earlier
-                            if m.get("role") == "user" and isinstance(m.get("content"), str)],
+                            if m.get("role") == "user" and isinstance(m.get("content"), str)] + _waiting_words(gen.chat),
                 reply_sources=copy.deepcopy(msg.get("sources") or []),
                 earlier_sources=[copy.deepcopy(m["sources"]) for m in reversed(earlier)
                                  if m.get("role") == "assistant" and m.get("sources")],
