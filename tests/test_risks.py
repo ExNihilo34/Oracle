@@ -1222,3 +1222,8 @@ def test_a_shortcut_is_judged_by_its_target(tmp_path, monkeypatch):
                                       (Shortcut(target, "--run x"), [target], "hidden"), (None, [target], "hidden")):
         monkeypatch.setattr(r, "read_shortcut", lambda _data, shortcut=shortcut: shortcut)
         assert r.under_pointer("Notepad", (link,), installed=installed) == risk
+
+
+def test_a_person_s_own_folder_is_not_the_systems():
+    assert not "/System/Volumes/Data/Users/x/Desktop/Loose.app".startswith(r._app_folders())
+    assert "/System/Cryptexes/App/System/Applications/Safari.app".startswith(r._app_folders())
