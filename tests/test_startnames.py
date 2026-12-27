@@ -62,7 +62,17 @@ Start-Process cmd -ArgumentList "/c start larkapp"
 Start-Process powershell -ArgumentList "-File", "larkapp.ps1"
 (New-Object -ComObject WScript.Shell).Run("larkapp")
 Start-Service larkapp
-try { larkapp } catch { Write-Host "no" }""",
+try { larkapp } catch { Write-Host "no" }
+& (Join-Path $PSScriptRoot "larkapp.exe")
+& (Join-Path -Path "C:\Tools" -ChildPath 'larkapp.exe') --x
+Start-Process (Join-Path $env:ProgramFiles "LarkApp\go.exe")
+Start-Process -FilePath (Join-Path $d larkapp.exe) -WindowStyle Hidden
+$p = Join-Path $env:ProgramFiles "LarkApp\go.exe"⏎Start-Process $p
+$p = Join-Path (Join-Path "C:\Tools" "LarkApp") "go.exe"⏎& $p
+$d = "C:\LarkApp"⏎$p = Join-Path $d "go.exe"⏎& "$p" --x
+$p = Join-Path (Split-Path $PSCommandPath) "larkapp.ps1"⏎. $p
+Start-Process ([IO.Path]::Combine("C:\Tools", "larkapp.exe"))
+$p = [System.IO.Path]::Combine($d, "larkapp.exe")⏎& $p""",
     ".sh": r"""open -a LarkApp
 open -a "Lark Desk"
 open /Applications/LarkApp.app
@@ -94,7 +104,30 @@ docker start larkapp
 systemctl --user start larkapp
 case "$1" in⏎  go) larkapp ;;⏎esac
 eval "larkapp"
-echo it\'s fine⏎larkapp""",
+echo it\'s fine⏎larkapp
+tmux new-session -d -s work larkapp
+tmux new -d larkapp
+tmux new-session -d -s work 'larkapp --x'
+tmux -L sock new-window -n one "cd /x && larkapp"
+tmux send-keys -t work "larkapp --x" Enter
+tmux send-keys -t work larkapp Enter
+tmux new -d -s work \; send-keys 'larkapp' C-m
+tmux split-window -h larkapp
+tmux split-window -v -l 20 larkapp
+tmux popup -w 80% -h 50% larkapp
+tmux run-shell -b larkapp
+screen -dmS work larkapp
+screen -d -m larkapp --x
+screen -S work -dm bash -c "larkapp --x"
+screen -S work -X stuff "larkapp\n"
+/opt/My\ Tools/larkapp --x
+open /Applications/My\ Tools/LarkApp.app
+open -a Lark\ Desk
+open -a /Applications/Lark\ Desk.app
+nohup /opt/My\ Tools\ \(new\)/larkapp &
+APP=/opt/My\ Tools/larkapp⏎"$APP" --x
+bash -c 'open -a Lark\ Desk'
+python3 /opt/My\ Tools/larkapp.py""",
     ".py": r"""import os⏎os.system('start larkapp')
 import os⏎os.startfile("larkapp")
 import subprocess⏎subprocess.run(["larkapp"])
@@ -121,7 +154,10 @@ import os⏎os.execvp("larkapp", ["larkapp"])
 import os⏎os.spawnl(os.P_NOWAIT, "/bin/larkapp", "larkapp")
 import asyncio⏎async def m():⏎    await asyncio.create_subprocess_exec("larkapp", "--x")
 import subprocess⏎subprocess.run(["powershell", "-Command", "Start-Process larkapp"])
-import runpy⏎runpy.run_module("larkapp")""",
+import runpy⏎runpy.run_module("larkapp")
+import os⏎os.system("open -a Lark\\ Desk")
+import subprocess⏎subprocess.run(["tmux", "new", "-d", "-s", "work", "larkapp --x"])
+import subprocess⏎subprocess.run(["screen", "-dmS", "work", "larkapp"])""",
     ".js": r"""const { exec } = require("child_process");⏎exec("start larkapp");
 require("child_process").spawn("larkapp", ["--x"]);
 const cp = require("child_process");⏎cp.spawn("open", ["-a", "LarkApp"]);
@@ -177,7 +213,14 @@ $x.Contains("larkapp")
 $text = @"⏎start larkapp⏎"@⏎Write-Host $text
 param([string]$App = "larkapp")⏎Write-Host $App
 Test-Path "C:\larkapp.exe"
-[Environment]::SetEnvironmentVariable("APP", "larkapp")""",
+[Environment]::SetEnvironmentVariable("APP", "larkapp")
+Get-Content (Join-Path D:\larkhome "log.txt")
+$p = Join-Path "D:\larkhome" "log.txt"⏎Get-Content $p
+Test-Path (Join-Path $d "larkapp.exe")
+$p = Join-Path $d "larkapp.exe"⏎if (Test-Path $p) { Write-Host "there" }
+Start-Process (Join-Path "D:\larkhome" "report.pdf")
+Write-Host "Join-Path x larkapp"
+$x = [IO.Path]::Combine("D:\larkhome", "a.txt")⏎Remove-Item $x""",
     ".sh": r"""# open -a LarkApp
 #!/bin/sh⏎# larkapp⏎echo hi  # ; larkapp
 echo "Starting larkapp"
@@ -209,7 +252,23 @@ curl https://example.com/larkapp
 awk '/larkapp/ { print $1; }' log.txt
 find . -name larkapp
 find . -name larkapp -exec cat {} \;
-read -p "larkapp? " x""",
+read -p "larkapp? " x
+tmux new-session -d -s larkapp
+tmux new-session -d -s larkapp 'echo hi'
+tmux attach -t larkapp
+tmux kill-session -t larkapp
+tmux has-session -t larkapp 2>/dev/null || echo no
+tmux send-keys -t larkapp "ls -la" Enter
+tmux new -d -s one "echo larkapp"
+screen -r larkapp
+screen -ls | grep larkapp
+screen -dmS larkapp sleep 5
+screen -S larkapp -X quit
+cat /opt/My\ Tools/larkapp/log.txt
+cd /opt/My\ Tools/larkapp && ls
+echo Lark\ Desk
+open /Users/x/My\ Files/larkapp.pdf
+git commit -m Fix\ larkapp""",
     ".py": r"""# os.system('start larkapp')⏎print(1)
 print("starting larkapp")
 "\"\"\"start larkapp\"\"\""
@@ -288,7 +347,7 @@ def test_everyday_commands_and_scripts_name_only_programs():
 
 @pytest.mark.parametrize("kind", [".sh", ".ps1", ".bat", ".py", ".js", ".vbs", ".ahk", ".applescript", ".rb"])
 def test_long_scripts_are_read_quickly(kind):
-    for piece in ("larkapp ", "a=(", "for x in ", "case x in ", "'", '"', "`", "$(", "\\", "# ", "/*", "\n", "$a", "a(", "%a%", "x = 'larkapp'\n", "({[", "tell app ", "^"):
+    for piece in ("larkapp ", "a=(", "for x in ", "case x in ", "'", '"', "`", "$(", "\\", "# ", "/*", "\n", "$a", "a(", "%a%", "x = 'larkapp'\n", "({[", "tell app ", "^", "Join-Path a ", "(Join-Path ", "a\\ ", "tmux new ", "sudo "):
         for text in (piece * (200_000 // len(piece)), (piece + "\n") * (100_000 // (len(piece) + 1))):
             began = time.monotonic()
             with contextlib.suppress(TimeoutError):  # (then Oracle asks)

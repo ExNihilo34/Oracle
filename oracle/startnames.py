@@ -34,6 +34,7 @@ _Word = tuple[str, bool]  # (the word, was it in quotes?)
 # As ``starts._TOKEN``, for texts of any length: the rest of a long text must not become commands.
 _TOKEN = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'|([\n;|&(){}])|([^\s\"'|;&<>(){},]+)")
 _BREAK = "\x02"  # a new line inside quotes
+_SPACE = "\x01"  # an escaped space, or another escaped sign, in a word
 
 # Opening one of these shows it in the program for it.
 _DOCUMENTS = frozenset({
@@ -48,19 +49,31 @@ _WRAPPERS = frozenset({
     "sudo", "doas", "nice", "ionice", "renice", "timeout", "gtimeout", "env", "nohup", "setsid", "stdbuf", "caffeinate", "watch", "taskset",
     "xargs", "parallel", "time", "exec", "command", "builtin", "call", "then", "do", "else", "elif", "if", "while", "until", "not", "!",
     "try", "finally", "catch", "winpty", "conhost", "wt", "wsl", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "msiexec", "arch",
-    "chrt", "unbuffer", "script", "psexec", "strace", "gdb", "screen", "tmux", "uvx", "npx", "bunx", "pipx", "&", ".", "source", "@call"})
+    "chrt", "unbuffer", "script", "psexec", "strace", "gdb", "uvx", "npx", "bunx", "pipx", "&", ".", "source", "@call"})
 _TAKES = re.compile(r"^(?:-[ugnIPLskhpdCt]|-(?:n|S)|--(?:user|signal|adjustment|max-args|chdir)|/(?:user|i|package))$", re.I)
 _RUN_WORD = {  # program -> the words after which it names another one
     "uv": ("run",), "poetry": ("run",), "pdm": ("run",), "hatch": ("run",), "rye": ("run",), "pipenv": ("run",), "conda": ("run",),
     "pipx": ("run",), "docker": ("run", "start", "restart", "exec", "up"), "podman": ("run", "start", "restart", "exec", "up"),
     "docker-compose": ("up", "start", "restart", "run", "exec"), "brew": ("start", "restart", "run"), "flatpak": ("run",), "snap": ("run",),
-    "tmux": ("new", "new-session", "new-window"), "dotnet": ("run", "exec"), "pm2": ("start", "restart")}
+    "dotnet": ("run", "exec"), "pm2": ("start", "restart")}
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
 _INTERPRETERS = re.compile(r"^(?:python[\d.]*w?|pyw?|pypy3?|ipython3?|node|deno|bun|tsx|ts-node|nodemon|electron|ruby|perl|php|lua|java|javaw|dotnet|"
                            r"rscript|julia|osascript|autohotkey(?:32|64)?|(?:ba|z|da|k|fi)?sh)$", re.I)
 _STARTS_IT = frozenset({"start-process", "saps", "start", "invoke-item", "ii", "start-job"})
 _VALUED = re.compile(r"^-(?:workingdirectory|wo\w*|windowstyle|wi\w*|verb|verb|credential|cr\w*|redirect\w*|r\w+|name|executionpolicy|ep?|ex\w*|version|psconsolefile|"
                      r"inputformat|outputformat|configurationname|custompipename|settingsfile)$", re.I)
+
+# Terminals in a terminal: ``tmux new -d -s name 'example'``, ``screen -dmS name example``.
+_TMUX = frozenset({"new", "new-session", "neww", "new-window", "splitw", "split-window", "respawnp", "respawn-pane", "respawnw", "respawn-window",
+                   "send", "send-keys", "run", "run-shell", "popup", "display-popup", "displayp", "pipe-pane", "pipep", "if-shell", "if"})
+_TMUX_ONLY = _TMUX - {"new", "send", "run", "popup", "if"}  # (they say it by themselves: tmux new -d \\; send-keys example Enter)
+_TMUX_VALUE = re.compile(r"^-\w*[sntxyceFTN]$")
+_SCREEN_VALUE = re.compile(r"^-(?:[a-zA-Z]*S|[cehpstT])$")
+
+# ``Join-Path $folder "example.exe"``, and what else puts a path together in PowerShell.
+_PS_WORD = r"(?:\"[^\"\n]*\"|'[^'\n]*'|\((?!\s*(?:Join-Path|\[))[^()\n]*\)|[^\s()|;,\"']+)"
+_JOIN_PATH = re.compile(r"(?P<open>\(\s*)?(?<![\w-])Join-Path(?P<words>(?:[ \t]+(?:-(?:Path|ChildPath|AdditionalChildPath)[ \t]+)?" + _PS_WORD + r"(?:[ \t]*,[ \t]*" + _PS_WORD +
+                        r"){0,5}){1,6})[ \t]*(?P<close>\))?|(?P<around>(?<=\s)\(\s*)?\[(?:System\.)?IO\.Path\]::Combine\((?P<list>[^()\n]*)\)(?P<end>\s*\))?", re.I)
 
 _LOOP = re.compile(r"\bfor(?:each)?\s+(?:/[a-z]\s+(?:\"[^\"\n]*\"\s+)?)?(?P<sh>[A-Za-z_]\w*)\s+in\s+(?P<items>[^\n;]*)|"
                    r"\bfor\s+(?:/[a-z]\s+)?%%?~?(?P<bat>\w)\s+in\s*\((?P<list>[^)\n]*)\)|"
@@ -102,7 +115,7 @@ def names(text: str, kind: str) -> list[str]:
         pass
     finally:
         _late.reset(late)
-    return [name for name in dict.fromkeys(out) if name and not _NO_START.match(name) and starts._ending(name) not in _DOCUMENTS]
+    return [name for name in dict.fromkeys(name.replace(_SPACE, " ") for name in out) if name and not _NO_START.match(name) and starts._ending(name) not in _DOCUMENTS]
 
 
 def _names(text: str, kind: str, depth: int) -> Iterator[str]:
@@ -126,6 +139,11 @@ def _names(text: str, kind: str, depth: int) -> Iterator[str]:
 def _cleaned(text: str, kind: str) -> str:
     """Without comments and without the texts of files it writes; a text over several lines is one word."""
     def sign(found: re.Match[str]) -> str:
+        at = found.start()
+        if kind not in (".ps1", ".psm1") and re.match(r"\\[ ()&;|'\"]", found.group()) and at and not text[at - 1].isspace():
+            word = re.split(r"\s", text[max(0, at - 300):at])[-1]
+            if kind or found.group() != "\\ " or "\\" not in word:  # (C:\\tools\\ is a folder, in a line for any system)
+                return _SPACE
         return "" if found.group("c") else found.group().replace("\n", _BREAK)
 
     text = text.replace("\r\n", "\n")
@@ -137,11 +155,20 @@ def _cleaned(text: str, kind: str) -> str:
     return _CASE.sub(lambda m: m.group("before") + " ; ", re.sub(r"\\\n", " ", _SH_SIGNS.sub(sign, text)))
 
 
+def _path_put_together(found: re.Match[str]) -> str:
+    if bool(found.group("open")) > bool(found.group("close")) or bool(found.group("around")) > bool(found.group("end")):
+        return found.group()
+    words = re.findall(_PS_WORD, found.group("words") or found.group("list") or "")
+    parts = ["_" if word.startswith("(") else word.strip("\"'") for word in words if not re.match(r"^-\w+$", word)]
+    return '"' + "\\".join(part.rstrip("\\/") for part in parts if part) + '"' + ("" if found.group("open") or found.group("around") else found.group("close") or found.group("end") or "")
+
+
 class _Shell:
     """One shell script: its variables, and the functions that it makes itself."""
 
     def __init__(self, text: str, kind: str, depth: int) -> None:
         self.kind, self.depth = kind, depth
+        self.nested = 0  # commands in the command that is read now
         self.power = kind in (".ps1", ".psm1")
         self.values: dict[str, list[str]] = {}
         self.own = {(m.group("ps") or m.group("sh")).lower() for m in _MADE.finditer(text)}
@@ -193,6 +220,12 @@ class _Shell:
 
     def command(self, words: list[_Word], started: bool = False) -> Iterator[str]:
         """What one command starts. ``started``: a word before it says that this is started."""
+        if self.nested < 20:  # (sudo nice env ...)
+            self.nested += 1
+            yield from self.one(words, started)
+            self.nested -= 1
+
+    def one(self, words: list[_Word], started: bool) -> Iterator[str]:
         while words and (re.match(r"^\$?[\w:]+\+?=", words[0][0]) and not words[0][1] or words[0][0] in ("@", "=")):
             words = words[1:]
         if not words:
@@ -239,6 +272,13 @@ class _Shell:
             yield word
             yield from self.interpreter(head, after)
             yield from self.runner(head, after)
+        elif head == "tmux":
+            at = next((i for i, (w, _q) in enumerate(after) if w in _TMUX), None)
+            yield from self.tab(after[at + 1:], _TMUX_VALUE) if at is not None else ()
+        elif head in _TMUX_ONLY:
+            yield from self.tab(after, _TMUX_VALUE)
+        elif head == "screen":
+            yield from self.tab(after, _SCREEN_VALUE)
         elif head in _RUN_WORD:
             yield from self.runner(head, after)
         elif head in _WRAPPERS:
@@ -268,6 +308,25 @@ class _Shell:
             else:
                 yield from self.rest(after[i:])
                 return
+
+    def tab(self, after: Sequence[_Word], takes: re.Pattern[str]) -> Iterator[str]:
+        """What a new window of ``tmux`` or ``screen`` runs, or what is typed into one."""
+        at = 0
+        while at < len(after) and not after[at][1] and after[at][0].startswith("-"):
+            if takes is _SCREEN_VALUE and re.match(r"^-\w*(?:[rx]|ls|list|wipe)$", after[at][0]):  # (goes back to one that runs)
+                return
+            if after[at][0] == "-X":
+                at += 1 + (at + 1 < len(after) and after[at + 1][0] in ("stuff", "screen", "exec"))
+                break
+            at += 2 if takes.match(after[at][0]) else 1
+            while at < len(after) and re.fullmatch(r"\d+%?", after[at][0]):  # (a size)
+                at += 1
+        words = [((word if not quoted else re.sub(r"(?:\\n|\\r|\^M|\$)+$", "", word)), quoted) for word, quoted in after[at:]]
+        for word, quoted in words:
+            if quoted and re.search(r"\s", word):
+                yield from self.line(word)
+        if words:
+            yield from self.command([(words[0][0], False), *words[1:]], True) if not re.search(r"\s", words[0][0]) else ()
 
     def runner(self, head: str, after: Sequence[_Word]) -> Iterator[str]:
         """``uv run example``, ``docker start example``."""
@@ -384,7 +443,7 @@ def _as_name(text: str) -> str:
 
 
 def _words(text: str) -> list[_Word]:
-    return [(a or b or word, not word) for a, b, _stop, word in _TOKEN.findall(text) if a or b or word]
+    return [((a or b or word).replace(_SPACE, " "), not word) for a, b, _stop, word in _TOKEN.findall(text) if a or b or word]
 
 
 def _parts(text: str) -> Iterator[list[_Word]]:
@@ -394,12 +453,17 @@ def _parts(text: str) -> Iterator[list[_Word]]:
             yield part
             part = [("&", False)] if stop == "&" else []  # (PowerShell's "& 'example.exe'")
         elif a or b or word:
-            part.append((a or b or word, not word))
+            part.append(((a or b or word).replace(_SPACE, " "), not word))
     yield part
 
 
 def _shell(text: str, kind: str, depth: int) -> Iterator[str]:
     raw = "\n".join(row for row in _cleaned(text, kind).split("\n") if row and not row.isspace())
+    if kind in (".ps1", ".psm1", ""):
+        for _ in range(4):  # (one in another)
+            put, raw = raw, _JOIN_PATH.sub(_path_put_together, raw)
+            if put == raw:
+                break
     text = starts._plain_signs(raw)
     text = starts._TIMED.sub("", starts._REDIRECT_FIRST.sub(r"\1", starts._SHELL_PATH.sub(r"\2", text)))
     text = starts._CMD_IF.sub("; ", starts._CMD_GLUED.sub(r"\1 \2 /\3 ", text))
