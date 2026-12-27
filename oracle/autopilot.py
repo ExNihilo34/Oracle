@@ -61,9 +61,10 @@ class Autopilot:
         """The person's own list, for ``oracle.risks``."""
         return risks.listed_words(self.always_ask())
 
-    def judge(self, risk: str, said: Iterable[str] = ()) -> Verdict:
+    def judge(self, risk: str, said: Iterable[str] = (), *, looks: bool = False) -> Verdict:
         """May an action with this risk (``oracle.risks``; "" for an ordinary one) go ahead without
-        the person? ``said``: what the person wrote in the chat."""
+        the person? ``said``: what the person wrote in the chat. ``looks``: it only shows something,
+        which no "don't change anything" is about."""
         mode = self.mode()
         if risk in risks.ALWAYS or (risk and mode != "bypass"):
             return Verdict(False, risks.WHY.get(risk, risks.UNKNOWN))
@@ -71,7 +72,7 @@ class Autopilot:
             return YES
         if mode != "auto":
             return Verdict(False)
-        return Verdict(False, WHY_LIMIT) if sets_limit(said) else YES
+        return Verdict(False, WHY_LIMIT) if not looks and sets_limit(said) else YES
 
     def status(self) -> dict:
         """``Status.approvals`` and the answer of PUT /api/approvals. An app from before 3.8 reads

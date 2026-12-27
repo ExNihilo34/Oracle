@@ -26,6 +26,7 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from oracle import starts
 
@@ -133,14 +134,85 @@ _ABOUT = re.compile(
     r"funds?|money|cash|deposits?|exchanges?|markets?|strateg(?:y|ies)|equity|bets?|stakes?|amounts?)(?![a-z])", re.I)
 
 
-def _money_in_program(text: str) -> tuple[bool, bool]:
-    """Is a program about money? (for sure, by a word that others have, too)"""
-    loose = False
-    for found in _MONEY.finditer(text):
-        if not _LOOSE.fullmatch(found.group()):
-            return True, True
-        loose = True
-    return _names_a_broker(text), loose
+# Words for a subject. A game has a trader and an article a cryptocurrency; what really trades also goes
+# online and signs in there. (Oracle 3.11.1: before, any program with one of these words was asked about.)
+_TOPIC = re.compile(r"trading|traders?|trades?|crypto.*|paypal|venmo|zelle|stripe|kraken|(?:daily|monthly|trade|spending)?[_ -]?budget.*|"
+                    r"leverage.*", re.I | re.S)
+# Names of brokers and exchanges: a program that can only calculate and write files may write about them.
+_BRAND = re.compile(r"robinhood|coinbase|binance|bitstamp|kucoin|bybit|kalshi|polymarket|e[*-]?trade|schwab|ibkr|interactive ?brokers|"
+                    r"webull|tradestation|metatrader\d?|oanda|brokerages?", re.I)
+_ONLINE = re.compile(
+    r"\b(?:requests|httpx|aiohttp|urllib3?|websockets?|socketio|socket|axios|undici|grpc|signalr)\b|\bhttp\.client\b|\bfetch\s*\(|"
+    r"\bXMLHttpRequest\b|\bHttpClient\b|\bWebClient\b|\breqwest\b|\bnet/http\b|\bhttps?\.(?:request|get)\b|\b(?:curl|wget|iwr|irm|"
+    r"invoke-webrequest|invoke-restmethod)\b", re.I)
+_SIGNS_IN = re.compile(
+    r"api[_-]?(?:key|secret|token)|(?:private|secret|access)[_-]?key|access[_-]?token|refresh[_-]?token|\bbearer\b|\bhmac\b|\bauthorization\b|"
+    r"\boauth\d?\b|\bpass(?:word|phrase)\b|\bcredentials?\b|\blog_?in\s*\(", re.I)
+
+
+@dataclass
+class _Signs:
+    """What the texts that run together say about money. One that is sure is enough; the others
+    need each other, and they may stand in different files."""
+
+    control: bool = False  # orders, limits, live mode, sending money
+    brand: bool = False  # a broker, an exchange
+    loose: bool = False
+    about: bool = False
+    topic: bool = False
+    online: bool = False
+    signs_in: bool = False
+
+    def read(self, text: str) -> None:
+        for found in _MONEY.finditer(text):
+            word = found.group()
+            if _LOOSE.fullmatch(word):
+                self.loose = True
+            elif _TOPIC.fullmatch(word):
+                self.topic = True
+            elif _BRAND.fullmatch(word):
+                self.brand = True
+            else:
+                self.control = True
+                return
+        self.brand = self.brand or _names_a_broker(text)
+        self.about = self.about or bool(_ABOUT.search(text))
+        self.online = self.online or bool(_ONLINE.search(text))
+        self.signs_in = self.signs_in or bool(_SIGNS_IN.search(text))
+
+    @property
+    def sure(self) -> bool:
+        return self.control or self.brand
+
+    @property
+    def together(self) -> bool:
+        return self.loose and self.about or self.topic and self.online and self.signs_in
+
+
+def _signs(text: str) -> _Signs:
+    signs = _Signs()
+    signs.read(text)
+    return signs
+
+
+def _money_in_code(code: str) -> tuple[bool, _Signs]:
+    """Is a program that is about to run about trading or money? And what it says, for ``_scripts``."""
+    signs = _signs(code)
+    if signs.control or signs.together:
+        return True, signs
+    if not (signs.brand or signs.topic):
+        return False, signs
+    if signs.brand and not starts.only_writes(code):
+        return True, signs
+    # What it starts, loads or sets by a name that says so ("python trading_bot.py", ``import trader``).
+    named = [name for pair in starts._IMPORT.findall(code) for name in pair if name]
+    runs = bool(starts._STARTERS.search(code) or starts._LOADERS.search(code))
+    for text in starts.strings(code):
+        ending = os.path.splitext(text.strip())[1].lower()
+        if ending in starts.SETTINGS or ending == ".env" or ending in starts.SCRIPTS | starts.OPAQUE and runs or \
+                runs and (starts._RUN.search(text) or len(text) < 100):
+            named.append(text)
+    return any(is_money(text) for text in named), signs
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +221,7 @@ def _money_in_program(text: str) -> tuple[bool, bool]:
 
 # Text for people: what it says about trading changes nothing. In any other file it may be a setting.
 _PROSE = frozenset({".md", ".txt", ".rst", ".csv", ".tsv", ".html", ".htm", ".rtf", ".tex", ".srt", ".vtt", ".log"})
+_LOOKS = frozenset({".css", ".scss", ".sass", ".less", ".svg", ".vue", ".svelte", ".astro", ".glsl", ".gd", ".tscn"})  # (how something looks)
 _SECRET_FILE = re.compile(
     r"^(?:\.env(?:\.(?!example|sample|template).*)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)|"
     r"authorized_keys|known_hosts|credentials?(?:\.\w+)?|secrets?(?:\.\w+)?|.*\.(?:pem|pfx|p12|key|kdbx?|keychain(?:-db)?))$", re.I)
@@ -166,10 +239,15 @@ def folder(tool: str, paths: Sequence[str], *, whole_folder: bool = False, chang
     split = [[part for part in str(path).replace("\\", "/").split("/") if part] for path in paths]
     if any(not parts or ".." in parts for parts in split):
         return "unknown"
-    if any(is_money(str(path).replace("_", " ")) or is_money(str(path)) for path in paths):
-        return "money"
+    code = tool in ("write_file", "edit_file") and os.path.splitext(split[-1][-1])[1].lower() in starts.SCRIPTS | starts._CODE | _LOOKS | _PROSE
+    for path in paths:
+        for words in (str(path), str(path).replace("_", " ")):
+            if _signs(words).sure if code else is_money(words):
+                return "money"
     if tool in ("write_file", "edit_file") and os.path.splitext(split[-1][-1])[1].lower() not in _PROSE:
-        if is_money(changed):
+        # (Code that has a trader or a budget in it changes no trade: starting it is asked about.)
+        signs, sets = _signs(changed), os.path.splitext(split[-1][-1])[1].lower() not in starts.SCRIPTS | starts._CODE | _LOOKS
+        if signs.sure or signs.together or (sets and is_money(changed)):
             return "money"
         if is_listed([changed], listed):
             return "listed"
@@ -210,6 +288,10 @@ _PLACES = (r"(?:\\startup\\|\\startup[\"']?(?=\s|$)|launchagents|launchdaemons|[
 _LOCAL = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?=[:/\s\"']|$)", re.I)
 _URL = re.compile(r"https?://([^\s\"'/]+)", re.I)
 
+# (``curl ... | python -m json.tool``, ``| python -c "import json ..."``: what comes in is data there, no program.)
+_READS_DATA = (r"(?!(?<=[n\d.])\s+(?:-m\s+json\.tool\b|-c\s(?![^\n]*\b(?:exec|eval|compile|system|popen|subprocess|pickle|marshal|runpy|"
+               r"importlib|__import__|getattr|pty)\b)))")
+
 _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
     ("secret", (
         re.compile(r"\.ssh\b|\bid_(?:rsa|dsa|ecdsa|ed25519)\b|(?<![\w.])\.env(?!\w|\.(?:example|sample|template)|\s*[\[(.=])\b|\.aws\b|\.gnupg\b|\.netrc\b|"
@@ -223,7 +305,7 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
     ("fetched", (
         re.compile(r"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloaddata)\b[^\n]*\|\s*"
                    r"(?:sudo\s+)?(?:\S*/)?(?:(?:ba|z|da|k)?sh|python[\d.]*|node|perl|ruby|php|iex|invoke-expression|pwsh|"
-                   r"powershell|cmd)\b", re.I),
+                   r"powershell|cmd)\b" + _READS_DATA, re.I),
         re.compile(r"\b(?:(?:ba|z|da|k)?sh|source|eval)\s+(?:-c\s+)?[\"']?(?:<|\$)\(\s*(?:curl|wget)\b", re.I),
         re.compile(r"\b(?:iex|invoke-expression)\b[^\n]*(?:downloadstring|\biwr\b|\birm\b|invoke-webrequest|invoke-restmethod|"
                    r"https?:)", re.I),
@@ -294,7 +376,7 @@ _RULES: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = (
         re.compile(_AT + r"(?:ssh|psexec(?:64)?|winrs|mosh|enter-pssession|new-pssession)" + _END, re.I),
         re.compile(r"\binvoke-command\b[^\n]*-computername", re.I))),
     ("oracle", (
-        re.compile(r"/api/(?:approvals|settings)\b|\bapprovalmode\b|\balwaysask\b|\boracle[/\\][^\n\"']*config\.json|:8484\b|"
+        re.compile(r"/api/(?:approvals|settings)\b|\bapprovalmode\b|\balwaysask\b|\boracle[/\\][^\n\"']*config\.json|:8484\b(?!/v1/)|"
                    r"[/\\]oracle(?:\.exe)?[\"']?\s+--\w", re.I),)),
     ("controls", (
         re.compile(r"\b(?:xdotool|ydotool|cliclick|autohotkey\w*|sendkeys|pyautogui|pynput|sendinput|nircmd)\b", re.I),)),
@@ -332,6 +414,12 @@ _REBUILT = re.compile(r"\b(?:rm|rimraf)\s+(?:-\w+\s+)*(?:[\"']?(?:\./)?(?:node_m
 # Commands of git that only show something, as those in ``starts.LOOKS`` do. A line of nothing but these is
 # ordinary wherever it runs.
 _GIT_LOOKS = frozenset({"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog"})
+
+
+def only_looks(command: str) -> bool:
+    """Does a command only show something, here or on another computer?"""
+    rest = starts.only_looks_there(command)
+    return _only_looks(command if rest is None else rest)
 
 
 def _only_looks(command: str) -> bool:
@@ -385,6 +473,8 @@ def _shell(text: str) -> str:
     # A caret, a backtick or quotes in the middle of a word are ways to write the same command.
     plain = re.sub(r"(?<=\w)(?:[\^`]|\"\"|'')(?=\w)", "", text)
     for risk, patterns in _RULES:
+        if risk == "remote" and (rest := starts.only_looks_there(text)) is not None:
+            text = plain = rest
         if any(p.search(text) or p.search(plain) for p in patterns):
             return risk
         if risk == "fetched" and _runs_a_download(text):
@@ -412,18 +502,18 @@ def _inline(text: str) -> list[str]:
         [code for pattern in (_HEREDOC, _HERE_STRING) for _mark, code in pattern.findall(text)]
 
 
-def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False) -> str:
+def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False, signs: _Signs | None = None) -> str:
     """The risk of what ``text`` starts (``oracle.starts``). A script it names counts in full; what
     that one imports, settings, and what lies with a program that can't be read, only for money and
-    the person's list (nearly every program deletes a file)."""
+    the person's list (nearly every program deletes a file). ``signs``: what the text itself says."""
     risk, hidden, here = "", False, os.path.abspath(folder_ or ".")
-    loose = about = False  # (a word that needs another one: the two may stand in different files)
+    signs = signs or _Signs()
     for found in starts.walk(text, folder_, python=python, names=_BROKERS):
         if found.hidden:
             hidden = True
             continue
         name = found.path.name
-        about = about or bool(_ABOUT.search(found.text) or _ABOUT.search(name))
+        signs.about = signs.about or bool(_ABOUT.search(name))
         if found.near:  # (it is only in the same project: a word in it proves nothing, a broker does)
             if _names_a_broker(found.text) or _names_a_broker(name):
                 return "money"
@@ -432,10 +522,11 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
         where = os.path.relpath(found.path, here) if found.path.is_relative_to(here) else str(found.path)
         if is_listed([where, found.text] if found.path.suffix.lower() in starts.LINKS else [where], listed):
             return "listed"
-        sure, maybe = _money_in_program(found.text)
-        loose = loose or maybe
-        if sure or is_money(where) or is_money(where.replace("_", " ")):
+        one = _signs(found.text)
+        # (Of a file that is only imported or lies beside, "trader.py" is a subject. What is started is named after what it does.)
+        if one.sure or any(is_money(words) if found.full else _signs(words).sure for words in (where, where.replace("_", " "))):
             return "money"
+        signs.read(found.text)
         if not found.full or risk:
             continue
         ending = found.path.suffix.lower()
@@ -445,9 +536,20 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             risk = _shell(found.text)
         elif ending in starts.OTHER:
             risk = "delete" if _NODE_RISK.search(found.text) else "sends" if _js_sends(found.text) else ""
-    if loose and (about or _ABOUT.search(text) or _ABOUT.search(here)):
+    signs.about = signs.about or bool(_ABOUT.search(text) or _ABOUT.search(here))
+    if signs.together:
         return "money"
     return "hidden" if hidden else risk
+
+
+def _money_in_line(text: str) -> bool:
+    """Is a command about trading or money? What it says in a commit's message starts nothing, and a
+    file that it writes and a program inside it are looked at as what they are."""
+    line, written = starts._without_files(starts.MESSAGE.sub(r"\1''", text))
+    for code in _inline(text):
+        line = line.replace(code, " ").replace(code.replace('"', '\\"'), " ")
+    signs = [_signs(body) for _name, body in written if body not in _inline(text)]
+    return is_money(line) or any(one.sure or one.together for one in signs)
 
 
 def command(text: str, folder_: str = "", *, listed: Sequence[str] = (), read: bool = True) -> str:
@@ -457,7 +559,7 @@ def command(text: str, folder_: str = "", *, listed: Sequence[str] = (), read: b
         return "secret" if any(p.search(text) for p in _RULES[0][1]) else ""
     if is_listed([text, folder_], listed):
         return "listed"
-    if is_money(text) or is_money(folder_):
+    if _money_in_line(text) or is_money(folder_):
         return "money"
     inside = ""
     for code in _inline(text):
@@ -561,7 +663,8 @@ def _python(code: str) -> str:
         if pattern.search(code):
             return risk
     for found in _POSTS.finditer(code):
-        if not _LOCAL.search(found.group(1) or ""):
+        # (The address may stand in a line of its own.)
+        if not _LOCAL.search(found.group(1) or "") and not (_URL.search(code) and _stays_here(code)):
             return "sends"
     if _own_library_sends(code):
         return "sends"
@@ -577,9 +680,10 @@ def program(code: str, folder_: str = "", *, listed: Sequence[str] = (), read: b
         return ""
     if is_listed([code], listed):
         return "listed"
-    if is_money(code):
+    money, signs = _money_in_code(code)
+    if money:
         return "money"
-    inside = _scripts(code, folder_, listed, python=True) if read else ""
+    inside = _scripts(code, folder_, listed, python=True, signs=signs) if read else ""
     return inside if inside in ALWAYS else _python(code) or inside
 
 

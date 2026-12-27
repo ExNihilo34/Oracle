@@ -1139,7 +1139,7 @@ the command, or in a script it starts, is risky.
 | POST | `/api/programs/{id}/stop` | Stops one, with everything it started. Any paired device may. The new list; `404` when it is gone. |
 
 **Code steps.** A `run_python` step is `"waiting"` with `ask` (the question), `code` (the whole
-program, at most 10,000 characters and 300 lines), `"askOnce": true` and `askId` before it runs.
+program, however long: since 3.11.1 there is no limit below 1,000,000 characters), `"askOnce": true` and `askId` before it runs.
 A client shows the program and two answers, sent with `POST /api/chats/{id}/steps/{step}/answer`
 as for a folder step, together with the step's `askId`: `"allow"` or `"deny"` (`"allow-all"` is
 taken as `"allow"` for this one program only). An answer without the right `askId` gets `409`

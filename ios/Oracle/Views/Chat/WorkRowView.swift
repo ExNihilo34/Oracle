@@ -380,22 +380,53 @@ private struct StepLine: View {
 private struct CodeTextView: View {
     let text: String
     let label: String
+    @State private var copied = false
 
     var body: some View {
+        VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
+            box
+            // (below the box, so that it never covers a line; a selection ends at each piece)
+            Button {
+                UIPasteboard.general.string = text
+                copied = true
+            } label: {
+                Label(copied ? "Copied" : "Copy all", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .onChange(of: text) { copied = false }
+    }
+
+    private var box: some View {
         ScrollView(.vertical, showsIndicators: true) {
-            Text(verbatim: text)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(Theme.textSecondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Theme.Space.xs)
+            // (in pieces: iOS leaves a single very tall text blank, and a program may be of any length)
+            let pieces = CodePieces.of(text)
+            if pieces.count <= CodePieces.maxAtOnce {
+                VStack(alignment: .leading, spacing: 0) { drawn(pieces) }
+                    .padding(Theme.Space.xs)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) { drawn(pieces) }
+                    .padding(Theme.Space.xs)
+            }
         }
         .frame(maxHeight: 280)
         .background(Theme.codeBg, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous).strokeBorder(Theme.border))
         .accessibilityLabel(label)
         .accessibilityValue(text)
+    }
+
+    private func drawn(_ pieces: [String]) -> some View {
+        ForEach(pieces.indices, id: \.self) { index in
+            Text(verbatim: pieces[index])
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Theme.textSecondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

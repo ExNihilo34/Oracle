@@ -48,15 +48,16 @@ from oracle import procutil
 
 log = logging.getLogger(__name__)
 
-__all__ = ["CODE_MEMORY", "CODE_SECONDS", "FLAG", "MAX_CODE_CHARS", "MAX_CODE_LINES", "MAX_OUTPUT_CHARS", "STDLIB_MODULES",
+__all__ = ["CODE_MEMORY", "CODE_SECONDS", "FLAG", "MAX_CODE_CHARS", "MAX_OUTPUT_CHARS", "STDLIB_MODULES",
            "STDLIB_PACKAGES", "CodeResult", "child_command",
            "main", "run_code"]
 
 FLAG = "--run-code"  # keep in step with oracle.main.CODE_FLAG
 CODE_SECONDS = 120.0  # then the program is stopped
 CODE_MEMORY = 2 * 1024 * 1024 * 1024  # bytes the program may use (Windows)
-MAX_CODE_CHARS = 10_000  # a longer program is refused (the person must be able to read it before the OK)
-MAX_CODE_LINES = 300  # ... and one with more lines (what the question shows must be the whole program)
+# How long a program may be is up to the model: what fits its context can be run, and the question shows all
+# of it. This only keeps a runaway one out of the chat's file; as much as one write_file may write.
+MAX_CODE_CHARS = 1_000_000
 MAX_OUTPUT_CHARS = 20_000  # of what the program printed: the beginning and the end are kept
 MAX_FILES_SEEN = 2_000  # entries of the working folder that are compared before and after
 MAX_FILES_TOLD = 20

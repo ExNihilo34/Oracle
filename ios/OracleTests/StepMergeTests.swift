@@ -354,4 +354,18 @@ final class StepMergeTests: XCTestCase {
         XCTAssertEqual(lines.last?.text, "+new")
         XCTAssertTrue(StepMerge.diffLines("").isEmpty)
     }
+
+    /// A long program is drawn in pieces, and every line of it is in one of them (Oracle 3.11.1).
+    func testALongProgramIsShownWhole() {
+        let long = (1...1_000).map { "print(\($0))" }.joined(separator: "\n")
+        let pieces = CodePieces.of(long)
+        XCTAssertGreaterThan(pieces.count, 5)
+        XCTAssertEqual(pieces.joined(separator: "\n"), long)
+        XCTAssertTrue(pieces.allSatisfy { $0.count <= CodePieces.maxCharacters })
+        XCTAssertEqual(CodePieces.of("a\n\nb"), ["a\n\nb"])
+        let endless = String(repeating: "x", count: 9_000)
+        XCTAssertEqual(CodePieces.of(endless).joined(), endless)
+        XCTAssertEqual(CodePieces.of(String(repeating: "x", count: 4_000)).count, 1)
+        XCTAssertEqual(CodePieces.of("a\r\nb"), ["a\nb"])
+    }
 }

@@ -1,4 +1,32 @@
-# Oracle v3.11.0
+# Oracle v3.11.1
+
+**Programs of any length, and far fewer permission questions in Auto and Bypass.**
+
+## Programs of any length
+
+* **The limit of 10,000 characters and 300 lines is gone.** A model can run as long a program as it can write: its
+  own memory (the context size) is the limit now. The whole program is still shown on its step.
+* **A long program is checked to its last line**, in a helper of its own, so Oracle never stands still over it. If the
+  check can't finish in half a minute, Oracle asks you.
+* **On the iPhone**, a button below a program copies all of it.
+* **Two gaps are closed.** A trading program started from a very long line, or from a program with thousands of
+  texts, could go unnoticed.
+* **With web search on, one step may be as long as without it.** Before, a long program was cut off in the middle.
+
+## Fewer questions
+
+* **A word alone no longer asks.** "Trade", "trader", "crypto", "budget" or "stripe" in a game, an article or a commit
+  message made Oracle ask, also in Bypass. Now they count only in a program that also goes online and signs in
+  somewhere, or in the name of what is started.
+* **A program that can only write files may mention a broker.** It can't trade.
+* **Looking at another computer no longer asks**, in Auto and in Bypass: `ssh mini "ps aux | grep x"`, reading a file
+  there, or an SSH tunnel that only brings a port to this computer. Oracle took those for a possible trading program.
+* **A request to a program on this same computer** doesn't count as sending something out.
+* **"Don't change anything" in a chat** still makes Auto ask, but no longer about commands that only look.
+* **Still asked about, in every mode:** starting a trading program, orders, live mode, money limits, and brokers in
+  anything that can reach them. Also a program that Oracle can't look into, such as one started on another computer.
+
+# What came in 3.11.0
 
 **Web search that searches the whole web, reads more kinds of pages, and looks again when the first try
 doesn't answer. And photos that are part of a message.**
@@ -1009,20 +1037,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.11.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.11.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.11.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.11.1-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.11.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.11.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.11.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.11.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

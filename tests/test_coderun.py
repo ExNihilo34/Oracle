@@ -136,7 +136,7 @@ async def test_a_program_that_ends_the_whole_process_is_reported_as_no_result(tm
 
 
 async def test_a_program_that_is_too_long_or_cannot_start_is_refused_in_a_sentence(tmp_path: Path) -> None:
-    long = await _run("x = 1\n" * 5000, tmp_path)
+    long = await _run("x" * (coderun.MAX_CODE_CHARS + 1), tmp_path)
     assert "too long" in long.failed and not (tmp_path / "code").exists()
     missing = await _run("print(1)", tmp_path, command=[str(tmp_path / "no-such-program")])
     assert missing.failed == coderun.MSG_CANT_START and _left_over(tmp_path) == []
