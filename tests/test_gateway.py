@@ -3166,6 +3166,19 @@ async def test_the_question_on_the_bar_reaches_other_devices_without_typed_text(
 # -- 423 while Oracle controls the screen --------------------------------------------
 
 
+async def test_a_question_is_answered_from_elsewhere_while_oracle_controls_the_screen(client, backend):
+    """Oracle 3.12: from another device it is, from a page on that very screen it isn't (it might be the model's
+    own click)."""
+    token, _dev = await paired(client)
+    chat = await new_chat(client)
+    backend.locked = True
+    path, body = f"/api/chats/{chat['id']}/steps/s1/answer", {"answer": "allow", "askId": "0123456789abcdef"}
+    assert (await client.post(path, json=body, headers=pc(client))).status == 423
+    assert not backend.called("answer_step")
+    assert (await client.post(path, json=body, headers=bearer(token))).status == 409  # (it got there: no such question)
+    assert backend.called("answer_step")[-1] == (chat["id"], "s1", "allow", "0123456789abcdef")
+
+
 async def test_nothing_changes_while_oracle_controls_the_screen(client, classic, backend, echo):
     from oracle.schema import MSG_LOCKED_DEVICE, MSG_LOCKED_PC
 

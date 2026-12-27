@@ -243,7 +243,7 @@ private struct StepLine: View {
                     .padding(.leading, 26)
             }
             if status == "waiting" && step.kind == "screen" {
-                Text(verbatim: StepMerge.screenWaiting)
+                Text(verbatim: step.asksAboutScreen ? StepMerge.screenWaitingHere : StepMerge.screenWaiting)
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

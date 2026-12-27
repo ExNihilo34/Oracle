@@ -133,7 +133,8 @@ it can use.
 * On the home, "Let my other machines use this one" must be on, and "Share this machine's
   chats" (on by default). Every machine needs Oracle 3.0 or newer.
 * Settings stay per machine: the ones used for a reply (personality, web search…) are the
-  home's. Screen control isn't offered on a machine that shows another one's chats.
+  home's. Screen control uses the screen of the machine you write from, once that machine allows it
+  ("Use this screen" under "Let my other machines work on this one").
 
 How it works inside: [dev/SYNC.md](dev/SYNC.md).
 
@@ -224,7 +225,7 @@ How it works inside: [dev/CLUSTER.md](dev/CLUSTER.md).
 * A paired machine can use this one's memory and models, nothing else, until you switch on
   "Work in these folders" or "Use this screen" on this machine. Then it can do exactly that:
   work in the listed folders (the machine checks every path itself), and run screen control
-  here under this machine's own rules (its blocked programs, its limits, its bar and Esc).
+  here under this machine's own rules (its blocked programs, its bar and Esc).
 
 ## When something doesn't work
 

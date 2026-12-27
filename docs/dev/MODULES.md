@@ -1440,6 +1440,17 @@ def self_test(self) -> list[str]
 ```
 `on_answer(key, down, physical, repeat, at)`: "allow" / "skip" from F8 / F9 or the bar's buttons.
 
+Since Oracle 3.12: `masked_parts` / `visible_parts` (a hidden window is black only where it can be seen),
+`zoom`, `drag`, `mouse_move`, `hold_key`, more clicks and sideways scrolling, `screens()` and `capture(screen)`
+(the picture follows the active window to another screen), `session(..., mixed=, chat_answers=)`,
+`app_allowed` / `allow_app` (once for each program), `answer(chat_id, ask_id, value)`, `use_problem`, `here_problem`.
+
+## oracle/screenuse.py  (the screen beside the other tools of a reply, Oracle 3.12)
+`ScreenUse(places, session, coords=, image_role=, idle=)` is both the `computer` tool of an ordinary reply and
+its `RunPlan.session`. A run starts with the first call and ends with the reply, when another tool has its turn
+(`rest`, called by the loop) or after `IDLE_SECONDS`; the next call starts another. `Toolkit._computer` decides
+who gets it and which computers it may use, and says in the system message why not when it can't.
+
 ## oracle/winscreen.py  (screen control on Windows)
 `WinScreen`, the `ScreenBackend` for Windows, in plain `ctypes` (no pywin32, no UI Automation).
 It imports on every system: the structures use fixed-width types (`sizeof(INPUT) == 40` on any

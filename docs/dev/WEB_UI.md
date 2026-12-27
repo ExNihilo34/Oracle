@@ -634,6 +634,10 @@ docs/API.md, "Screen control"; words: design 1.4 and 1.5. What the page knows is
   control is on`) and the pill `Screen control` (a round monitor icon on a phone) turns it off.
   Whether a chat is on comes from `Status.screen.armed`, so the 30 minutes and a restart show at
   once. On the new-chat screen it waits in `state.draftTools.screen`.
+* **Where `Status.features` lists `"screenAnywhere"`** (Oracle 3.12) no chat has the switch: the row is a line of
+  text (`toolInfo`) on every device, `Just ask, in any chat: “open Notepad and …”` or the reason it can't be
+  used (without the app window and the web pages, which don't matter any more). The rows of other machines'
+  screens are the same. In Settings `Stop after` is gone and the note is `HONEST_ANYWHERE`.
 * **During a run, on the PC's own page**: a cover over the whole page (`--bg`, the mark,
   `Oracle is controlling the PC.`, a secondary `Stop`), the page behind it inert and the window
   title `Oracle`. Nothing on the page can be used, so a model that clicks into it can't change
@@ -641,7 +645,8 @@ docs/API.md, "Screen control"; words: design 1.4 and 1.5. What the page knows is
 * **During a run, on another device**: a 44 px banner under the top bar (warning-coloured monitor
   icon, `Oracle is controlling the PC.`, `Stop`), Send waits with the line `Oracle is controlling
   the PC. You can send again when it has finished.` A waiting screen step says `Waiting for your
-  answer on the bar at the bottom of the screen.`; typed text arrives only as a count.
+  answer on the bar at the bottom of the screen.`, or has the buttons itself when it names its question
+  (`askId`: the person wrote from here, not from the PC); typed text arrives only as a count.
 * **Screenshots** (the PC only): a 96 x 54 thumbnail at the end of each screen step's line, opening
   the picture viewer; a picture that is gone (its days are up) removes its thumbnail. Other devices
   get no screenshots at all.

@@ -2408,21 +2408,47 @@ async def test_a_screen_run_from_the_pc_acts_and_ends_with_one_done(make_app, tm
         app.screenshot_path(chat["id"], run_id, int(n))
 
 
-async def test_a_paired_device_message_gets_the_notice_and_never_the_screen(make_app, tmp_path: Path,
-                                                                             monkeypatch) -> None:
-    ns = await screen_app(make_app, tmp_path, monkeypatch, answers=["allow"] * 30)
+async def test_a_device_can_ask_for_the_screen_and_answers_in_the_chat(make_app, tmp_path: Path, monkeypatch) -> None:
+    """Oracle 3.12: no chat is switched on for it. Written from a phone, the question about the program comes to
+    the phone; this computer's own page can't answer it (that could be the model's click)."""
+    ns = await screen_app(make_app, tmp_path, monkeypatch, answers=[])  # (nobody at the PC)
     app, fake = ns.app, ns.fake
-    chat = await app.create_chat("Notepad", tools={"screen": True}, from_pc=True, by="pc")
-    fake.calls.clear()
-    await app.send_message(chat["id"], CLICKS, via="d3v1ce00")
-    reply = await reply_of(app, chat["id"])
-    assert reply["type"] == "done", reply
-    # Nothing but the status's reads (is the desktop there, the display): no look, no input.
-    assert set(fake.names_called()) <= {"problem", "display"} and fake.inputs == []
-    from oracle import screen as screen_mod
+    chat = await app.create_chat("Notepad", by="d3v1ce00")
+    steps: dict[str, dict] = {}
+    asked: list[dict] = []
 
-    notice = screen_mod.SKIPPED_NOTICE.format(reason=screen_mod.SKIP_NOT_PC)
-    assert notice in (reply["message"].get("notices") or []), reply["message"]
+    async def follow() -> dict:
+        async for ev in app.stream_chat(chat["id"]):
+            step = ev.get("step")
+            if ev["type"] == "step" and step.get("status") == "waiting" and step["id"] not in steps:
+                steps[step["id"]] = step
+                asked.append(step)
+                assert app.locked_reason(from_pc=False) and app.answer_locked_reason(from_pc=True)
+                assert app.answer_locked_reason(from_pc=False) == ""
+                await app.answer_step(chat["id"], step["id"], "allow", step["askId"])
+            if len(fake.inputs) >= 7:
+                app.screen.stop("chat")
+            if ev["type"] in ("done", "error"):
+                return ev
+        raise AssertionError("the stream ended")
+
+    await app.send_message(chat["id"], CLICKS, via="d3v1ce00")
+    reply = await asyncio.wait_for(follow(), 30)
+    assert reply.get("error") == "Stopped", reply
+    assert len(asked) == 1 and asked[0]["askKind"] == "screen" and "Let Oracle use Notepad" in asked[0]["ask"]
+    assert len(fake.inputs) >= 7 and fake.finished >= 1 and not app.screen.locked()
+    assert reply["message"]["notices"] == ["Screen control stopped: you pressed Stop."]
+
+
+async def test_a_chat_switched_on_for_the_screen_alone_is_switched_off_by_a_device(make_app, tmp_path: Path,
+                                                                                   monkeypatch) -> None:
+    ns = await screen_app(make_app, tmp_path, monkeypatch, answers=["allow"] * 30)
+    app = ns.app
+    chat = await app.create_chat("Notepad", tools={"screen": True}, from_pc=True, by="pc")
+    await app.send_message(chat["id"], "Hello", via="d3v1ce00")
+    reply = await reply_of(app, chat["id"])
+    assert reply["type"] == "done" and not reply["message"].get("notices"), reply
+    assert ns.fake.inputs == []
     assert not app.screen.armed(chat["id"]) and app.status()["screen"]["armed"] == []
     assert (await app.get_chat(chat["id"]))["tools"].get("screenWhy", "").startswith("Switched off")
     # A device can't switch it back on (403); the PC can.

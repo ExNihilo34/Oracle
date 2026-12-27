@@ -76,16 +76,23 @@ pass the same checks as for A's own screen (`Toolkit.remote_screen_problem`). Th
 screenshots are saved on A under `screens/<chat>/<run>/` with a file `remote`, which is what lets
 the gateway serve them to the person's other devices.
 
+Since 3.12 no chat has to be switched on: every ordinary reply gets the `computer` tool with all the screens
+it may use (`Toolkit._computer`, `oracle/screenuse.py`), the one of the machine the person writes from first.
+Such a run is opened with `mixed: true` (no limit of actions; `actions`: those the reply did before), and each
+step carries `askApps` (A asks once for each program) and `listed` (the person's own list on A). What the person
+allowed is kept on B. An older B ignores all of these and asks before every action.
+
 ## What is different from a machine's own screen (on purpose)
 
 * A question of a remote run can be answered from the chat (`ScreenSession.answer`, only when
-  the session has `remote`). A machine's own run still needs a physical key on that machine.
+  the session has `remote`, or the person wrote from another device: `chat_answers`). A run the person
+  asked for at the machine itself still needs a physical key there.
 * `gateway.public_step` passes a step with `remote` whole (ask, typed text, picture) to every
   device, and such a reply keeps its thinking.
 
 ## Limits
 
-* The native iPhone and Android apps don't draw the screen answers or the new menu rows.
+* The native iPhone app draws the screen answers since 3.12; the Android app doesn't, and neither has the menu rows.
 * Tried on real machines with 3.8.0 (December 2026): a chat on a Windows PC ran commands on a Mac through
   the tunnel, in Ask, Auto and Bypass. The folders and the screen of another machine: only on one
   computer so far.

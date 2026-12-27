@@ -25,6 +25,7 @@ from oracle import screen as screen_mod
 from oracle import workfolders as wf
 from oracle.autopilot import Autopilot
 from oracle.schema import UserError
+from oracle.screenuse import Place, ScreenUse
 from oracle.tools import ToolResult
 from oracle.tools.folders import MSG_TWO_COMPUTERS, FolderKit, make_folder_tools
 from tests.fakes_screen import FakeClock, FakeScreen, controller
@@ -533,6 +534,36 @@ async def test_an_action_on_another_machines_screen_is_asked_in_the_chat(two: Tw
     # The bar on the PC's own screen said whose run it was while it ran, and the run is over there.
     assert fake.started is False or fake.halted
     assert ctl._session is None
+
+
+async def test_an_ordinary_reply_is_asked_once_for_each_program_over_there(two: Two) -> None:
+    """Oracle 3.12: the reply's mode and its person's own list are this machine's; what was allowed is kept over
+    there, for the chat."""
+    link = await two.start()
+    fake, ctl = with_screen(two, two.root)
+    link.poll()
+    always = [""]
+    two.reach.auto = Autopilot(lambda: "ask", lambda: always[0])
+    ctx = two.answering("allow")
+    notices: list[str] = []
+
+    async def run(*calls: dict) -> list[ToolResult]:
+        use = ScreenUse([Place("Gaming PC", PC_ID)], lambda place: two.reach.session(
+            ctx.chat_id, place.machine, task="Click.", stop=notices.append, max_actions=15, coords="grid", mixed=True))
+        async with use:
+            return [await use.run(args, ctx) for args in calls]
+
+    def questions() -> list[str]:
+        return [s["ask"] for s in ctx.steps if s.get("status") == "waiting"]
+
+    out = await run(LOOK, *[CLICK] * 20)
+    assert [r.acted for r in out] == [False] + [True] * 20 and len(questions()) == 1  # (and no number of actions ends it)
+    assert "Let Oracle use Notepad in this chat?" in questions()[0] and ctl.app_allowed(ctx.chat_id, "notepad")
+    await run(LOOK, CLICK)
+    assert len(questions()) == 1 and notices == [] and ctl._session is None
+    always[0] = "notepad"  # (on the person's own list here: asked about every time)
+    out = await run(LOOK, CLICK, CLICK)
+    assert [r.acted for r in out] == [False, True, True] and len(questions()) == 3
 
 
 async def test_auto_here_answers_for_the_screen_over_there(two: Two) -> None:

@@ -15,6 +15,10 @@ enum StepMerge {
     ]
     /// A screen step waiting for the person at the PC.
     static let screenWaiting = "Waiting for your answer on the bar at the bottom of the screen."
+    /// The same when it can also be answered here (Oracle 3.12), under the question.
+    static let screenWaitingHere = "Answer here, or on the bar at the bottom of that computer’s screen."
+    static let screenAnswers: [(answer: String, label: String)] = [("allow", "Allow"), ("deny", "Skip")]
+    static let screenPauseAnswers: [(answer: String, label: String)] = [("allow", "Continue"), ("deny", "Stop")]
     /// A folder step waiting for the person (Oracle 2.4): the buttons are on the step.
     static let folderWaiting = "Waiting for your OK…"
     /// The answers to a folder step that asks, as the PC takes them, with their buttons' words.
@@ -43,7 +47,8 @@ enum StepMerge {
 
     /// The buttons of a step that asks on the step itself.
     static func answers(for step: ToolStep) -> [(answer: String, label: String)] {
-        step.kind == "code" ? codeAnswers : step.askOnce ? onceAnswers : folderAnswers
+        if step.kind == "screen" { return step.askKind == "pause" ? screenPauseAnswers : screenAnswers }
+        return step.kind == "code" ? codeAnswers : step.askOnce ? onceAnswers : folderAnswers
     }
 
     // MARK: Merging stream events
