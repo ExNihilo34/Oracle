@@ -99,6 +99,13 @@ MSG_SCREEN_OFF = "{name} doesn't let its other machines use its screen."
 MSG_JOB_GONE = "That work isn't running here any more."
 MSG_UNREACHABLE = "Oracle couldn't reach {name}. Tell the user: it may be off, asleep, or Oracle isn't running there."
 STEP_UNREACHABLE = "{name} didn't answer."
+# A command that was handed over, and then no answer: nobody here knows what became of it (Oracle 3.12).
+MSG_UNKNOWN_END = ("The connection to {name} broke after the command was sent. It is NOT known whether it ran, finished or is "
+                   "still running there. Don't run it again: first check on {name}, with a command that only looks, what it "
+                   "did. If {name} doesn't answer, tell the user that the result is unknown.")
+STEP_UNKNOWN_END = "The connection to {name} broke: it isn't known whether this ran or finished"
+MSG_COMMANDS_ENDED = ("{name} stopped this: this computer may not run commands there any more. Part of it may have been done. "
+                      "Tell the user.")
 MSG_BAD = "That request can't be used."
 NOTICE_REMOTE_ENDED = "Screen control of {name} ended: {reason}."
 NOTICE_REMOTE_SKIPPED = "Screen control of {name} wasn't used: {reason}."
@@ -223,6 +230,7 @@ class _Job:
     task: Optional[asyncio.Task] = None
     done_at: float = 0.0
     run: Optional[_Run] = None
+    ended: str = ""  # why this machine stopped it, for the other one
 
     def push(self, event: dict[str, Any]) -> None:
         self.events.append(event)
@@ -369,6 +377,24 @@ class ReachGate:
             self._tokens.pop(token, None)
         for run in [r for r in self._runs.values() if r.user == getattr(user, "id", "")]:
             asyncio.ensure_future(self._close_run(run))
+        self.end_commands(gone=getattr(user, "id", ""))
+
+    def end_commands(self, gone: str = "") -> None:
+        """What a machine runs here ends when it may not run commands here any more (or was removed:
+        ``gone``): its commands under way, also one still asked about, and the programs it left running."""
+        if self._shell_kit is None:
+            return
+        for job in list(self._jobs.values()):
+            if job.kind == "commands" and job.task is not None and not job.task.done() and not self._may(job.user, gone):
+                job.ended = MSG_COMMANDS_ENDED.format(name=self._name())
+                job.task.cancel()
+        commands = self._shell_kit("").commands
+        for program in commands.programs():
+            if program.owner and program.running and not self._may(program.owner, gone):
+                asyncio.ensure_future(commands.stop(program.id))
+
+    def _may(self, machine: str, gone: str = "") -> bool:
+        return machine != gone and self._commands_on(machine)
 
     def forget_runs(self) -> None:
         """Sharing the screen was switched off here: every run of another machine's ends."""
@@ -452,7 +478,7 @@ class ReachGate:
             try:
                 result = await work()
             except asyncio.CancelledError:
-                result = ToolResult("Stopped.", ok=False, error="Stopped.")
+                result = ToolResult(job.ended or "Stopped.", ok=False, error="Stopped.")
             except Exception:  # noqa: BLE001 - the model gets a sentence, the log the reason
                 log.exception("A tool run for another machine failed")
                 result = ToolResult("That didn't work on the other computer.", ok=False,
@@ -685,6 +711,7 @@ class ReachGate:
         screen is never left in a run that nobody follows."""
         while True:
             await asyncio.sleep(5.0)
+            self.end_commands()  # (also a program that was just being started as the permission went)
             for run in [r for r in self._runs.values() if self.clock() - r.seen > HEARTBEAT]:
                 log.warning("A screen run for another machine ended: that machine went quiet")
                 await self._close_run(run)
@@ -698,10 +725,11 @@ class ReachGate:
 class ReachError(Exception):
     """A request to the other machine failed; ``message`` is a sentence."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, sent: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
+        self.sent = sent  # it may have reached the other machine, whatever came back
 
 
 class Reach:
@@ -856,11 +884,13 @@ class Reach:
                     obj = None
                 if resp.status >= 400 or not isinstance(obj, dict):
                     message = obj.get("error") if isinstance(obj, dict) and isinstance(obj.get("error"), str) else ""
-                    raise ReachError(" ".join(message.split())[:300] or MSG_UNREACHABLE.format(name=name), resp.status)
+                    raise ReachError(" ".join(message.split())[:300] or MSG_UNREACHABLE.format(name=name), resp.status,
+                                     sent=resp.status >= 500 or resp.status < 400)
                 return obj
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             link.poke()
-            raise ReachError(MSG_UNREACHABLE.format(name=name)) from exc
+            raise ReachError(MSG_UNREACHABLE.format(name=name),
+                             sent=not isinstance(exc, aiohttp.ClientConnectorError)) from exc
 
     async def _follow(self, link: Any, job: str, ctx: ToolContext, *, screen: bool, tool: str = "",
                       args: Optional[dict] = None) -> ToolResult:
@@ -1030,16 +1060,21 @@ class Reach:
                           and f["name"].lower() == first.lower()), "")
             if there:
                 args = {**args, "folder": there + slash + rest}
+        does = tool != "running_programs" or bool(args.get("stop"))  # (looking twice does no harm)
+        handed = False
         try:
             started = await self._call(link, "POST", "/commands/run", {
                 "tool": tool, "args": args, "chat": ctx.chat_id, "step": ctx.step_id or "", "run": ctx.run_id,
                 "budget": ctx.budget_chars, "more": ctx.more_room,
                 "listed": list(self.auto.listed) if self.auto is not None else []})
+            handed = True
             job = started.get("job")
             if not (isinstance(job, str) and _JOB_RE.match(job)):
                 raise ReachError(MSG_UNREACHABLE.format(name=name))
             return await self._follow(link, job, ctx, screen=False, tool=tool, args=args)
         except ReachError as exc:
+            if does and (handed or exc.sent):
+                return ToolResult(MSG_UNKNOWN_END.format(name=name), ok=False, error=STEP_UNKNOWN_END.format(name=name))
             return ToolResult(exc.message, ok=False, error=exc.message if exc.status else
                               STEP_UNREACHABLE.format(name=name))
 

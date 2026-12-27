@@ -90,7 +90,7 @@ const ST = Object.freeze({
   screen: 'Use this screen',
   screenHelp: 'A chat on another of your machines can use the mouse and keyboard here. The permissions of that chat decide whether it asks before an action. A bar on this screen shows what is happening, and Esc stops it.',
   commands: 'Run commands here',
-  commandsHelp: 'A chat on the machines you choose can run terminal commands here and start programs that keep running. The permissions of that chat decide whether it asks before a command. Trading, money and what is on either machine’s “Always ask about” list are always asked about.',
+  commandsHelp: 'A chat on the machines you choose can run terminal commands here and start programs that keep running. The permissions of that chat decide whether it asks before a command. Trading, money and what is on either machine’s “Always ask about” list are always asked about. Switching a machine off stops what it is running here.',
   commandsFor: (name) => `Chats on ${name}`,
   commandsNone: 'No machine may run commands here yet. Switch on the ones that may.',
   commandsNoMachine: 'No other machine is paired with this one yet.',
@@ -198,7 +198,7 @@ export function shareGroup({ row, group, selectControl, saveSettings }, pc) {
       const mine = Array.isArray(view.commandMachines) ? view.commandMachines : [];
       if (view.shareCommands) {
         for (const m of mine) {
-          const pick = (v, el) => saveSettings({ shareCommandsWith: mine.filter((x) => (x.id === m.id ? v : x.on)).map((x) => x.id) })
+          const pick = (v, el) => saveSettings({ shareCommandsWith: mine.filter((x) => (x.id === m.id ? v : x.on)).map((x) => x.key) })
             .then(load).catch(() => el.setAttribute('aria-checked', String(!v)));
           rows.push(row({ label: ST.commandsFor(m.name), control: pc ? switchControl(!!m.on, pick, ST.commandsFor(m.name)) : value(m.on) }));
         }

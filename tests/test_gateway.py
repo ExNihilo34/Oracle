@@ -2701,7 +2701,7 @@ NEW_PC_ONLY = (("webSearch", False), ("webSearchDefault", True), ("searxngUrl", 
                ("searchServices", False), ("screenControl", True), ("screenConfirm", "auto"), ("screenMaxActions", 20),
                ("screenMaxMinutes", 5), ("screenKeepDays", 7), ("engineAutoUpdate", False),
                ("shareFolders", True), ("shareScreen", True), ("shareCommands", True),
-               ("shareCommandsWith", ["a" * 32]))  # (Oracle 3.3: what other machines may use of this one)
+               ("shareCommandsWith", ["a" * 32 + "@"]))  # (Oracle 3.3: what other machines may use of this one)
 # Every route that Oracle 2.0 adds: (method, path with {p}, {f} and {c} for a project, file and chat id).
 NEW_ROUTES = (
     ("GET", "/api/projects"), ("POST", "/api/projects"), ("GET", "/api/projects/{p}"), ("PATCH", "/api/projects/{p}"),

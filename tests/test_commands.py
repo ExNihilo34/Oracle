@@ -358,6 +358,73 @@ async def test_the_lists_of_both_machines_count_in_every_mode(two) -> None:
                 assert waited[0]["autoWhy"] == risks.WHY["listed"], (mode, command)
 
 
+async def _until(true: Any, seconds: float = 8.0) -> None:
+    for _ in range(int(seconds / 0.05)):
+        if true():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("not in time")
+
+
+async def test_a_command_whose_connection_breaks_has_an_unknown_end(two, monkeypatch) -> None:
+    """The model must not take it for one that never ran, and run it twice."""
+    link = await two.start()
+    two.reach.auto = Autopilot(lambda: "bypass")
+    mark = two.notes / "ran.txt"
+    ctx = two.answering(None)
+    call = two.reach._call
+
+    async def broken(at, method, path, *a, **k):
+        if path.startswith("/jobs/") and mark.exists():
+            raise reach_mod.ReachError("gone")
+        return await call(at, method, path, *a, **k)
+
+    monkeypatch.setattr(reach_mod, "WAIT", 0.2)  # (it asks again while the command runs)
+    monkeypatch.setattr(two.reach, "_call", broken)
+    got = await two.reach.run_command_tool(link.helper.id, "run_command", {
+        "command": py(f"import time; open({str(mark)!r}, 'w').close(); time.sleep(3)")}, ctx)
+    assert mark.exists()
+    assert not got.ok and "NOT known" in got.text and "Don't run it again" in got.text and "may be off" not in got.text
+    assert "isn't known" in got.error
+    # Lost on the way there: it may have arrived. A no, or a machine known to be off: it has not.
+    link.online = True
+    for error, unknown in ((reach_mod.ReachError("lost", sent=True), True), (reach_mod.ReachError("no", 403), False),
+                           (reach_mod.ReachError("off"), False)):
+        async def fails(*a, error=error, **k):
+            raise error
+        monkeypatch.setattr(two.reach, "_call", fails)
+        got = await two.reach.run_command_tool(link.helper.id, "run_command", {"command": "echo x"}, ctx)
+        assert ("NOT known" in got.text) is unknown
+        look = await two.reach.run_command_tool(link.helper.id, "running_programs", {}, ctx)
+        assert "NOT known" not in look.text
+
+
+@pytest.mark.parametrize("how", ["switched off", "removed"])
+async def test_what_a_machine_runs_here_ends_with_its_permission(two, how) -> None:
+    link = await two.start()
+    two.reach.auto = Autopilot(lambda: "bypass")
+    mine = await two.commands.start(py("import time; time.sleep(60)"))  # (this machine's own: never touched)
+    sleeps = {"command": py("import time; time.sleep(60)")}
+    left = await two.reach.run_command_tool(link.helper.id, "run_command", {**sleeps, "keep_running": True}, two.answering(None))
+    assert left.ok
+    (program,) = two.commands.programs(two.user.id)
+    task = asyncio.ensure_future(two.reach.run_command_tool(link.helper.id, "run_command", sleeps, two.answering(None)))
+    await _until(lambda: any(j.kind == "commands" and not j.done_at for j in two.gate._jobs.values()))
+    await asyncio.sleep(0.5)
+    two.gate.end_commands()  # it still may: nothing ends
+    await asyncio.sleep(0.3)
+    assert not task.done() and program.running
+    if how == "removed":
+        two.gate.forget(two.user)
+    else:
+        two.settings["shareCommands"] = False
+        two.gate.end_commands()
+    got = await asyncio.wait_for(task, 10)
+    assert not got.ok and ("may not run commands there any more" in got.text or "NOT known" in got.text)
+    await _until(lambda: not program.running)
+    assert mine.running
+
+
 async def test_only_the_machines_the_person_chose_may_run_commands(two) -> None:
     link = await two.start()
     air = SimpleNamespace(id="a" * 32, name="MacBook Air")

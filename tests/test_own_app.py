@@ -70,15 +70,24 @@ async def test_the_settings_decide_which_of_oracles_own_tools_a_chat_gets(make_a
     assert "“Run programs and commands” is off on " in app._no_commands()
     # ... and this one lets only the machines the person chose, which must be paired.
     _set(app, codeRun=True)
-    user = app.cluster.store.users["c" * 32] = cluster_mod.User(id="c" * 32, name="Mac mini", secret=b"s" * 32)
+    user = app.cluster.store.users["c" * 32] = cluster_mod.User(id="c" * 32, name="Mac mini", secret=b"s" * 32,
+                                                                       paired_at="2026-12-27T08:00:00Z")
+    key = "c" * 32 + "@2026-12-27T08:00:00Z"
     with pytest.raises(UserError):
-        await app.update_settings({"shareCommandsWith": ["d" * 32]})
+        await app.update_settings({"shareCommandsWith": ["d" * 32 + "@"]})
     await app.update_settings({"shareCommands": True})
     assert not app._commands_shared("c" * 32)  # (none until one is chosen)
-    await app.update_settings({"shareCommandsWith": ["c" * 32]})
+    await app.update_settings({"shareCommandsWith": [key]})
     assert app._commands_shared("c" * 32) and not app._commands_shared("d" * 32)
-    assert (await app.reach_view())["commandMachines"] == [{"id": "c" * 32, "name": "Mac mini", "on": True}]
+    assert (await app.reach_view())["commandMachines"] == [{"id": "c" * 32, "name": "Mac mini", "key": key, "on": True}]
     app._reach_forget(user)
+    assert app.config.get()["settings"]["shareCommandsWith"] == [] and not app._commands_shared("c" * 32)
+    # Paired again, also without having been removed first: the permission is not back, nor does an open page's old list bring it.
+    await app.update_settings({"shareCommandsWith": [key]})
+    app.cluster.store.users["c" * 32] = cluster_mod.User(id="c" * 32, name="Mac mini", secret=b"t" * 32,
+                                                         paired_at="2026-12-27T09:00:00Z")
+    assert not app._commands_shared("c" * 32) and (await app.reach_view())["commandMachines"][0]["on"] is False
+    await app.update_settings({"shareCommandsWith": [key]})
     assert app.config.get()["settings"]["shareCommandsWith"] == [] and not app._commands_shared("c" * 32)
 
 
