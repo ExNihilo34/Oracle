@@ -843,7 +843,8 @@ keep the chat's model), `notice(choice, own_name, chat_model_name)`. `MODES`, `D
 ## oracle/sharedfolder.py  (3.5)
 
 One shared folder on every machine ([CLUSTER.md](CLUSTER.md)). `Folder(root, data)`: `ensure()`,
-`path_of(rel)`, `index()`, `sha(rel)`, `place(rel, temp, sha, base=)`, `delete(rel, base)`,
+`identify()`, `path_of(rel)`, `scan()` (a `Listing`: `files`, `unread`, `too_big`, `too_many`, `folder`,
+`unsure(rel, known)`), `index()`, `sha(rel)`, `place(rel, temp, sha, base=)`, `delete(rel, base)`,
 `to_trash(rel)`, `begin_upload` / `add_chunk` / `finish_upload`, `clean_trash()`,
 `clean_uploads_folder()`. `Mirror(folder=, link=, session=, state_path=, machine=, changed=)`:
 `start()`, `close()`, `poke()`, `run_once()`, `view()`. Pure helpers: `clean_rel`, `skipped`,

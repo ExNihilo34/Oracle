@@ -55,6 +55,9 @@ computers from a chat. And its logo now shows what it is doing.**
   that it tried.
 * **On Windows, a command only runs in a group that Oracle can end as a whole.** If Windows doesn't allow that, Oracle
   doesn't run it, or stops it at once, and says why.
+* **The shared folder no longer takes a file for deleted when Oracle just can't read it**, for example because another
+  program has it open, or when you choose another place for the folder. Before, such files went to Oracle's trash on
+  your other computers.
 
 ## Honest limits
 
