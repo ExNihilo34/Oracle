@@ -8,8 +8,9 @@ counts, and every other deletion is asked about as before:
   ``..`` or hidden file;
 * the very next commands, joined by ``&&``, write every one of those files from the start: ``cat > file <<WORD``
   with its text, or ``echo`` or ``printf`` with plain text. ``>>`` adds to a file, so it doesn't count;
-* everything before it in the command is as simple. After a command this module doesn't know, nothing counts:
-  it could have given ``cat`` or ``rm`` another meaning.
+* everything before it in the command is simple, too: programs that run on their own (``ls``, ``python3``), ``cd``
+  and the like, with plain words. After anything this module doesn't know, nothing counts: it could have given
+  ``cat`` or ``rm`` another meaning.
 
 It is about deleting only. What the text says about trading, keys or a listed program is looked at unchanged.
 """
@@ -30,8 +31,10 @@ _WORD = r"(?:'[^']*'|\"[^\"$`\\!]*\"|[\w.,:/=+@%-]+)"
 _DELETE = re.compile(rf"rm(?:{_GAP}-f)?((?:{_GAP}{_NAME})+)", re.A)
 _FILE = re.compile(rf"cat[ \t]*>[ \t]*({_NAME})[ \t]*<<[ \t]*(?:'(\w+)'|\"(\w+)\"|(\w+))", re.A)
 _LINE = re.compile(rf"(?:echo|printf)(?:{_GAP}{_WORD})+{_GAP}>[ \t]*({_NAME})", re.A)
-_PLAIN = re.compile(rf"(?:cd{_GAP}{_NAME}|mkdir(?:{_GAP}-p)?(?:{_GAP}{_NAME})+|pwd|ls|set{_GAP}-e|true)(?=[ \t]*(?:[;&]|$))", re.A)
-_JOIN = re.compile(r"[ \t]*(&&|;|$)[ \t]*")
+# (Programs, and words of the shell that change nothing in it. What they do themselves is judged elsewhere: oracle.risks.)
+_PROGRAMS = r"(?:ls|pwd|true|sleep|wc|head|tail|grep|cat|sort|diff|date|which|echo|printf|find|mkdir|touch|cp|python[\d.]*|pytest|node|git)"
+_PLAIN = re.compile(rf"(?:cd{_GAP}{_NAME}|set{_GAP}-e|{_PROGRAMS}(?:{_GAP}(?:2>&1|2>[ \t]*/dev/null|{_WORD}))*)(?=[ \t]*(?:[;&|]|$))", re.A)
+_JOIN = re.compile(r"[ \t]*(&&|;|\|(?!\|)|$)[ \t]*")
 
 
 def _same(name: str) -> str:

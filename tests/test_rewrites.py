@@ -28,6 +28,8 @@ FINE = [
     "rm -f a.py b.py && cat > a.py <<'A' && cat > b.py <<'B'\na = 1\nA\nb = 1\nB\nls -la",
     f"mkdir -p program/data && cd program\n# start again\nrm -f main.py && cat > main.py {DOC}",
     f"cat > other.py {DOC}\nrm -f main.py && cat > main.py {DOC}",
+    f"ls -la 2>/dev/null; sleep 0.1; cat main.py | head -5; rm -f main.py && cat > main.py {DOC}\npython3 main.py 2>&1 | tail -3",
+    f"echo 'starting again' && grep -c old main.py && rm -f main.py && cat > main.py {DOC}",
 ]
 
 ASKS = [
@@ -53,6 +55,9 @@ ASKS = [
     f"rm -f main.py && cat > main.py.txt {DOC}", f"rm -f main.py && cat > src/main.py {DOC}",
     # something before it that could change what the words mean
     f"cat() {{ true; }}\nrm -f main.py && cat > main.py {DOC}", f"alias cat=true\nrm -f main.py && cat > main.py {DOC}",
+    f"ls; eval x; rm -f main.py && cat > main.py {DOC}", f"echo $(x) && rm -f main.py && cat > main.py {DOC}",
+    f"./setup && rm -f main.py && cat > main.py {DOC}", f"PATH=x:y; rm -f main.py && cat > main.py {DOC}",
+    f"rm -f main.py | cat > main.py {DOC}", f"rm -f main.py && echo x | cat > main.py {DOC}", f"ls || rm -f main.py; cat > main.py {DOC}",
     f"source x.sh && rm -f main.py && cat > main.py {DOC}", f"if true; then rm -f main.py && cat > main.py {DOC}\nfi",
     f"sudo rm -f main.py && cat > main.py {DOC}", f"xargs rm -f main.py && cat > main.py {DOC}",
 ]
