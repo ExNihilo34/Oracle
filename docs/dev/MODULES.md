@@ -1492,6 +1492,10 @@ to stop but not approve.
 desktop, screen metrics, capture size and black share, the pointer, elevation, `available()`)
 and runs `WinScreen.run_checks()`. It reports and never fails (exit code 0); the Windows CI job
 runs it as a step with `continue-on-error`. It moves the pointer and types into its own window.
+
+`python tools/screen_desk_test.py` tries screen control on a real Windows desktop with fixed steps (no model, no
+server, no data folder): the browsers that are installed, Explorer and the Calculator, only in windows it opens
+itself. It waits until nobody used the PC for 15 minutes and stops at the first touch. `--look` only reads.
 `python tools/pointing_test.py --model ID [--url http://127.0.0.1:8484/v1] [--key KEY]` runs
 "Test this model" against any OpenAI-compatible server (`--picture FILE` only writes the picture);
 exit 0 pass, 1 fail, 2 server not reachable.

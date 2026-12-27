@@ -95,6 +95,10 @@ class _Automation:
         ole = ctypes.WinDLL("ole32")  # type: ignore[attr-defined]
         self.variant_clear = ctypes.WinDLL("oleaut32").VariantClear  # type: ignore[attr-defined]
         ole.CoInitializeEx(None, 0)  # (already there in another way: fine too)
+        try:  # Every reply has a worker thread of its own: what is made here must outlive the first one.
+            ole.CoIncrementMTAUsage(ctypes.byref(ctypes.c_void_p()))
+        except AttributeError:  # (before Windows 8)
+            log.debug("COM can't be kept for the next thread")
         self._create = ole.CoCreateInstance
         self._create.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
         self._create.restype = ctypes.c_int32
