@@ -69,8 +69,8 @@ machine that shows the home's chats shows the home's jobs (where the replies are
 
 `state.json` (`<data>/shared/`) keeps `base`: per file, the SHA-256 both sides had when they last
 agreed, for one home (another home starts afresh) and for one folder on each side (`here`, `there`:
-`Folder.identify`, an id in `<data>/shared/folder.json` that changes when the folder's place changes
-or the folder had to be made again; then both sides are compared afresh, so an empty new folder is
+`Folder.identify`, an id in `.oracle-folder.json` inside the folder, with the folder's place; a folder
+in another place, one that was made again or an empty mount point gets a new one; then both sides are compared afresh, so an empty new folder is
 filled instead of emptying the other side; since 3.12). Each round: this side's index (L), the home's
 (R), and for every path:
 
@@ -83,9 +83,11 @@ filled instead of emptying the other side; since 3.12). Each round: this side's 
 
 A missing file counts as deleted only when it is known to be gone (3.12). `Folder.scan` also says
 what it could not read (`unread`: a file open in another program, a folder that can't be listed),
-what is over `MAX_FILE_BYTES` (`tooBig`) and whether there are more than `MAX_FILES` (`tooMany`);
+what became a link, what is over `MAX_FILE_BYTES` (`tooBig`) and whether there are more than `MAX_FILES` (`tooMany`);
 `Listing.unsure` leaves those paths alone on both sides. The home sends the same with its index; one
-before 3.12 doesn't, and is then believed as before.
+before 3.12 doesn't, and is then believed as before. When the folder's id isn't the same any more at the end of
+the scan (a drive that was pulled out), there is no listing at all. A `state.json` without the ids (from before
+3.12) counts for nothing: once after the update both sides are compared afresh.
 
 A file that can't be replaced here (Windows: it is open) is tried again after `HELD_SECONDS`, and
 leaves nothing in the trash. A 409/422/404 for one file is left for the next round; a home that can't be reached ends the

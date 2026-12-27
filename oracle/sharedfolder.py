@@ -17,8 +17,8 @@ file the mirror remembers the content (its SHA-256) both sides had when they las
   Nothing is ever lost: a file a sync deletes or replaces here is moved to Oracle's own
   ``shared/trash`` folder first (kept 30 days).
 * Only a file that is known to be gone counts as deleted. One that can't be read right now (open in
-  another program), in a folder that can't be listed, or beyond the limits below is left alone on
-  both sides (``Listing.unsure``).
+  another program), in a folder that can't be listed, beyond the limits below, or that became a link is left
+  alone on both sides (``Listing.unsure``). When the whole folder goes while it is read, nothing counts.
 * What was agreed holds for one folder on each side. When either is another one (its place was
   changed, or it was gone and made again: ``Folder.identify``), the two are compared afresh, so an
   empty new folder is filled and never empties the other side.
@@ -52,7 +52,7 @@ from typing import Any, NamedTuple, Optional
 
 import aiohttp
 
-from oracle.config import read_json, write_json_atomic
+from oracle.config import write_json_atomic
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,7 @@ UPLOAD_IDLE_SECONDS = 3600  # an upload nobody finished is thrown away after thi
 TRASH_DAYS = 30
 HELD_SECONDS = 60.0  # a file that couldn't be replaced here (it is open) isn't tried again before this
 CALL_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=120)
+_ID_FILE = ".oracle-folder.json"  # inside the folder: which folder this is (Folder.identify)
 _UPLOAD_DIR = ".oracle-uploads"  # inside the folder (same disk: the finished file is moved, not copied)
 
 # Names never copied: hidden files, Office's lock files, downloads and saves in progress.
@@ -163,6 +164,11 @@ class Listing(NamedTuple):
         return cls(files, names("unread"), names("tooBig"), data.get("tooMany") is True,
                    folder if isinstance(folder, str) else "")
 
+    def blocked(self) -> int:
+        """How many files and folders can't be read right now. (A link is in ``unread`` as a file and as a folder: it
+        is never shared, so it is no news.)"""
+        return sum(1 for n in self.unread if f"{n}/" not in self.unread and not (n.endswith("/") and n[:-1] in self.unread))
+
     def unsure(self, rel: str, known: bool) -> bool:
         """True when ``rel`` isn't listed but may well be there, so it must not count as deleted.
         ``known``: both sides had it before."""
@@ -190,23 +196,29 @@ class Folder:
     # -- reading ---------------------------------------------------------------------------------
 
     def ensure(self) -> None:
-        made = not self.root.is_dir()
         self.root.mkdir(parents=True, exist_ok=True)
-        self.identify(made=made)
+        self.identify()
 
-    def identify(self, *, made: bool = False) -> str:
-        """An id for this very folder, kept in Oracle's own files. A new one when the folder is in
-        another place than before, or was ``made`` just now (the one before is gone)."""
-        path = self.data / "folder.json"
+    def identify(self) -> str:
+        """An id for this very folder in this very place. It is kept in a file inside the folder, so it goes with
+        it: a folder that was made again, whoever made it, or an empty mount point has none and gets a new one.
+        So does a copy in another place, which may not hold everything yet."""
         with self._lock:
-            raw = read_json(path, None)
-            if (not made and isinstance(raw, dict) and raw.get("root") == str(self.root)
-                    and isinstance(raw.get("id"), str) and raw["id"]):
-                return str(raw["id"])
+            found = self._id()
+            if found:
+                return found
             new = uuid.uuid4().hex
-            self.data.mkdir(parents=True, exist_ok=True)
-            write_json_atomic(path, {"root": str(self.root), "id": new})
+            write_json_atomic(self.root / _ID_FILE, {"id": new, "root": str(self.root)})
             return new
+
+    def _id(self) -> str:
+        try:
+            raw = json.loads((self.root / _ID_FILE).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return ""
+        if not isinstance(raw, dict) or raw.get("root") != str(self.root) or not isinstance(raw.get("id"), str):
+            return ""
+        return str(raw["id"])
 
     def path_of(self, rel: str) -> Path:
         """The file's place on disk, checked to be inside the folder (also through links)."""
@@ -255,7 +267,8 @@ class Folder:
                 except SharedError:
                     continue
                 try:
-                    if e.is_symlink():
+                    if e.is_symlink():  # (not shared, but a file or folder that became a link isn't deleted)
+                        unread.update((rel, rel + "/"))
                         continue
                     if e.is_dir(follow_symlinks=False):
                         stack.append((Path(e.path), rel + "/"))
@@ -289,6 +302,8 @@ class Folder:
                     with self._lock:
                         self._hashes[rel] = (st.st_size, st.st_mtime_ns, sha)
                 out[rel] = {"size": st.st_size, "mtime": int(st.st_mtime), "sha": sha}
+        if self._id() != folder_id:  # (it went, or became another one, while it was read: nothing here counts)
+            raise SharedError(MSG_MISSING, 404, "missing")
         self.too_big, self.too_many = too_big[:20], too_many
         return Listing(out, frozenset(unread), frozenset(too_big), too_many, folder_id)
 
@@ -380,7 +395,11 @@ class Folder:
                 old.parent.mkdir(parents=True, exist_ok=True)
                 if old.exists():
                     old = old.with_name(f"{old.name}.{uuid.uuid4().hex[:6]}")
-                shutil.copy2(path, old)
+                try:
+                    shutil.copy2(path, old)
+                except OSError:  # (half a copy helps nobody; the file itself is untouched)
+                    self._drop_from_trash(old)
+                    raise
             path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.replace(temp, path)
@@ -556,15 +575,15 @@ class Mirror:
 
     def _load_base(self, home: str, here: str, there: str) -> dict[str, str]:
         """What was agreed with this ``home`` for these two folders (Folder.identify); nothing when
-        either is another folder now. A state file or a home from before Oracle 3.12 doesn't name
-        them: then it counts."""
+        either is another folder now, or when that isn't known (a state file from before Oracle 3.12): files
+        are then compared afresh once, and nothing is taken for deleted."""
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         if not isinstance(raw, dict) or raw.get("home") != home or not isinstance(raw.get("base"), dict):
             return {}
-        if any(raw.get(key) and now and raw[key] != now for key, now in (("here", here), ("there", there))):
+        if raw.get("here", "") != here or raw.get("there", "") != there:
             return {}
         return {k: v for k, v in raw["base"].items() if isinstance(k, str) and sha_ok(v)}
 
@@ -753,7 +772,7 @@ class Mirror:
                 text += f" {len(folder.too_big)} file(s) over {MAX_FILE_BYTES // 1024 ** 3} GB stay on this machine."
             if folder.too_many:
                 text += f" Only the first {MAX_FILES:,} files are shared."
-            unread = len(mine.unread) + len(home.unread)
+            unread = mine.blocked() + home.blocked()
             if unread:
                 text += (f" {unread} file(s) or folder(s) can't be read right now, maybe because another program has "
                          "them open. They are left alone until they can be.")

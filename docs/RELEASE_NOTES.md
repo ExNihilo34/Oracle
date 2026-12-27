@@ -57,7 +57,8 @@ computers from a chat. And its logo now shows what it is doing.**
   doesn't run it, or stops it at once, and says why.
 * **The shared folder no longer takes a file for deleted when Oracle just can't read it**, for example because another
   program has it open, or when you choose another place for the folder. Before, such files went to Oracle's trash on
-  your other computers.
+  your other computers. Once after this update, Oracle compares both sides afresh: a file you deleted in between may come
+  back, and a file that differs is kept twice.
 
 ## Honest limits
 
