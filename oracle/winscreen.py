@@ -702,16 +702,19 @@ def _base_name(path: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-_RUNNING_RE = re.compile(r"\s+[-\u2013]\s+\d+ running windows?$", re.I)
+_BUTTON_RE = re.compile(r"\s+(?:[-\u2013]\s+(\d+) running windows?|pinned)$", re.I)
 
 
-def taskbar_thing(name: str, apps: Mapping[str, str]) -> Thing:
-    """What a button of the taskbar opens. ``name``: as Windows says it, "Notepad pinned" or "Notepad - 1
-    running window"."""
-    running = bool(_RUNNING_RE.search(name))
-    plain = re.sub(r"\s+pinned$", "", _RUNNING_RE.sub("", name), flags=re.I).strip()
-    paths = tuple(path for display, path in apps.items() if display.casefold() == plain.casefold())
-    return Thing(plain, paths, installed=bool(paths), switches=running)
+def taskbar_thing(name: str, apps: Mapping[str, str], pins: Sequence[str] = ()) -> Thing:
+    """What a button of the taskbar opens. ``name``: as Windows says it, "Notepad pinned", "Notepad - 1 running
+    window" or both. ``pins``: the shortcuts that are pinned there; one with this name counts as well."""
+    running, plain = False, name.strip()
+    while found := _BUTTON_RE.search(plain):
+        running, plain = running or bool(found[1]), plain[:found.start()]
+    wanted = plain.casefold()
+    paths = [path for display, path in apps.items() if display.casefold() == wanted]
+    paths += [pin for pin in pins if os.path.splitext(os.path.basename(pin))[0].casefold() == wanted]
+    return Thing(plain, tuple(paths), installed=tuple(sorted(apps.values())), switches=running)
 
 
 class WinScreen:
@@ -1401,12 +1404,17 @@ class WinScreen:
         menu, name = found
         if files:
             folders = self._desktop_folders() if win.desktop else uia.open_folders(win.hwnd)
-            paths = uia.files_called(name, folders)
-            shortcut = bool(paths) and all(p.lower().endswith(".lnk") for p in paths)
-            return Thing(name, paths, installed=shortcut and name.casefold() in {n.casefold() for n in self.apps()})
+            return Thing(name, uia.files_called(name, folders), installed=tuple(sorted(self.apps().values())))
         if menu or win.cls in MENU_CLASSES:
             return Thing(name, menu=True)
-        return taskbar_thing(name, self.apps())
+        folder = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Internet Explorer" / "Quick Launch" / "User Pinned" / "TaskBar"
+        try:
+            pins = [str(p) for p in folder.iterdir()]
+        except FileNotFoundError:
+            pins = []
+        except OSError:
+            return None
+        return taskbar_thing(name, self.apps(), pins)
 
     def single_click(self) -> bool:
         """Explorer's option "Single-click to open an item" (a bit of its ShellState)."""
