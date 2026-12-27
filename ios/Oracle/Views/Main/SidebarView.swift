@@ -7,6 +7,8 @@ struct SidebarView: View {
     /// iPhone: the list is a drawer that closes when a chat is chosen, so the search ends with it
     /// (on iPad the list stays next to the chat and keeps its search).
     var endsSearchOnNavigate = false
+    /// iPhone: false while the drawer is closed, so nothing moves off screen.
+    var isVisible = true
     @State private var query = ""
     @State private var isSearching = false
 
@@ -31,13 +33,15 @@ struct SidebarView: View {
         .toolbar {
             // "New chat" is the first row of the list (and the chat screen has its own pencil).
             ToolbarItem(placement: .topBarLeading) {
+                // Its own width: held sideways, the lower bar offers it so little that the name was cut to "O…".
                 BrandLockup()
+                    .fixedSize()
             }
         }
         .toolbarBackground(Theme.sidebar, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarFooter()
+            SidebarFooter(isVisible: isVisible)
         }
     }
 
@@ -374,6 +378,7 @@ private struct SectionLabel: View {
 /// Status of the PC and the account/settings row at the bottom of the sidebar.
 private struct SidebarFooter: View {
     @Environment(AppModel.self) private var app
+    var isVisible: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -400,7 +405,7 @@ private struct SidebarFooter: View {
     private var statusRow: some View {
         let summary = app.statusSummary
         return HStack(spacing: Theme.Space.sm) {
-            StatusDot(color: summary.color, size: 6)
+            StatusMark(look: summary.look, isVisible: isVisible)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(summary.text)

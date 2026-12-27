@@ -67,7 +67,7 @@ change (synchronized folders); a new target or folder outside them needs the sam
   images when the model supports vision (downscale to ≤ 1600 px JPEG 0.8, send as data URLs),
   model picker menu (current model, list from `/api/models`, progress while loading; select →
   `POST /api/models/select`), Send/Stop button, haptics on send.
-* **Status**: a status pill in the toolbar from `GET /api/events` (model name, loading %, server
+* **Status**: Oracle's logo as the state (`StatusMark`, as in the web page), a status pill in the toolbar from `GET /api/events` (model name, loading %, server
   state); reconnecting banner.
 * **Settings sheet**: server address, signed-in device name, Sign out (calls `/api/logout`,
   clears Keychain; if the PC can't be reached, the Connect screen says to remove the iPhone on

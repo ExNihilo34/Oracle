@@ -549,8 +549,28 @@ ul, ol { margin: 0; padding: 0; }
 .status-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .status-model { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-13); color: var(--text-secondary); font-weight: 500; }
 .status-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.status-hw { font-size: var(--fs-12); color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 14px; }
+.status-hw { font-size: var(--fs-12); color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 24px; }
 .status-row .icon { color: var(--text-tertiary); }
+/* Oracle's logo in place of a status dot. Each state has its own shape as well as its colour
+   (ui/statusmarkstate.js); ui/statusmark.js turns it. The glow is a plain gradient, not a filter:
+   a blur would be worked out again for every picture. */
+.status-model .status-mark { position: relative; flex: none; width: 16px; height: 16px; overflow: visible; color: var(--accent); }
+.status-mark .sm-glow { position: absolute; inset: -6px; border-radius: 50%; overflow: visible; opacity: 0; background: radial-gradient(closest-side, currentColor, transparent); }
+.sm-logo { position: relative; display: block; overflow: visible; fill: none; stroke: currentColor; stroke-width: 5; stroke-linecap: round; }
+.sm-glyph { stroke-width: 3.6; }
+.sm-fade { stroke-linecap: butt; opacity: 0.5; }
+.sm-core { fill: currentColor; stroke: none; }
+.sm-core, .sm-alert, .sm-slash { display: none; }
+.status-mark[data-look="working"] .sm-core { display: inline; }
+.status-mark[data-look="starting"] { color: var(--warning); }
+.status-mark[data-look="starting"] .sm-ring { stroke-dasharray: 70 30; }
+.status-mark[data-look="retrying"] { color: var(--warning); }
+.status-mark[data-look="retrying"] .sm-ring, .status-mark[data-look="offline"] .sm-ring { stroke-dasharray: 12 13; stroke-linecap: butt; }
+.status-mark[data-look="offline"], .status-mark[data-look="problem"] { color: var(--danger); }
+.status-mark[data-look="offline"] .sm-slash, .status-mark[data-look="problem"] .sm-alert { display: inline; }
+.status-mark[data-look="offline"] .sm-glyph, .status-mark[data-look="problem"] .sm-glyph { display: none; }
+.status-mark[data-look="empty"] { color: var(--text-tertiary); }
+.status-mark[data-look="empty"] .sm-logo { stroke-width: 3; }
 .account-row { height: 44px; }
 .avatar {
   width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center;

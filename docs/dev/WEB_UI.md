@@ -152,7 +152,7 @@ Desktop (≥ 900 px):
   radius 8, 14 px title in `--text-secondary` (current chat: `--active` fill and `--text`),
   ellipsis, a small pulsing accent dot when that chat is generating, and a "…" button revealed on
   hover/focus opening a menu (Star/Unstar, Rename, Delete with a confirm dialog). Bottom: a quiet
-  status row (model name, a 6 px state dot, hardware summary in 12 px tertiary; click = model
+  status row (Oracle's logo as the state, 16 px, see below; model name, hardware summary in 12 px tertiary; click = model
   picker) and an account/settings row (circle with the user's initial, name, gear icon).
 * **Main column** (content max width `--content-w`: 768 px, or 960 px with Settings → Appearance →
   Chat width → Wide; centered):
@@ -372,8 +372,14 @@ Desktop (≥ 900 px):
   of the page: Done, the X, Esc, a click outside, another tab, Ctrl+Shift+O, and the browser's
   Back (the address is put back first, see `holdSettingsRoute` in `app.js`).
 * **Connection lost**: a slim banner at the top of the main column ("Reconnecting…" with a small
-  spinner) when `/api/events` drops; auto-reconnect with backoff; the sidebar status dot turns
-  warning/danger.
+  spinner) when `/api/events` drops; auto-reconnect with backoff; the logo in the
+  sidebar's status row falls to pieces (amber while it tries again, red and crossed out when it can't).
+* **The logo in the status row** (3.12; the owner asked for it: turning clockwise, glowing, blinking, going
+  through its colours): `ui/statusmarkstate.js` decides the state from the status, `ui/statusmark.js` draws
+  it. Every state has its own shape, not only its colour. A model that isn't in memory is still "Connected":
+  it loads with the next message. A timer draws 12 pictures a second while Oracle rests and 24 while it
+  works, none while the page or sidebar is hidden, and `prefers-reduced-motion` keeps it still. Don't turn
+  it into a CSS animation: that runs at the screen's full rate, on the graphics card the model needs.
 * **Loading** (first paint before status arrives): the sidebar and composer skeletons in final
   position (subtle `--surface` shimmer), never a blank page or spinner-only screen.
 
