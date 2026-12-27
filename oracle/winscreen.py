@@ -1408,6 +1408,17 @@ class WinScreen:
             return Thing(name, menu=True)
         return taskbar_thing(name, self.apps())
 
+    def single_click(self) -> bool:
+        """Explorer's option "Single-click to open an item" (a bit of its ShellState)."""
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer") as key:
+                state = winreg.QueryValueEx(key, "ShellState")[0]
+            return not state[4] & 0x20
+        except (OSError, IndexError, TypeError):
+            return False
+
     def _desktop_folders(self) -> tuple[str, ...]:
         """The person's desktop and the one everybody has (OneDrive may have moved the first)."""
         import winreg
@@ -1422,15 +1433,13 @@ class WinScreen:
                 return ()
         return tuple(out)
 
-    def address(self, win: WindowInfo) -> str | None:
+    def address(self, win: WindowInfo, point: tuple[int, int] | None = None) -> str | None:
         from oracle import uia
 
         u = _api().user32
-        # (A menu or a list of a page is a window of its own, without an address bar.)
-        front = self.foreground()
-        for hwnd in dict.fromkeys((win.hwnd, u.GetAncestor(win.hwnd, GA_ROOTOWNER) or 0,
-                                   front.hwnd if front.exe == win.exe else 0)):
-            found = uia.browser_address(int(hwnd)) if hwnd else None
+        # (A menu or a list of a page is a window of its own, without a page: it belongs to the browser's.)
+        for hwnd in dict.fromkeys((win.hwnd, u.GetAncestor(win.hwnd, GA_ROOTOWNER) or 0)):
+            found = uia.browser_address(int(hwnd), point) if hwnd else None
             if found is not None:
                 return found
         return None

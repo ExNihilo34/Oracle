@@ -197,26 +197,62 @@ def find_mac_thing(element: Any, get: Callable[[Any, str], Any]) -> Thing | None
 
 
 def find_mac_address(window: Any, get: Callable[[Any, str], Any], clock: Callable[[], float] = time.monotonic) -> str | None:
-    """The address a browser window shows, through its accessibility elements; None when there is none."""
-    document = get(window, "AXDocument")
-    if document:
-        return str(document)
-    until, bar = clock() + 1.5, None
+    """What a browser window shows: a line for the window's document, for every page in it and for the address bar.
+    None when that can't be told for sure (no page, one without an address, too much in the window)."""
+    until, pages, bars, inner = clock() + 1.5, set(), set(), []
+    if get(window, "AXDocument"):
+        pages.add(str(get(window, "AXDocument")))
     todo = deque([(window, False)])
-    for _ in range(700):
-        if not todo or clock() > until:
+    for _ in range(1_500):
+        if not todo:
             break
+        if clock() > until:
+            return None
         element, in_toolbar = todo.popleft()
         role = str(get(element, "AXRole") or "")
-        if role == "AXWebArea":  # (what is inside is the page's: it is never looked at)
-            url = get(element, "AXURL")
-            if url:
-                return str(url)
+        if role == "AXWebArea":
+            url = str(get(element, "AXURL") or "")
+            if not url:
+                return None
+            pages.add(url)
+            inner.append(element)
             continue
-        if role in ("AXTextField", "AXComboBox") and in_toolbar and bar is None:
-            bar = str(get(element, "AXValue") or "")
+        if role in ("AXTextField", "AXComboBox") and in_toolbar and str(get(element, "AXValue") or "").strip():
+            bars.add(str(get(element, "AXValue")).strip())  # (it may be a field to search the page: it can only make it stricter)
         todo.extend((child, in_toolbar or role == "AXToolbar") for child in get(element, "AXChildren") or ())
-    return bar
+    if not pages or todo:
+        return None
+    # Frames of other sites, as far as there is time for them (the one that is used is looked for by itself).
+    todo = deque((child, False) for page in inner for child in get(page, "AXChildren") or ())
+    for _ in range(400):
+        if not todo or clock() > until:
+            break
+        element, _unused = todo.popleft()
+        if str(get(element, "AXRole") or "") == "AXWebArea" and get(element, "AXURL"):
+            pages.add(str(get(element, "AXURL")))
+        todo.extend((child, False) for child in get(element, "AXChildren") or ())
+    return "\n".join(sorted(pages | bars))
+
+
+def the_window(win: WindowInfo, windows: Sequence[tuple[Any, str, Rect]]) -> Any:
+    """Which of a program's windows (element, title, place) is ``win``: the one in the same place, and of several there
+    the one with its title. None when that isn't one."""
+    here = [(w, title) for w, title, rect in windows if all(abs(a - b) <= 3 for a, b in zip(rect, win.rect, strict=True))]
+    if len(here) > 1:
+        here = [(w, title) for w, title in here if title == win.title]
+    return here[0][0] if len(here) == 1 else None
+
+
+def mac_pages_around(element: Any, get: Callable[[Any, str], Any]) -> set[str]:
+    """The addresses of the pages this element lies in."""
+    out = set()
+    for _ in range(100):
+        if element is None:
+            break
+        if str(get(element, "AXRole") or "") == "AXWebArea" and get(element, "AXURL"):
+            out.add(str(get(element, "AXURL")))
+        element = get(element, "AXParent")
+    return out
 
 
 class MacScreen:
@@ -778,10 +814,21 @@ class MacScreen:
             log.debug("Reading what is under the pointer failed", exc_info=True)
             return None
 
-    def address(self, win: WindowInfo) -> str | None:
-        """The page's own address (a window's document, or the web area's), else what the address bar says."""
+    def single_click(self) -> bool:
+        return False
+
+    def address(self, win: WindowInfo, point: tuple[int, int] | None = None) -> str | None:
+        """``find_mac_address`` of exactly this window, with the frame at ``point`` (or where the keys go)."""
         try:
-            from ApplicationServices import AXUIElementCopyAttributeValue, AXUIElementCreateApplication
+            from ApplicationServices import (
+                AXUIElementCopyAttributeValue,
+                AXUIElementCopyElementAtPosition,
+                AXUIElementCreateApplication,
+                AXUIElementSetMessagingTimeout,
+                AXValueGetValue,
+                kAXValueCGPointType,
+                kAXValueCGSizeType,
+            )
 
             def get(element: Any, name: str) -> Any:
                 err, value = AXUIElementCopyAttributeValue(element, name, None)
@@ -792,9 +839,23 @@ class MacScreen:
             if not pid:
                 return None
             app = AXUIElementCreateApplication(pid)
-            named = [w for w in get(app, "AXWindows") or () if win.title and str(get(w, "AXTitle") or "") == win.title]
-            window = named[0] if len(named) == 1 else get(app, "AXFocusedWindow") or get(app, "AXMainWindow")
-            return find_mac_address(window, get) if window is not None else None
+            AXUIElementSetMessagingTimeout(app, 1.0)  # (a browser that hangs is waited for one second a time)
+
+            def place(window: Any) -> Rect:
+                ok, at = AXValueGetValue(get(window, "AXPosition"), kAXValueCGPointType, None)
+                fine, size = AXValueGetValue(get(window, "AXSize"), kAXValueCGSizeType, None)
+                return self._px_rect({"X": at.x, "Y": at.y, "Width": size.width, "Height": size.height}) if ok and fine else (0, 0, 0, 0)
+
+            window = the_window(win, [(w, str(get(w, "AXTitle") or ""), place(w)) for w in get(app, "AXWindows") or ()])
+            found = find_mac_address(window, get) if window is not None else None
+            if found is None:
+                return None
+            if point:
+                err, element = AXUIElementCopyElementAtPosition(app, point[0] / self._scale, point[1] / self._scale, None)
+                element = element if err == 0 else None
+            else:
+                element = get(app, "AXFocusedUIElement")
+            return "\n".join(sorted({*found.split("\n"), *mac_pages_around(element, get)}))
         except Exception:  # noqa: BLE001 - it can't be told: the person is asked
             log.debug("Reading a browser's address failed", exc_info=True)
             return None

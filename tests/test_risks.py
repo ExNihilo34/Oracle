@@ -364,23 +364,17 @@ def test_the_screen():
     for title in ("TradingView", "Fidelity Investments", "Apple Inc. (AAPL)", "Review order", "Confirm your order", "Buy AAPL",
                   "BTC/USD", "Order ticket", "NinjaTrader 8", "Chase Online", "MetaMask"):
         assert screen(title) == "money", title
-    for title in ("Best pocket knives", "Report (PDF)", "How to buy a car", "Phantom of the Opera", "Wise words", "Jupiter - Wikipedia"):
+    for title in ("Best pocket knives", "Report (PDF)", "How to buy a car", "Phantom of the Opera", "Wise words", "Jupiter - Wikipedia", "echo $PATH - Notepad",
+                  "ACME Holdings (USA)", "Group (A) - Excel", "Portfolio website design"):
         assert screen(title) == "", title
     assert screen(program="pythonw Pythonw") == "hidden"  # (whose window that is, nobody can see)
 
 
-def test_the_persons_own_trading_programs(monkeypatch):
-    """By fingerprint: a distinctive name anywhere, an ordinary word only as a whole part of a title."""
-    monkeypatch.setattr(r, "_OWN_WORDS", frozenset({r._print("brokerella")}))
-    monkeypatch.setattr(r, "_OWN_PARTS", frozenset({r._print("bucket")}))
-    for title in ("Brokerella 6.2.2", "log of brokerella", "Bucket", "Bucket 1.2 - Chrome", "D:\\Bucket"):
-        assert r.screen(program_="chrome Chrome", title=title) == "money", title
-    assert r.screen(program_="bucket Bucket", title="") == "money"
-    assert r.screen(program_="chrome Chrome", title="Best bucket lists - Chrome") == ""
-
-
 @pytest.mark.parametrize(("text", "risk"), [
-    (None, "hidden"), ("", ""), ("about:blank", ""), ("chrome://newtab/", ""), ("weather berlin", ""), ("robinhood", "money"),
+    (None, "hidden"), ("", ""), ("about:blank", "hidden"), ("blob:https://example.org/1", "hidden"), ("chrome://downloads/", "hidden"), ("about:home", ""),
+    ("fidelity.com.", "money"), ("localhost:3000/a%20b", "hidden"), ("https://example.org/a%20b", ""), ("fidelity.com/a%20b", "money"), ("a.shop/%63heckout", "money"), ("a.site/?view=trade", "money"), ("a.site/#/trade", "money"),
+    ("robinhood-com.translate.goog/stocks", "money"), ("example-org.translate.goog/x", ""), ("web.archive.org/web/2026/https://www.fidelity.com/", "money"),
+    ("example.org\nweather", ""), ("weather\nhttps://robinhood.com/", "money"), ("example.org\nlocalhost:3000", "hidden"), ("chrome://newtab/", ""), ("weather berlin", ""), ("robinhood", "money"),
     ("github.com/a/b", ""), ("en.wikipedia.org/wiki/Trade", ""), ("news.site.com/trade-war", ""), ("google.com/search?q=trading+cards", ""),
     ("https://www.fidelity.com", "money"), ("invest.schwab.com/x", "money"), ("app.uniswap.org/swap", "money"), ("a.shop/checkout", "money"),
     ("a.shop/gp/cart?x=1", "money"), ("gemini.com", "money"), ("gemini.google.com/app", ""), ("example.com:8080/x", ""),
@@ -389,6 +383,7 @@ def test_the_persons_own_trading_programs(monkeypatch):
     ("https://robinhood.com@example.com/", ""), ("https://example.com@robinhood.com/", "money")])
 def test_the_address_of_a_page(text, risk):
     assert r.address(text) == risk
+    assert text is None or r.address(f"{text} my-ledger".strip(), ("my-ledger",)) == "listed"
 
 
 @pytest.mark.parametrize("code", [

@@ -366,18 +366,33 @@ class Node:
         return iter(self.kids)
 
 
-def test_the_address_bar_is_found_and_a_page_is_never_entered():
-    page = Node(uia._DOCUMENT, kids=[Node(uia._EDIT, "OmniboxViewViews", "example.org")])
-    view = Node(0, uia._PAGE_CLASS, kids=[Node(uia._EDIT, "OmniboxViewViews", "example.org")])
-    bar = Node(uia._TOOLBAR, kids=[Node(uia._EDIT, "Search", "find"), Node(uia._EDIT, "OmniboxViewViews", "robinhood.com")])
-    assert uia.find_address(Node(kids=[page, view, bar])) == "robinhood.com"
-    assert uia.find_address(Node(kids=[page, view])) is None
+def test_a_browser_window_is_read_whole_or_not_at_all():
+    inside = Node(uia._EDIT, "OmniboxViewViews", "false.example")
+    page = Node(uia._DOCUMENT, value="https://example.org/", kids=[inside])
+    broker = Node(0, uia._PAGE_CLASS, kids=[Node(uia._DOCUMENT, value="https://robinhood.com/")])
+    find = uia.find_address
+
+    def bar(text, cls="OmniboxViewViews"):
+        return Node(uia._TOOLBAR, kids=[Node(uia._EDIT, cls, text)])
+
+    assert find(Node(kids=[bar("example.org"), page])) == "example.org\nhttps://example.org/"
+    assert find(Node(kids=[bar("weather"), broker])) == "https://robinhood.com/\nweather"  # (words left in the bar)
+    assert find(Node(kids=[page, broker])) == "https://example.org/\nhttps://robinhood.com/"  # (two pages side by side)
+    assert find(Node(kids=[bar("example.org")])) is None and find(Node(kids=[bar("find", "Search")])) is None  # (no page)
+    assert find(Node(kids=[page, Node(uia._DOCUMENT)])) is None and find(Node(kids=[page, Node(0, uia._PAGE_CLASS)])) is None
     fox = Node(uia._TOOLBAR, kids=[Node(kids=[Node(uia._COMBO, "", "kraken.com", "urlbar-input")])])
-    assert uia.find_address(Node(kids=[page, fox])) == "kraken.com"
-    other = Node(uia._TOOLBAR, kids=[Node(uia._EDIT, "Address", "example.org")])
-    assert uia.find_address(Node(kids=[Node(uia._EDIT, "", "elsewhere"), other])) == "example.org"
+    assert find(Node(kids=[page, fox])) == "https://example.org/\nkraken.com"
     ticks = iter(range(100))
-    assert uia.find_address(Node(kids=[Node(kids=[bar])]), clock=lambda: next(ticks)) is None  # (it took too long)
+    assert find(Node(kids=[page, Node(kids=[bar("x")])]), clock=lambda: next(ticks)) is None  # (it took too long)
+    assert find(Node(kids=[page, *[Node(1)] * 2_000])) is None
+
+
+def test_the_frame_that_is_used():
+    frame, page = Node(uia._DOCUMENT, value="https://robinhood.com/"), Node(uia._DOCUMENT, value="https://example.org/")
+    button = Node(uia._BUTTON)
+    around = {button: frame, frame: page, page: None}
+    assert uia.pages_around(button, around.get) == {"https://robinhood.com/", "https://example.org/"}
+    assert uia.pages_around(None, around.get) == set()
 
 
 def test_what_is_under_the_pointer(tmp_path):
@@ -414,6 +429,9 @@ def test_the_walk_through_a_real_window():
     get = ctypes.WinDLL("user32").GetDesktopWindow
     get.restype = wintypes.HWND
     automation = uia._Automation()
+    timeout = ctypes.c_uint32()
+    assert automation.patient or automation.call(automation._p, uia._GET_TIMEOUT, ctypes.c_int32,
+                                                 (ctypes.c_void_p, ctypes.addressof(timeout))) == 0 and timeout.value == 1_000
     window = automation.window(get())
     assert window is not None and isinstance(window.prop(uia._P_TYPE), int) and isinstance(window.prop(uia._P_CLASS), str)
     assert next(iter(window.children()), None) is not None

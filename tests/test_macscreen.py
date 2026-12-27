@@ -56,19 +56,32 @@ def test_open_app_refuses_anything_but_an_app_folder(tmp_path):
         s.open_app(str(term))
 
 
-def test_the_address_of_a_mac_browser():
-    """The window's document, the web area's own address, or the text in the toolbar; never a page's field."""
+def test_what_a_mac_browser_shows():
     def get(element, name):
         return element.get(name)
 
-    field = {"AXRole": "AXTextField", "AXValue": "robinhood.com"}
-    bar = {"AXRole": "AXToolbar", "AXChildren": [field]}
-    page = {"AXRole": "AXWebArea", "AXChildren": [{"AXRole": "AXToolbar", "AXChildren": [{**field, "AXValue": "example.org"}]}]}
+    def page(url, *kids):
+        return {"AXRole": "AXWebArea", "AXURL": url, "AXChildren": list(kids)}
+
     find = macscreen.find_mac_address
+    bar = {"AXRole": "AXToolbar", "AXChildren": [{"AXRole": "AXTextField", "AXValue": "weather"}]}
     assert find({"AXDocument": "https://kraken.com/"}, get) == "https://kraken.com/"
-    assert find({"AXChildren": [page, bar]}, get) == "robinhood.com"
-    assert find({"AXChildren": [bar, {**page, "AXURL": "https://example.org/"}]}, get) == "https://example.org/"
-    assert find({"AXChildren": [page, field]}, get) is None
+    assert find({"AXChildren": [bar, page("https://robinhood.com/")]}, get) == "https://robinhood.com/\nweather"
+    assert find({"AXDocument": "https://a.org/", "AXChildren": [page("https://b.org/", {"AXChildren": [page("https://c.org/")]})]}, get) == \
+        "https://a.org/\nhttps://b.org/\nhttps://c.org/"  # (side by side, and a frame)
+    assert find({"AXChildren": [bar]}, get) is None and find({"AXChildren": [page("https://a.org/"), page("")]}, get) is None
+    assert find({"AXChildren": [page("https://a.org/"), *[{}] * 2_000]}, get) is None
+    frame = {"AXParent": {**page("https://c.org/"), "AXParent": page("https://a.org/")}}
+    assert macscreen.mac_pages_around(frame, get) == {"https://a.org/", "https://c.org/"}
+
+
+def test_which_window_of_a_mac_program():
+    win = screen.WindowInfo(5, title="News", rect=(0, 0, 800, 600))
+    here, there = (0, 1, 800, 600), (50, 50, 800, 600)
+    assert macscreen.the_window(win, [("a", "News", there), ("b", "Other", here)]) == "b"
+    assert macscreen.the_window(win, [("a", "News", here), ("b", "Other", here)]) == "a"
+    assert macscreen.the_window(win, [("a", "News", here), ("b", "News", here)]) is None
+    assert macscreen.the_window(win, [("a", "News", there)]) is None
 
 
 def test_what_is_under_the_pointer_on_a_mac():

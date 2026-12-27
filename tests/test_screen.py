@@ -2290,3 +2290,45 @@ async def test_harmless_things_open_without_a_question_in_bypass(tmp_path):
         why = [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"]
         assert why == ([risks.WHY[risk]] if risk else []), (there, action)
         assert bool(fake.inputs) is not bool(risk)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("exe", ["code", "cursor", "pycharm64", "devenv", "notepad++"])
+@pytest.mark.parametrize(("action", "asks"), [
+    (click_at(), True), ({"action": "key", "text": "f5"}, True), ({"action": "key", "text": "ctrl+f5"}, True), ({"action": "key", "text": "enter"}, True),
+    ({"action": "key", "text": "ctrl+shift+p"}, True), ({"action": "type", "text": "python run.py\n"}, True),
+    ({"action": "key", "text": "ctrl+s"}, False), ({"action": "key", "text": "down"}, False), ({"action": "type", "text": "x = 1"}, False)])
+async def test_nothing_is_run_from_a_code_editor_without_a_question(tmp_path, mode, exe, action, asks):
+    fake, ctl = ready(tmp_path, mode, NOTEPAD._replace(exe=exe, title="run.py"), ["skip"])
+    _, _, ctx = await run_steps(ctl, [LOOK, action])
+    why = [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"]
+    if mode == "bypass":
+        assert why == ([risks.WHY["hidden"]] if asks else [])
+    assert why or not asks
+    assert bool(fake.inputs) is not bool(why)
+
+
+async def test_one_click_may_open_a_file(tmp_path):
+    for one_click in (False, True):
+        fake, ctl = ready(tmp_path, "bypass", FILE_WINDOW, ["skip"])
+        fake.one_click = one_click
+        _, _, ctx = await run_steps(ctl, [LOOK, click_at()])
+        assert bool(fake.inputs) is not one_click
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("window", "action", "there", "address"), [
+    (NOTEPAD._replace(title="Ledger 6.2 - log"), click_at(), None, ""), (NOTEPAD._replace(exe="ledger", title=""), {"action": "type", "text": "x"}, None, ""),
+    (NOTEPAD, {"action": "open_app", "text": "Ledger"}, None, ""), (FILE_WINDOW, {**click_at(), "action": "double_click"}, "Ledger", ""),
+    (FILE_WINDOW._replace(cls="Shell_TrayWnd", title=""), click_at(), "Ledger", ""), (BROWSER, click_at(), None, "example.org/ledger")])
+async def test_the_persons_own_list_counts_everywhere(tmp_path, mode, window, action, there, address):
+    """In all three modes: in its window, and before it is started by its name, from a folder or the taskbar."""
+    fake, ctl = ready(tmp_path, mode, window, ["skip"])
+    ctl.auto = Autopilot(lambda: mode, lambda: "ledger")
+    (tmp_path / "notes.txt").write_text("x")
+    fake.apps_map = {"Ledger": str(tmp_path / "notes.txt")}
+    fake.thing = screen.Thing(there, (str(tmp_path / "notes.txt"),), switches=True) if there else None
+    fake.addresses[BROWSER.hwnd] = address
+    _, _, ctx = await run_steps(ctl, [LOOK, action])
+    waiting = [s for s in ctx.steps if s.get("status") == "waiting"]
+    assert len(waiting) == 1 and not fake.inputs and (mode == "ask" or waiting[0]["autoWhy"] == risks.WHY["listed"])

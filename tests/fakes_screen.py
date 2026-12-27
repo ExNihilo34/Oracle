@@ -90,6 +90,7 @@ class FakeScreen:
         self.apps_map = {"Notepad": r"C:\Windows\System32\notepad.exe", "Paint": r"C:\Windows\System32\mspaint.exe",
                          "Command Prompt": r"C:\Windows\System32\cmd.exe"}
         self.names = ["my-pc"]
+        self.one_click = False  # one click opens a file in Explorer
         self.thing: Thing | None = None  # what is under the pointer among files
         self.addresses: dict[int, str | None] = {}  # window -> what its address bar says
         self.after_input: Callable[[FakeScreen, str], None] | None = None  # what a program does with an input
@@ -238,7 +239,10 @@ class FakeScreen:
         self._rec("foreground")
         return self.fg
 
-    def address(self, win: WindowInfo) -> str | None:
+    def single_click(self) -> bool:
+        return self.one_click
+
+    def address(self, win: WindowInfo, point: tuple[int, int] | None = None) -> str | None:
         self._rec("address", win.hwnd)
         return self.addresses.get(win.hwnd, "example.org/page")
 

@@ -22,12 +22,12 @@ from __future__ import annotations
 
 import ast
 import builtins
-import hashlib
 import os
 import re
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from urllib.parse import unquote
 
 from oracle import starts
 
@@ -102,7 +102,7 @@ _MONEY = re.compile(
     r"(?<![_-])budget(?:[_ -]?(?:usd|dollars?)|[\"']?\s*[=:]\s*[\"']?\$?\d)|(?:daily|monthly|trade|spending)[_ -]budget"
     r")(?![a-z])|(?<!\S)--(?:live|real|no-(?:dry-run|paper))(?![\w-])", re.I)
 _MONEY_WINDOW = re.compile(
-    r"(?<![a-z])(?:bank(?:ing)?|pay(?:ment|ments|ing)?|checkout|check out|brokers?|invest(?:ing|ments?)?|wallet|portfolio|"
+    r"(?<![a-z])(?:bank(?:ing)?|pay(?:ment|ments|ing)?|checkout|check out|brokers?|invest(?:ing|ments?)?|wallet|portfolio(?! (?:web|site|design|template|project|page))|"
     r"place (?:your )?order|buy now|cart|billing)(?![a-z])", re.I)
 # Names that hardly any program has in it that doesn't trade: brokers and exchanges, the libraries for
 # them, orders. For what lies near a program, and for the inside of one that can't be read.
@@ -598,7 +598,7 @@ def under_pointer(name: str, paths: Sequence[str], *, menu: bool = False, switch
     name = " ".join(str(name or "").split())
     if is_listed([name, *paths], listed):
         return "listed"
-    if _money_seen(name) or _own_trading("", name) or any(is_money(p) or _own_trading("", p) for p in paths):
+    if _money_seen(name) or any(is_money(p) for p in paths):
         return "money"
     if switches and name:
         return ""
@@ -803,32 +803,14 @@ _MONEY_SEEN = re.compile(
     r"(?<![a-z])(?:trading ?view|think ?or ?swim|ninja ?trader|fidelity|vanguard|moomoo|futu|tiger brokers|merrill|"
     r"etoro|plus500|trading ?212|saxo|ameritrade|tastytrade|tradier|questrade|wealthsimple|public\.com|m1 finance|acorns|"
     r"sofi|betterment|wealthfront|stockcharts|meta ?mask|phantom wallet|rabby|exodus wallet|ledger live|trezor|uniswap|pancakeswap|raydium|"
-    r"jupiter exchange|hyperliquid|dydx|gmx|crypto\.com|gemini exchange|okx|bitget|gate\.io|mexc|bitfinex|cash app|"
+    r"jupiter exchange|hyperliquid|dydx|gmx|crypto\.com|gemini exchange|okx|bitget|gate\.io|mexc|bitfinex|cash app|firstrade|trade ?zero|lightspeed trad(?:er|ing)|ig (?:trading|markets|group)|bitmart|usaa|navy federal|"
     r"revolut|chase (?:online|bank|mobile)|wells fargo|citibank|capital one|american express|predictit|draftkings|fanduel|bet365|"
     r"(?:review|confirm|preview|submit|complete)(?: your)?(?: (?:buy|sell|market|limit|trade))? orders?|"
     r"order (?:ticket|entry|preview|review|confirmation|summary)|open orders|buying power|open positions|"
     r"confirm (?:your )?(?:purchase|payment|transfer|trade|swap)|(?:stock|share|options?) (?:price|chain|quote)s?)(?![a-z])", re.I)
 _TICKER = re.compile(r"\b(?:[Bb]uy|[Ss]ell|BUY|SELL|[Ss]hort|[Tt]rade)\s+(?:\d[\d.,]*\s+)?(?:shares? of\s+)?\$?[A-Z]{1,5}\b(?!\s+[A-Z]{2})|"
-                     r"\b(?:Inc|Corp|Corporation|Company|Co|Ltd|PLC|ETF|Trust|Holdings|Group|N\.?V|S\.?A)\.?,? ?\([A-Z.:]{1,12}\)|"
-                     r"(?:NYSE|NASDAQ|NasdaqGS|AMEX|CRYPTO|BINANCE|COINBASE)\s*:\s*[A-Z]|(?<![\w$])\$[A-Z]{2,5}\b|\b[A-Z]{2,5}[-/](?:USDT?|EUR|BTC)\b")
-# Trading programs of the person this Oracle was made for. This file is public, so their names aren't in it,
-# only fingerprints of them. The second kind are ordinary words: only as a whole part of a title.
-_OWN_WORDS = frozenset({"175fa523476e", "4952dcbc86ca", "6b1580f9ba87"})
-_OWN_PARTS = frozenset({"79b254413ff0", "5f45efba0286"})
-
-
-def _print(word: str) -> str:
-    return hashlib.blake2b(word.encode(), digest_size=6).hexdigest()
-
-
-def _own_trading(program_: str, title: str) -> bool:
-    text = f"{program_} {title}".lower()
-    if any(_print(word) in _OWN_WORDS for word in set(re.findall(r"[a-z]{3,}", text))):
-        return True
-    parts = [*program_.lower().split(), *re.split(r"\s[-|\u00b7\u2013\u2014:]\s|[\\/]", title.lower())]
-    return any(_print(re.sub(r"[\s\d.v_()-]*$|\.exe$", "", part.strip())) in _OWN_PARTS for part in parts)
-
-
+                     r"\b(?:Inc|Corp|Corporation|Company|Co|Ltd|PLC|ETF|Trust|Holdings|Group|N\.?V|S\.?A)\.?,? ?\((?!USA?\)|UK\)|EU\)|PDF\)|[A-E]\))[A-Z.:]{1,12}\)|"
+                     r"(?:NYSE|NASDAQ|NasdaqGS|AMEX|CRYPTO|BINANCE|COINBASE)\s*:\s*[A-Z]|\b[A-Z]{2,5}[-/](?:USDT?|EUR|BTC)\b")
 def _money_seen(text: str) -> bool:
     return is_money(text) or bool(_MONEY_WINDOW.search(text) or _MONEY_SEEN.search(text) or _TICKER.search(text))
 
@@ -844,31 +826,50 @@ _MONEY_HOST = re.compile(
     r"betterment|wealthfront|ninjatrader|tradovate|topstepx?|tradestation|thinkorswim|alpaca|metamask|phantom|uniswap|"
     r"pancakeswap|raydium|jup|hyperliquid|dydx|gmx|aave|opensea|crypto|gemini|okx|bitget|gate|mexc|bitfinex|kraken|cash|"
     r"wise|revolut|chase|wellsfargo|bankofamerica|citi|citibank|capitalone|americanexpress|usbank|pnc|ally|discover|"
-    r"dexscreener|birdeye|pump|stocktwits|predictit|polymarket|kalshi|draftkings|fanduel|bet365)"
+    r"dexscreener|birdeye|pump|stocktwits|predictit|polymarket|kalshi|draftkings|fanduel|bet365|"
+    r"firstrade|tradezero|lightspeed|ig|bitmart|ledger|usaa|navyfederal)"
     r"\.(?:com|org|net|io|app|exchange|fun|ag|finance|xyz|trade|fi|us|eu|ca|markets|co|uk|co\.uk|bank)$", re.I)
 _NOT_TRADING = re.compile(r"(?:^|\.)gemini\.google\.com$", re.I)
 _MONEY_PATH = re.compile(r"(?<!/wiki)/(?:checkouts?|cart|basket|orders?|order-?(?:ticket|entry|review)|place-?order|trad(?:e|es|ing)|buy|sell|swap|billing|"
-                         r"payments?|pay|withdraw(?:als?)?|deposits?|transfers?|portfolio|positions|brokerage|wallet)(?=[/?#]|$)", re.I)
+                         r"payments?|pay|withdraw(?:als?)?|deposits?|transfers?|portfolio|positions|brokerage|wallet)(?=[/?#]|$)|[?&](?:view|page|tab|action|mode|screen|step|route|section)="
+                         r"(?:checkout|cart|orders?|trad(?:e|es|ing)|buy|sell|swap|billing|payments?|pay|withdraw|transfer|portfolio)(?=[&#]|$)", re.I)
+_INSIDE = re.compile(r"https?://([^/\s?#&:]+)", re.I)  # another site's address in an address: a copy or a translation of it
+_BROWSERS_OWN = re.compile(r"(?:about:(?:newtab|home|privatebrowsing|preferences|settings)|[a-z]+://(?:newtab|new-tab-page|new-tab-page-third-party|"
+                           r"settings|history|bookmarks|favorites|home|startpage|version|whats-new)(?=[/?#]|$))\S*", re.I)
 _NEAR_HOST = re.compile(r"^(?:localhost|\[.*\]|[\d.]+|0x[0-9a-f]+|[^.]+|.*\.(?:local|lan|home|internal|ts\.net|arpa|localhost))$", re.I)
 
 
-def address(text: str | None) -> str:
-    """What the address bar of a browser says (None: it can't be read). A site for money or trading is
-    "money" whatever its title says; what can't be told, a file or a page on somebody's own computer,
-    which may be a trading program's, is "hidden"."""
+def address(text: str | None, listed: Sequence[str] = ()) -> str:
+    """What a browser shows (None: it can't be read): a line for the address bar and for every page in the
+    window; the strictest counts. A site for money or trading is "money" whatever its title says; what can't
+    be told, a file or a page on somebody's own computer, which may be a trading program's, is "hidden"."""
     if text is None:
         return "hidden"
+    if is_listed([text, unquote(text)], listed):
+        return "listed"
+    found_all = {_one_address(line) for line in text.split("\n")}
+    return "money" if "money" in found_all else "hidden" if "hidden" in found_all else ""
+
+
+def _one_address(text: str) -> str:
     text = text.strip()
+    if not re.search(r"\s", text):  # (else words to search for)
+        text = re.sub(r"\s", "_", unquote(text))
     found = _ADDRESS.fullmatch(text)
     scheme, host, path = (found.group(1) or "", found.group(2) or "", found.group(3) or "") if found else ("", "", "")
     if scheme and text[len(scheme):].startswith(":") and not text[len(scheme):].startswith("://") and scheme.lower() != "about" and "." in scheme:
         scheme, host = "", scheme  # (example.com:8080)
-    if not text or scheme.lower() in ("about", "chrome", "edge", "brave", "vivaldi", "opera", "arc", "favorites", "view-source"):
-        return "money" if scheme.lower() == "view-source" and _money_seen(text) else ""
+    if not text or _BROWSERS_OWN.fullmatch(text):
+        return ""
     if not found or not host or not (scheme or path or "." in host or host[0] == "[" or host.lower() == "localhost"):
-        return "money" if _money_seen(text) else "hidden" if scheme and not host else ""  # (words to search for)
-    if scheme and scheme.lower() not in ("http", "https"):
-        return "hidden"  # (a file, an extension's own page, such as a wallet's)
+        return "money" if _money_seen(text) else "hidden" if re.match(r"[a-z][a-z0-9+.-]*:\S", text, re.I) else ""  # (words to search for)
+    if scheme and scheme.lower() not in ("http", "https"):  # (a file, an extension's own page such as a wallet's, the
+        return "hidden"  # list of downloads, an empty page that another one fills)
+    host = host.rstrip(".")
+    if host.lower().endswith(".translate.goog"):
+        return _one_address(host[:-len(".translate.goog")].replace("--", "\0").replace("-", ".").replace("\0", "-") + path) or ""
+    if any(_MONEY_HOST.search(other) or is_money(other) for other in _INSIDE.findall(path)):
+        return "money"
     if _NOT_TRADING.search(host):
         return ""
     if _MONEY_HOST.search(host) or _MONEY_PATH.search(path) or is_money(host) or _MONEY_WINDOW.search(host.replace(".", " ")):
@@ -883,7 +884,7 @@ def screen(*, program_: str, title: str, typed: str = "", sensitive: bool = Fals
     where = f"{program_} {title}"
     if is_listed([where, typed], listed):
         return "listed"
-    if _money_seen(where) or _own_trading(program_, title) or (typed and is_money(typed)):
+    if _money_seen(where) or (typed and is_money(typed)):
         return "money"
     if RUNTIMES.intersection(program_.lower().split()[:1]):
         return "hidden"

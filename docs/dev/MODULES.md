@@ -1446,9 +1446,10 @@ Since Oracle 3.12: `masked_parts` / `visible_parts` (a hidden window is black on
 `app_allowed` / `allow_app` (once for each program), `answer(chat_id, ask_id, value)`, `use_problem`, `here_problem`.
 
 **Trading and money** are asked about in every mode, and not only by a window's title: `risks.screen` (names of
-programs, a share with its ticker, order pages, fingerprints of the person's own programs, windows of a script's
-runtime), `risks.address` (what the browser's address bar says; one that can't be read, a file or a page on
-somebody's own computer is asked about), `starts_something` (whatever could start a program in Explorer, a menu,
+programs, a share with its ticker, order pages, windows of a script's runtime), the person's own
+list "Always ask about" (names of their own programs belong there, not in this public code), `risks.address` (the
+strictest of all pages in the browser's window and its address bar; what can't be read for sure, a file or a page on
+somebody's own computer is asked about), code editors (`EDITORS`: a click, Enter and most shortcuts may run something), `starts_something` (whatever could start a program in Explorer, a menu,
 the taskbar, the Finder or the Dock; for a click `thing_at` reads what is under the pointer and
 `risks.under_pointer` judges it, so a folder, a document or an installed harmless program needs no question in Bypass, and what
 can't be read does). Between the parts of one action `_still_there` compares the window, before

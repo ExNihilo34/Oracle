@@ -19,13 +19,14 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-MAX_ELEMENTS = 700
+MAX_ELEMENTS = 1_500
 MAX_SECONDS = 1.5
 # UI Automation's own numbers (UIAutomationClient.h): properties, control types, slots in the interfaces.
 _P_TYPE, _P_AUTOMATION_ID, _P_CLASS, _P_VALUE = 30003, 30011, 30012, 30045
 _P_NAME = 30005
 _BUTTON, _LIST_ITEM, _MENU_ITEM, _DATA_ITEM = 50000, 50007, 50011, 50029
-_ELEMENT_FROM_POINT, _PARENT = 7, 3
+_ELEMENT_FROM_POINT, _FOCUSED, _PARENT = 7, 8, 3
+_PUT_CONNECTION_TIMEOUT, _GET_TIMEOUT, _PUT_TIMEOUT = 61, 62, 63  # IUIAutomation2, which goes on after IUIAutomation's 58
 _EDIT, _COMBO, _TOOLBAR, _DOCUMENT = 50004, 50003, 50021, 50030
 _RELEASE = 2
 _ELEMENT_FROM_HANDLE, _RAW_VIEW_WALKER = 6, 16
@@ -55,6 +56,8 @@ class _PARAMS(ctypes.Structure):
 _CLSID = _GUID(0xFF48DBA4, 0x60EF, 0x4201, (ctypes.c_uint8 * 8)(0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E))
 _IID = _GUID(0x30CBE57D, 0xD9D0, 0x452A, (ctypes.c_uint8 * 8)(0xAB, 0x13, 0x7A, 0xC5, 0xAC, 0x48, 0x25, 0xEE))
 
+_CLSID_8 = _GUID(0xE22AD333, 0xB25F, 0x460C, (ctypes.c_uint8 * 8)(0x83, 0xD0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xC9))
+_IID_2 = _GUID(0x34723AFF, 0x0C9D, 0x49D0, (ctypes.c_uint8 * 8)(0x98, 0x96, 0x7A, 0xB5, 0x2D, 0xF8, 0xCD, 0x8A))
 _SHELL_WINDOWS = _GUID(0x9BA05972, 0xF6A8, 0x11CF, (ctypes.c_uint8 * 8)(0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39))
 _IDISPATCH = _GUID(0x00020400, 0, 0, (ctypes.c_uint8 * 8)(0xC0, 0, 0, 0, 0, 0, 0, 0x46))
 
@@ -95,7 +98,14 @@ class _Automation:
         self._create = ole.CoCreateInstance
         self._create.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
         self._create.restype = ctypes.c_int32
-        self._p = made = self._new(_CLSID, _IID, 1)
+        self.patient = True
+        try:  # (Windows 8 and later: a program that hangs is waited for one second, not half a minute)
+            self._p = made = self._new(_CLSID_8, _IID_2, 1)
+            for slot in (_PUT_CONNECTION_TIMEOUT, _PUT_TIMEOUT):
+                self.call(made, slot, ctypes.c_int32, (ctypes.c_uint32, 1_000))
+            self.patient = False
+        except OSError:
+            self._p = made = self._new(_CLSID, _IID, 1)
         self._walker = ctypes.c_void_p()
         if self.call(made, _RAW_VIEW_WALKER, ctypes.c_int32, (ctypes.c_void_p, ctypes.addressof(self._walker))) != 0:
             raise OSError("UI Automation has no walker")
@@ -113,6 +123,11 @@ class _Automation:
         out = ctypes.c_void_p()
         failed = self.call(self._p, _ELEMENT_FROM_POINT, ctypes.c_int32, (_POINT, _POINT(x, y)),
                            (ctypes.c_void_p, ctypes.addressof(out)))
+        return _Element(self, out) if not failed and out else None
+
+    def focused(self) -> _Element | None:
+        out = ctypes.c_void_p()
+        failed = self.call(self._p, _FOCUSED, ctypes.c_int32, (ctypes.c_void_p, ctypes.addressof(out)))
         return _Element(self, out) if not failed and out else None
 
     @staticmethod
@@ -193,32 +208,57 @@ def files_called(name: str, folders: Any) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
+def _page(host: Any) -> str | None:
+    """The address of the page in this element (a Document says it as its value), None when it doesn't."""
+    if host.prop(_P_TYPE) != _DOCUMENT:
+        host = next((child for child in host.children() if child.prop(_P_TYPE) == _DOCUMENT), host)
+    value = host.prop(_P_VALUE)
+    return value.strip() or None if isinstance(value, str) else None
+
+
 def find_address(window: Any, clock: Any = time.monotonic) -> str | None:
-    """What the address bar of this browser window says; None when none was found."""
-    until, guess = clock() + MAX_SECONDS, None
+    """What this browser window shows: a line for each page in it and for the address bar. None when that
+    can't be told for sure: no page, one without an address, or a window with too much in it."""
+    until, pages, bars = clock() + MAX_SECONDS, set(), set()
     todo: deque[tuple[Any, bool]] = deque([(window, False)])
     for _ in range(MAX_ELEMENTS):
-        if not todo or clock() > until:
+        if not todo:
             break
+        if clock() > until:
+            return None
         element, in_toolbar = todo.popleft()
         kind = element.prop(_P_TYPE)
-        if kind == _DOCUMENT:
-            continue
         cls = element.prop(_P_CLASS)
-        if cls == _PAGE_CLASS:
+        if kind == _DOCUMENT or cls == _PAGE_CLASS:
+            page = _page(element)
+            if page is None:
+                return None
+            pages.add(page)
             continue
-        if kind in (_EDIT, _COMBO):
-            if cls == _BAR_CLASS or element.prop(_P_AUTOMATION_ID) == _BAR_ID:
-                value = element.prop(_P_VALUE)
-                return value if isinstance(value, str) else None
-            if kind == _EDIT and in_toolbar and guess is None:
-                guess = element
+        if kind in (_EDIT, _COMBO) and (in_toolbar or cls == _BAR_CLASS or element.prop(_P_AUTOMATION_ID) == _BAR_ID):
+            value = element.prop(_P_VALUE)  # (it may be a field to search the page: it can only make it stricter)
+            if isinstance(value, str) and value.strip():
+                bars.add(value.strip())
         todo.extend((child, in_toolbar or kind == _TOOLBAR) for child in element.children())
-    value = guess.prop(_P_VALUE) if guess is not None else None
-    return value if isinstance(value, str) else None
+    return "\n".join(sorted(pages | bars)) if pages and not todo else None
+
+
+def pages_around(element: Any, parent: Any) -> set[str]:
+    """The addresses of the pages this element lies in: a frame of another site, too."""
+    out = set()
+    for _ in range(100):
+        if element is None:
+            break
+        if element.prop(_P_TYPE) == _DOCUMENT:
+            value = element.prop(_P_VALUE)
+            if isinstance(value, str) and value.strip():
+                out.add(value.strip())
+        element = parent(element)
+    return out
 
 
 _automation: _Automation | None = None
+_woken: set[int] = set()
 
 
 def _ready() -> _Automation:
@@ -266,14 +306,23 @@ def open_folders(hwnd: int) -> tuple[str, ...]:
         return ()
 
 
-def browser_address(hwnd: int) -> str | None:
-    """The address a browser window shows ("" for an empty new tab), None when it can't be read. For one
-    thread (the screen worker)."""
+def browser_address(hwnd: int, point: tuple[int, int] | None = None) -> str | None:
+    """What ``find_address`` says of a browser window, with the frame at ``point`` (or where the keys go), None
+    when it can't be read. For one thread (the screen worker)."""
     if sys.platform != "win32" or not hwnd:
         return None
     try:
-        window = _ready().window(hwnd)
-        return find_address(window) if window is not None else None
+        uia = _ready()
+        window = uia.window(hwnd)
+        found = find_address(window) if window is not None else None
+        if found is None and window is not None and hwnd not in _woken:
+            _woken.add(hwnd)  # (a browser starts to tell about its pages when it is asked for the first time)
+            time.sleep(0.4)
+            found = find_address(window)
+        if found is None:
+            return None
+        inner = pages_around(uia.at(*point) if point else uia.focused(), lambda e: uia.step(e._p, _PARENT))
+        return "\n".join(sorted({*found.split("\n"), *inner}))
     except Exception:  # noqa: BLE001 - it can't be told: the person is asked
         log.debug("Reading a browser's address failed", exc_info=True)
         return None

@@ -797,6 +797,19 @@ BROWSERS = frozenset({"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"
                       # as macOS names them
                       "safari", "google chrome", "microsoft edge", "brave browser", "google chrome canary",
                       "safari technology preview", "firefox developer edition", "opera gx", "duckduckgo", "orion"})
+_BROWSER_STARTS = ("google chrome ", "microsoft edge ", "brave browser ", "firefox ", "vivaldi ", "opera ", "safari ")  # (their betas)
+# Programs with a Run button or a terminal of their own: what they start can't be seen from outside.
+EDITORS = frozenset({"code", "code - insiders", "vscodium", "codium", "cursor", "windsurf", "trae", "kiro", "antigravity", "devenv",
+                     "rider64", "pycharm64", "idea64", "webstorm64", "clion64", "goland64", "phpstorm64", "rubymine64", "rustrover64",
+                     "dataspell64", "datagrip64", "studio64", "fleet", "zed", "sublime_text", "notepad++", "eclipse", "netbeans64",
+                     "spyder", "thonny", "idle", "jupyterlab", "rstudio", "atom", "positron", "geany", "matlab", "arduino ide",
+                     # as macOS names them
+                     "visual studio code", "visual studio code - insiders", "visual studio", "xcode", "pycharm", "pycharm ce",
+                     "intellij idea", "intellij idea ce", "webstorm", "clion", "goland", "phpstorm", "rubymine", "rustrover", "rider",
+                     "dataspell", "datagrip", "android studio", "sublime text", "nova", "bbedit", "textmate", "netbeans"})
+_EDITING_KEYS = frozenset({VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_TAB, VK_BACK, VK_DELETE,
+                           VK_ESCAPE, VK_SHIFT})
+_EDITING_COMBOS = frozenset(frozenset({VK_CONTROL, ord(ch)}) for ch in "SZYACXF")
 FILES = frozenset({"explorer", "finder", "dock"})  # what they show may be any program
 FILE_WINDOWS = frozenset({"CabinetWClass", "ExploreWClass", "Progman", "WorkerW", ""})  # Explorer's windows with files, and
 # the desktop ("": macOS has no window classes). Its other windows are menus, the taskbar, the overflow of the tray.
@@ -876,7 +889,7 @@ def classify(win: WindowInfo, *, ports: Collection[int] = ()) -> str:
         return "blocked"
     if win.exe in SENSITIVE:
         return "sensitive"
-    if win.exe in BROWSERS:
+    if is_browser(win):
         title = (win.title or "").lower()
         if any(word in title for word in SENSITIVE_TITLE_WORDS):
             return "sensitive"
@@ -1057,16 +1070,26 @@ class RunState:
     patient: bool = False  # rule 16: say so to the model first (a run inside an ordinary reply)
 
 
-def starts_something(action: Action, win: WindowInfo, *, menu: bool = False) -> bool:
+def is_browser(win: WindowInfo) -> bool:
+    return win.exe in BROWSERS or win.exe.startswith(_BROWSER_STARTS)
+
+
+def starts_something(action: Action, win: WindowInfo, *, menu: bool = False, single: bool = False) -> bool:
     """Could this start a program that nobody named? In Explorer, the Finder, the taskbar and the Dock:
     whatever opens a file, and a click in a menu or on the taskbar. ``menu``: a menu is open there, so
-    a letter chooses from it."""
+    a letter chooses from it. ``single``: one click opens a file there. In a code editor: every click (one
+    on its Run button looks like any other), Enter, and the keys that aren't only for editing."""
+    if win.exe in EDITORS:
+        if action.kind in PRESSES:
+            keys = frozenset(action.keys)
+            return not (keys <= _EDITING_KEYS or keys in _EDITING_COMBOS)
+        return action.kind in CLICKS and action.kind != "right_click" or action.kind == "type" and "\n" in action.text
     if win.exe not in FILES:
         return False
     if action.kind == "right_click":  # (it opens a menu; the click in there is looked at)
         return False
     if action.kind in CLICKS:
-        return action.kind in ("double_click", "triple_click") or win.exe == "dock" or win.cls not in FILE_WINDOWS
+        return single or action.kind in ("double_click", "triple_click") or win.exe == "dock" or win.cls not in FILE_WINDOWS
     if action.kind == "drag":  # (a file dropped on a program opens with it)
         return True
     if action.kind == "type":
@@ -1177,7 +1200,7 @@ def is_risky(action: Action, win: WindowInfo, kind: str = "") -> bool:
     if action.kind == "drag":  # (among files it moves them)
         return win.exe in ("explorer", "finder")
     if action.kind in ("double_click", "right_click"):
-        return win.exe == "explorer" or win.exe in BROWSERS or win.cls == DIALOG_CLASS
+        return win.exe == "explorer" or is_browser(win) or win.cls == DIALOG_CLASS
     return False
 
 
@@ -1591,9 +1614,13 @@ class ScreenBackend(Protocol):
 
     def foreground(self) -> WindowInfo: ...
 
-    def address(self, win: WindowInfo) -> str | None:
-        """What the address bar of this browser window says ("" for an empty new tab); None when it can't
-        be read."""
+    def address(self, win: WindowInfo, point: tuple[int, int] | None = None) -> str | None:
+        """What this browser window shows, a line for each page in it and for the address bar, with the frame at
+        ``point`` (None: where the keys go); None when it can't be read."""
+        ...
+
+    def single_click(self) -> bool:
+        """Does one click open a file in Explorer?"""
         ...
 
     def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
@@ -2241,6 +2268,7 @@ class ScreenSession:
         self._baseline: tuple[int, int] | None = None
         self._typed = ""  # since the active window last changed
         self._addresses: dict[int, str | None] = {}  # of the browser windows of this step
+        self._single = False  # one click opens a file in Explorer
         self._thing: Thing | None = None  # what a click of this step would open
         self._place = WindowInfo(0)  # the active window an action was allowed for
         self._sent = ""  # how much of it went out
@@ -2530,12 +2558,14 @@ class ScreenSession:
             verdict = there if there.kind != "ask" or there.risky else verdict
         # What a browser shows, by its address: a page chooses its title.
         self._addresses = {}
+        spots = {target.hwnd: point, **({dropped_on.hwnd: end} if end and dropped_on.hwnd != target.hwnd else {})}
         if verdict.kind == "ask":
             for win in (target, foreground, dropped_on):
-                if win.exe in BROWSERS and win.hwnd not in self._addresses:
-                    self._addresses[win.hwnd] = await self._call(backend.address, win)
+                if is_browser(win) and win.hwnd not in self._addresses:
+                    self._addresses[win.hwnd] = await self._call(backend.address, win, spots.get(win.hwnd))
         self._thing = None
-        if verdict.kind == "ask" and point and action.kind in CLICKS and target.exe in FILES and starts_something(action, target):
+        self._single = target.exe == "explorer" and action.kind == "left_click" and await self._call(backend.single_click)
+        if verdict.kind == "ask" and point and action.kind in CLICKS and target.exe in FILES and starts_something(action, target, single=self._single):
             self._thing = await self._call(backend.thing_at, target, *point)
         menu = action.kind in ("type", *PRESSES) and foreground.exe in FILES and any(
             w.cls in MENU_CLASSES for w in await self._call(backend.windows))
@@ -2625,7 +2655,7 @@ class ScreenSession:
         if end and not changed and _identity(await self._call(backend.window_at, *end)) != _identity(dropped_on):
             changed = SCREEN_CHANGED
         for win in {w.hwnd: w for w in (target, foreground, dropped_on)}.values() if not changed else ():
-            if win.hwnd in self._addresses and await self._call(backend.address, win) != self._addresses[win.hwnd]:
+            if win.hwnd in self._addresses and await self._call(backend.address, win, spots.get(win.hwnd)) != self._addresses[win.hwnd]:
                 changed = SCREEN_CHANGED
         if not changed and self._thing is not None and point and \
                 await self._call(backend.thing_at, target2, *point) != self._thing:
@@ -2724,13 +2754,13 @@ class ScreenSession:
                             submits=keys == _K({VK_CONTROL, VK_RETURN}))
         if risk in ("money", "listed"):
             return risk
-        there = risks.address(self._addresses[win.hwnd]) if win.hwnd in self._addresses else ""
-        if there == "money":
+        there = risks.address(self._addresses[win.hwnd], self._listed()) if win.hwnd in self._addresses else ""
+        if there in ("money", "listed"):
             return there
         if action.kind == "scroll":  # (it starts nothing, but the wheel changes a number in an order)
             return ""
         # (Among files, a double-click or Enter opens whatever is there: it could be any program.)
-        return "hidden" if there or starts_something(action, win, menu=menu) else risk
+        return "hidden" if there or starts_something(action, win, menu=menu, single=self._single) else risk
 
     async def _ask(self, action: Action, target: WindowInfo, foreground: WindowInfo, point: tuple[int, int] | None,
                    risky: bool, ctx: ToolContext, app_name: str, more_fields: Mapping[str, str] | None = None,
@@ -2872,13 +2902,13 @@ class ScreenSession:
         assert backend is not None
         now = backend.foreground()
         same = _identity(now) == _identity(before)
-        if not same and (before.exe in BROWSERS or _identity(now)[:-1] != _identity(before)[:-1] or
+        if not same and (is_browser(before) or _identity(now)[:-1] != _identity(before)[:-1] or
                          classify(now, ports=self._ports) != classify(before, ports=self._ports) or
                          self._title_risk(now) in risks.ALWAYS):
             raise _Moved
         if page and before.hwnd in self._addresses:
             address = backend.address(before)
-            if address != self._addresses[before.hwnd] and risks.address(address):
+            if address != self._addresses[before.hwnd] and risks.address(address, self._listed()):
                 raise _Moved
         if page and self._sent and backend.focus_is_password():
             raise _Moved
@@ -2900,7 +2930,7 @@ class ScreenSession:
         assert backend is not None
         self._sent = ""
         # (A page needs a moment to change after Enter. Space presses a button too.)
-        after_enter = SETTLE_SECONDS if self._place.exe in BROWSERS else 0.03
+        after_enter = SETTLE_SECONDS if is_browser(self._place) else 0.03
         if action.kind in CLICKS:
             assert point is not None
             button = {"right_click": "right", "middle_click": "middle"}.get(action.kind, "left")
@@ -3466,8 +3496,11 @@ class TestScreen:
     def foreground(self) -> WindowInfo:
         return self.notepad
 
-    def address(self, win: WindowInfo) -> str | None:
+    def address(self, win: WindowInfo, point: tuple[int, int] | None = None) -> str | None:
         return None
+
+    def single_click(self) -> bool:
+        return False
 
     def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
         return None
