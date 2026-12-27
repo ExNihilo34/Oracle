@@ -1,4 +1,76 @@
-# Oracle v3.11.1
+# Oracle v3.12.0
+
+**Oracle can work for hours in one reply, use your screen when you ask it to, and run programs on another of your
+computers from a chat. And its logo now shows what it is doing.**
+
+## Replies that work for hours
+
+* **One reply can work up to 8 hours by itself**, for example on a program. Before, it ended after an hour or 240
+  steps. An hour without anything new still ends it.
+* **Say how long, in English.** "Work on it for two hours", "keep going until 6 PM" or "work on this overnight" is
+  taken at its word, up to 24 hours. "At most 10 minutes" is a limit.
+* **A full memory no longer ends the job.** When a chat gets too long for the model, it writes itself notes that take
+  the place of the older steps, and goes on. You can read them in the chat.
+* **A question late in a long reply is shown.** From step 81 on, a permission question never appeared, so the
+  reply waited forever.
+* **Waiting for your answer doesn't use up the time**, unless you named a time of day. Nothing answers for you.
+
+## Oracle's logo shows what it is doing
+
+* **The logo takes the place of the small status dot.** It turns, glows and blinks, with its own look for
+  starting, connected, writing a reply and a lost connection. The rings are green only while Oracle is connected or writing.
+* **It no longer looks disconnected right after a start**, when only the model wasn't loaded yet.
+* With **Reduce motion** on, it stands still.
+
+## Screen control
+
+* **Just ask, in any chat**: "open Notepad and write a shopping list". There is no switch in each chat any more, and it
+  works beside web search, files and commands, also from your phone. Screen control must be on under **Settings → Tools**
+  on the computer whose screen is used.
+* **It can do more**: zoom in, drag, hover, hold keys, scroll sideways, type longer texts and use a second screen. The
+  limit of 15 actions is gone.
+* **Pictures are no longer black** because of a hidden window.
+* **Fewer questions.** In Ask, Oracle asks once for each program in a chat. Deleting, sending with Ctrl+Enter and
+  typing commands are asked about each time.
+* **Trading and money are asked about every time, in every mode**, and so is everything on your "Always ask about" list.
+  Oracle also asks when it can't tell what a click would do.
+* **You stay in charge.** Press Esc, or move the mouse into a corner of the screen, and it stops.
+
+## Programs on another of your computers
+
+* **A chat can run commands and start programs on another paired computer.** Every step names the computer it ran on.
+* **Off until you choose.** On the computer that should run them, open **Settings → Machines → Run commands here**
+  and switch on the machines that may. **Run programs and commands** (Settings → Tools) must be on there too.
+* **The chat's mode (Ask, Auto or Bypass) decides whether it asks.** Trading, money and what is on either computer's
+  "Always ask about" list are asked about in every mode.
+* **Good to know:** every device that can write in a chat on the machine you switch on, such as your phone, can have
+  commands run this way.
+* **Switching it off stops what is still running there.**
+
+## Safer, and plainer
+
+* **"Always ask about" also looks inside scripts.** A script that starts a program on your list by its name alone now
+  asks first.
+* **Oracle says plainly when it can't run something**, and what would change that, instead of the model claiming
+  that it tried.
+* **On Windows, a command only runs in a group that Oracle can end as a whole.** If Windows doesn't allow that, Oracle
+  doesn't run it, or stops it at once, and says why.
+
+## Honest limits
+
+* **Screen control hasn't been tried with a real model on a real screen.** Its clicking and typing were tried on a real
+  Windows PC with fixed steps, in Edge, Chrome and Calculator. Opening things in File Explorer still has to be tried
+  again. On a Mac it was tested only with made-up screens. Firefox wasn't tried.
+* **Local models sometimes click the wrong thing**, and a step often takes 5 to 30 seconds. A web page could also try to
+  mislead the model. Watch it with anything you couldn't easily undo.
+* **Some ways of starting a program on your list from a script aren't noticed**, for example when the script gets the
+  name from a file or from another program, or first enters a folder with a space in its name.
+* **A long job ends when Oracle or the computer restarts.** Write "go on" and it continues from its last notes. A
+  laptop with its lid closed sleeps.
+* **Update all your computers**, first the ones that should run programs. An older version doesn't have the choice of
+  machines.
+
+# What came in 3.11.1
 
 **Programs of any length, and far fewer permission questions in Auto and Bypass.**
 
@@ -1037,24 +1109,24 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.11.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.12.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.11.1-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.12.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.11.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.12.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.11.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.12.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →
 About → Updates** shows it). A Mac that has 2.9.0 needs a newer version installed by hand once,
 because 2.9.0 closes before it can update itself. Your chats, projects, models, settings and
 paired devices are kept. The native iPhone app works with this version as it is; build it again
-from Xcode to get the new icons for live lookups.
+from Xcode to get the new logo and the buttons for screen control questions.
