@@ -167,7 +167,7 @@ def test_button_inputs():
     assert len(button_inputs("left", 2)) == 2
     (right,) = button_inputs("right", 1)
     assert [e.mi.dwFlags for e in right] == [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP]
-    assert len(button_inputs("left", 9)) == 2 and len(button_inputs("left", 0)) == 1
+    assert len(button_inputs("left", 9)) == 3 and len(button_inputs("left", 0)) == 1
 
 
 def test_wheel_inputs():

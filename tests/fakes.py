@@ -1435,6 +1435,9 @@ class FakeBackend:
         self._call("locked_reason", from_pc=from_pc)
         return MSG_LOCKED_PC if from_pc else MSG_LOCKED_DEVICE
 
+    def answer_locked_reason(self, *, from_pc: bool) -> str:
+        return MSG_LOCKED_PC if self.locked and from_pc else ""
+
     async def confirm_native(self, what: str) -> bool:
         """Like oracle.app: True at once while screen control is switched off; otherwise the
         answer of the person at the PC (``native_answer``). Every call is recorded."""

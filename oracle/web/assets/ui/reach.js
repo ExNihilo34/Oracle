@@ -10,8 +10,8 @@ import { h, icon, switchControl, keepFocus } from './dom.js';
 import { state, notify, on } from './store.js';
 import { confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
-import { addToolRow, addToolPill, toolRow } from './toolsmenu.js';
-import { screenArmed } from './screenstate.js';
+import { addToolRow, addToolPill, toolRow, toolInfo } from './toolsmenu.js';
+import { screenArmed, screenAnywhere } from './screenstate.js';
 import { T, hasReach, reachMachines, remoteScreen, screenBlocked } from './reachstate.js';
 
 /** Switch the open chat on for that machine's screen ('' switches it off). */
@@ -46,6 +46,10 @@ function screenRows() {
   const rows = [h('div', { class: 'menu-sep', role: 'separator' }), h('div', { class: 'menu-heading', role: 'presentation' }, T.heading)];
   for (const m of machines) {
     const on_ = mine?.id === m.id;
+    if (screenAnywhere() && !on_) {
+      rows.push(...toolInfo({ id: `rscreen-${m.id}`, iconName: 'monitor', label: T.row(m.name), help: T.just(m.name), blocked: screenBlocked(m) }));
+      continue;
+    }
     const blocked = on_ ? null : screenBlocked(m, { draft, localScreen: screenArmed() });
     rows.push(...toolRow({
       id: `rscreen-${m.id}`, iconName: 'monitor', label: T.row(m.name), help: T.help, checked: on_, blocked,

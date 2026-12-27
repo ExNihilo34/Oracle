@@ -593,8 +593,12 @@ class ReachGate:
             run.stopped = notice or "it was stopped on that computer"
             run.news.set()
 
+        mixed = body.get("mixed") is True
         session = ctl.session(chat, task=_text(body.get("task"), 2000), stop=stopped, max_actions=actions,
-                              coords="pixels" if body.get("coords") == "pixels" else "grid", remote=name)
+                              coords="pixels" if body.get("coords") == "pixels" else "grid", remote=name, mixed=mixed)
+        done = body.get("actions")
+        if mixed and isinstance(done, int) and not isinstance(done, bool) and 0 <= done < 1_000_000:
+            session.actions = done
         await session.__aenter__()
         run.session = session
         self._runs[run.id] = run
@@ -619,6 +623,9 @@ class ReachGate:
             raise UserError(MSG_BAD, 400)
         if run.busy is not None and not run.busy.done_at:
             raise UserError("The other computer is still carrying out the step before.", 409)
+        run.session.remote_asks_apps = body.get("askApps") is True
+        listed = body.get("listed") if isinstance(body.get("listed"), list) else []
+        run.session.remote_listed = tuple(w[:100] for w in listed[:risks.MAX_LISTED] if isinstance(w, str) and w)
         job = self._new_job(user, "screen", run.session.chat_id, step)
         job.run = run
         run.busy = job
@@ -1100,9 +1107,18 @@ class Reach:
         return clean_name(link.helper.name, 60) if link is not None else ""
 
     def session(self, chat_id: str, machine_id: str, *, task: str, stop: Callable[[str], None], max_actions: int,
-                coords: str) -> RemoteScreenSession:
+                coords: str, mixed: bool = False) -> RemoteScreenSession:
         return RemoteScreenSession(self, chat_id, machine_id, task=task, stop=stop, max_actions=max_actions,
-                                   coords=coords)
+                                   coords=coords, mixed=mixed)
+
+    def screen_problem(self, machine: Mapping[str, Any]) -> str:
+        """"" when that machine's screen (one of ``machines()``) can be used now, else why not, as a clause."""
+        if not machine["online"]:
+            return "it doesn't answer right now"
+        if not machine["screen"]:
+            return ("on that computer, “Use this screen” is off (Settings → Machines → “Let my other machines work on "
+                    "this one”)")
+        return machine["screenWhy"]
 
     def tool(self, coords: str = "grid", *, image_role: str = screen_mod.IMAGE_ROLE) -> RemoteComputerTool:
         return RemoteComputerTool(self, coords=coords, image_role=image_role)
@@ -1136,7 +1152,7 @@ class RemoteScreenSession:
     keys answer and stop); leaving ends it, whatever happened here."""
 
     def __init__(self, reach: Reach, chat_id: str, machine_id: str, *, task: str, stop: Callable[[str], None],
-                 max_actions: int, coords: str) -> None:
+                 max_actions: int, coords: str, mixed: bool = False) -> None:
         self.reach = reach
         self.chat_id = chat_id
         self.machine_id = machine_id
@@ -1145,10 +1161,12 @@ class RemoteScreenSession:
         self.max_actions = max_actions
         self.coords = coords
         self.name = reach.machine_name(machine_id) or "the other machine"
+        self.mixed = mixed
+        self.actions = 0
         self.remote_id = ""
         self.ended = ""  # why the run over there is over ("" while it runs)
         self._watch: Optional[asyncio.Task] = None
-        self._n = 0
+        self.pictures = 0
 
     async def __aenter__(self) -> RemoteScreenSession:
         link = self.reach._link(self.machine_id)
@@ -1159,7 +1177,8 @@ class RemoteScreenSession:
                             409)
         try:
             got = await self.reach._call(link, "POST", "/screen/open", {
-                "chat": self.chat_id, "task": self.task[:2000], "maxActions": self.max_actions, "coords": self.coords})
+                "chat": self.chat_id, "task": self.task[:2000], "maxActions": self.max_actions, "coords": self.coords,
+                "mixed": self.mixed, "actions": self.actions})
         except ReachError as exc:
             raise UserError(NOTICE_REMOTE_SKIPPED.format(name=self.name, reason=exc.message.rstrip(".")),
                             exc.status or 502) from exc
@@ -1218,6 +1237,14 @@ class RemoteScreenSession:
                 self.request_stop("it was stopped on that computer")
                 return
 
+    def _asking(self, ctx: ToolContext) -> dict[str, Any]:
+        """How the other machine asks: once for each program or before each action, and what is on the
+        person's own list here (asked about every time)."""
+        auto = self.reach.auto
+        if not self.mixed or auto is None:
+            return {}
+        return {"askApps": screen_mod.asks_apps(auto, ctx.user_texts), "listed": list(auto.listed)}
+
     async def step(self, args: dict, ctx: ToolContext, *, image_role: str) -> ToolResult:
         link = self.reach._link(self.machine_id)
         if link is None or self.ended:
@@ -1227,7 +1254,7 @@ class RemoteScreenSession:
         try:
             started = await self.reach._call(link, "POST", "/screen/step", {
                 "session": self.remote_id, "args": args, "step": ctx.step_id or "", "run": ctx.run_id,
-                "budget": ctx.budget_chars, "imageRole": image_role})
+                "budget": ctx.budget_chars, "imageRole": image_role, **self._asking(ctx)})
             job = started.get("job")
             if not (isinstance(job, str) and _JOB_RE.match(job)):
                 raise ReachError(MSG_UNREACHABLE.format(name=self.name))
@@ -1237,12 +1264,13 @@ class RemoteScreenSession:
                               end_run=NOTICE_REMOTE_ENDED.format(name=self.name, reason=f"{self.name} didn't answer"))
         if result.end_run:
             result.end_run = NOTICE_REMOTE_ENDED.format(name=self.name, reason="it ended on that computer")
+        self.actions += result.acted
         result.step.pop("shot", None)
         if result.images:
-            self._n += 1
-            await asyncio.to_thread(self.reach.save_shot, self.chat_id, ctx.run_id, self._n, result.images[0])
+            self.pictures += 1
+            await asyncio.to_thread(self.reach.save_shot, self.chat_id, ctx.run_id, self.pictures, result.images[0])
             if self.reach.shots_dir is not None and _RUN_RE.match(ctx.run_id):
-                result.step["shot"] = f"{ctx.run_id}/{self._n}"
+                result.step["shot"] = f"{ctx.run_id}/{self.pictures}"
         result.step["remote"] = self.name
         return result
 

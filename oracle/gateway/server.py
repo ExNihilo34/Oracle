@@ -94,6 +94,7 @@ ROUTE_PAIR = "public:pair"
 ROUTE_LOGOUT = "logout"
 ROUTE_CHAT_STOP = "chat-stop"
 ROUTE_SCREEN_STOP = "screen-stop"
+ROUTE_STEP_ANSWER = "step-answer"  # (locked in fewer cases: Backend.answer_locked_reason)
 # Requests that change something and are still answered while Oracle controls the screen
 # (everything else gets 423): the two ways to stop it, and pairing and signing out.
 NEVER_LOCKED = frozenset({ROUTE_PAIR, ROUTE_LOGOUT, ROUTE_CHAT_STOP, ROUTE_SCREEN_STOP})
@@ -451,7 +452,8 @@ async def _auth_middleware(request: web.Request, handler: Callable) -> web.Strea
     if request.method not in SAFE_METHODS and name not in NEVER_LOCKED:
         # Oracle is controlling the screen: nothing may change until that has ended. Asked
         # after the checks above, so a stranger learns nothing from the answer.
-        reason = state.backend.locked_reason(from_pc=result.from_pc)
+        locked = state.backend.answer_locked_reason if name == ROUTE_STEP_ANSWER else state.backend.locked_reason
+        reason = locked(from_pc=result.from_pc)
         if reason:
             raise UserError(reason, 423)
     if result.ok and linked_mod.shared(request.method, request.path):
@@ -2591,7 +2593,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_patch("/api/reach/folders/{folder}", api.update_own_folder)
     r.add_delete("/api/reach/folders/{folder}", api.remove_own_folder)
     r.add_post("/api/chats/{id}/screen-machine", api.screen_machine)
-    r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step)
+    r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step, name=ROUTE_STEP_ANSWER)
     r.add_put("/api/approvals", api.set_approvals)
     r.add_get("/api/programs", api.programs)
     r.add_post("/api/programs/{program}/stop", api.stop_program)

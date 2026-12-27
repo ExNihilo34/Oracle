@@ -129,15 +129,16 @@ A = Action
     ({"action": "scroll", "x": 1, "y": 2, "scroll_y": -300}, A("scroll", x=1, y=2, notches=-3)),
     ({"action": "scroll", "x": 1, "y": 2, "delta": 40}, A("scroll", x=1, y=2, notches=1)),
     ({"action": "scroll", "x": 1, "y": 2}, screen.MSG_SCROLL_DIRECTION),
-    ({"action": "scroll", "x": 1, "y": 2, "direction": "left"}, screen.MSG_SCROLL_DIRECTION),
+    ({"action": "scroll", "x": 1, "y": 2, "direction": "left"}, A("scroll", x=1, y=2, notches=-3, sideways=True)),
+    ({"action": "scroll", "x": 1, "y": 2, "direction": "out"}, screen.MSG_SCROLL_DIRECTION),
     # Waiting.
-    ({"action": "wait", "amount": 60}, A("wait", seconds=10.0)),
+    ({"action": "wait", "amount": 90}, A("wait", seconds=60.0)),
     ({"action": "wait", "amount": 0}, A("wait", seconds=0.5)),
     ({"action": "wait", "amount": "soon"}, A("wait", seconds=2.0)),
     # Typing.
-    ({"action": "type", "text": "x" * 200}, A("type", text="x" * 200)),
-    ({"action": "type", "text": "x" * 201}, screen.MSG_TYPE_LONG),
-    ({"action": "type", "text": "line\nbreak"}, screen.MSG_TYPE_CHARS),
+    ({"action": "type", "text": "x" * 2000}, A("type", text="x" * 2000)),
+    ({"action": "type", "text": "x" * 2001}, screen.MSG_TYPE_LONG),
+    ({"action": "type", "text": "line\r\nbreak"}, A("type", text="line\nbreak")),
     ({"action": "type", "text": "tab\there"}, screen.MSG_TYPE_CHARS),
     ({"action": "type", "text": "bell\x07"}, screen.MSG_TYPE_CHARS),
     ({"action": "type", "text": "zero\u200bwidth"}, screen.MSG_TYPE_CHARS),
@@ -154,7 +155,7 @@ A = Action
     ({"action": "open_app"}, screen.MSG_OPEN_NEEDS),
     ({"action": "open_app", "text": "   "}, screen.MSG_OPEN_NEEDS),
     # Not a call at all.
-    ({"action": "drag", "x": 1, "y": 2}, screen.MSG_ACTION),
+    ({"action": "drag", "x": 1, "y": 2}, screen.MSG_DRAG_NEEDS),
     ({"action": 5}, screen.MSG_ACTION),
     ({}, screen.MSG_ACTION),
     ("left_click", screen.MSG_ACTION),
@@ -192,7 +193,7 @@ def test_the_same_action_has_the_same_key():
 @pytest.mark.parametrize("size, want", [
     ((1920, 1080), (1280, 720)), ((2560, 1440), (1280, 720)), ((3840, 2160), (1280, 720)),
     ((1280, 800), (1280, 800)), ((1024, 768), (1024, 768)), ((1080, 1920), (720, 1280)),
-    ((3440, 1440), (1280, 536)), ((0, 0), (1, 1)),
+    ((3440, 1440), (1484, 621)), ((0, 0), (1, 1)),
 ])
 def test_scale_size(size, want):
     assert screen.scale_size(*size) == want

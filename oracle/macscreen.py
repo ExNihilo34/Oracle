@@ -44,7 +44,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +225,22 @@ class MacScreen:
 
         self._Q, self._CF, self._AK, self._helper = Quartz, CoreFoundation, AppKit, AppHelper
         self._read_display()
+
+    def screens(self) -> list[Rect]:
+        """The screens, the main one first (the order ``screencapture -D`` counts them in)."""
+        Q = self._Q
+        main = Q.CGMainDisplayID()
+        try:
+            _err, ids, _n = Q.CGGetActiveDisplayList(16, None, None)
+        except Exception:  # noqa: BLE001 - then only the main screen is used
+            log.debug("Listing the screens failed", exc_info=True)
+            ids = ()
+        ids = [main, *(i for i in ids or () if i != main)]
+        out = []
+        for display in ids:
+            b = Q.CGDisplayBounds(display)
+            out.append(self._px_rect({"X": b.origin.x, "Y": b.origin.y, "Width": b.size.width, "Height": b.size.height}))
+        return out
 
     def _read_display(self) -> None:
         Q = self._Q
@@ -694,8 +710,10 @@ class MacScreen:
 
     # -- pictures -----------------------------------------------------------------------------
 
-    def capture(self) -> Grab:
+    def capture(self, screen: int = 0) -> Grab:
         self._load()
+        rect = self.screens()[screen] if screen else None
+        which = ["-D", str(screen + 1)] if screen else ["-m"]
         hidden = False
         if self._bar is not None:
             with contextlib.suppress(ScreenError):
@@ -704,7 +722,7 @@ class MacScreen:
         fd, path = tempfile.mkstemp(prefix="oracle-shot-", suffix=".png")
         os.close(fd)
         try:
-            res = subprocess.run(["screencapture", "-x", "-m", "-t", "png", path], capture_output=True,
+            res = subprocess.run(["screencapture", "-x", *which, "-t", "png", path], capture_output=True,
                                  timeout=15, stdin=subprocess.DEVNULL, check=False)
             if res.returncode != 0:
                 raise ScreenError("The screen couldn't be captured.")
@@ -718,7 +736,12 @@ class MacScreen:
             if hidden:
                 with contextlib.suppress(ScreenError):
                     self._main(self._paint)
-        return Grab(image, (0, 0, image.width, image.height))
+        if rect is None:
+            return Grab(image, (0, 0, image.width, image.height))
+        size = (rect[2] - rect[0], rect[3] - rect[1])
+        if image.size != size:  # (another screen may have another scale than the main one, which positions are in)
+            image = image.resize(size, Image.Resampling.LANCZOS)
+        return Grab(image, rect)
 
     def _hide_for_capture(self) -> None:
         for p in (self._bar, self._mark):
@@ -747,9 +770,11 @@ class MacScreen:
             self._Q.CGEventSetFlags(ev, flags)
         self._post(ev)
 
-    def _post_mouse(self, kind: int, at: tuple[int, int], button: int, clicks: int) -> None:
+    def _post_mouse(self, kind: int, at: tuple[int, int], button: int, clicks: int, flags: int = 0) -> None:
         Q = self._Q
         ev = Q.CGEventCreateMouseEvent(None, kind, self._pt(*at), button)
+        if ev is not None and flags:  # (the held keys go with the click itself: nothing stays pressed)
+            Q.CGEventSetFlags(ev, flags)
         if ev is not None and clicks > 1:
             Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, clicks)
         self._post(ev)
@@ -779,20 +804,46 @@ class MacScreen:
             if abs(cx - x) > tolerance or abs(cy - y) > tolerance:
                 raise ScreenError("The mouse pointer didn't go where Oracle sent it.")
 
-    def click(self, x: int, y: int, button: str, count: int) -> None:
+    def hover(self, x: int, y: int) -> None:
+        self._move(x, y)
+
+    def drag(self, x: int, y: int, x2: int, y2: int) -> None:
+        Q = self._Q
+        self._move(x, y)
+        time.sleep(0.05)
+        self._guard(True)
+        at = (x, y)
+        self._post_mouse(Q.kCGEventLeftMouseDown, at, Q.kCGMouseButtonLeft, 1)
+        try:
+            time.sleep(0.1)
+            steps = max(8, min(40, max(abs(x2 - x), abs(y2 - y)) // 25))
+            for i in range(1, steps + 1):
+                self._guard(True)
+                at = (x + (x2 - x) * i // steps, y + (y2 - y) * i // steps)
+                self._placed = at
+                self._post_mouse(Q.kCGEventLeftMouseDragged, at, Q.kCGMouseButtonLeft, 1)
+                time.sleep(0.015)
+            time.sleep(0.15)
+        finally:
+            self._post_mouse(Q.kCGEventLeftMouseUp, at, Q.kCGMouseButtonLeft, 1)  # (never stays down)
+
+    def click(self, x: int, y: int, button: str, count: int, held: Sequence[int] = ()) -> None:
         Q = self._Q
         self._move(x, y)
         time.sleep(0.05)
         if button == "right":
             down, up, btn = Q.kCGEventRightMouseDown, Q.kCGEventRightMouseUp, Q.kCGMouseButtonRight
+        elif button == "middle":
+            down, up, btn = Q.kCGEventOtherMouseDown, Q.kCGEventOtherMouseUp, Q.kCGMouseButtonCenter
         else:
             down, up, btn = Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp, Q.kCGMouseButtonLeft
-        for i in range(max(1, min(2, count))):
+        flags = mac_keys(list(held))[1] if held else 0
+        for i in range(max(1, min(3, count))):
             if i:
                 time.sleep(0.06)
             self._guard(True)
-            self._post_mouse(down, (x, y), btn, i + 1)
-            self._post_mouse(up, (x, y), btn, i + 1)
+            self._post_mouse(down, (x, y), btn, i + 1, flags)
+            self._post_mouse(up, (x, y), btn, i + 1, flags)
 
     def type_text(self, text: str, stop: threading.Event, *, guard: bool = True) -> None:
         if stop.is_set():
@@ -808,6 +859,20 @@ class MacScreen:
                 self._post(ev)
             time.sleep(0.004)
         time.sleep(0.01)
+
+    def hold(self, keys: list[int], seconds: float, stop: threading.Event) -> None:
+        codes, _flags = mac_keys(list(keys))
+        held = 0
+        try:
+            self._guard(True)
+            for vk, code in zip(keys, codes, strict=True):
+                held |= _MODIFIER_FLAGS.get(vk, 0)
+                self._post_key(code, True, held)
+            stop.wait(seconds)
+        finally:
+            for code in reversed(codes):
+                with contextlib.suppress(Exception):
+                    self._post_key(code, False, 0)
 
     def press(self, keys: list[int]) -> None:
         codes, flags = mac_keys(list(keys))
@@ -828,12 +893,15 @@ class MacScreen:
                 with contextlib.suppress(Exception):
                     self._post_key(code, False, 0)
 
-    def scroll(self, x: int, y: int, notches: int) -> None:
+    def scroll(self, x: int, y: int, notches: int, sideways: bool = False) -> None:
         Q = self._Q
         self._move(x, y)
         time.sleep(0.03)
         self._guard(True)
-        ev = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 1, int(notches) * 3)
+        lines = int(notches) * 3
+        # (the second wheel is the sideways one; there, positive goes to the left)
+        ev = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 2, 0, -lines) if sideways else \
+            Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 1, lines)
         self._post(ev)
 
     # -- programs --------------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   T, contextLine, hasScreen, screenStatus, rememberAppWindow, isAppWindow, screenArmed, whyOff, hasWebSources, screenReason,
-  screenRunning, coverShown, bannerShown, shotUrl, secondsLine, honestNote,
+  screenRunning, coverShown, bannerShown, shotUrl, secondsLine, honestNote, screenAnywhere, HONEST_ANYWHERE,
 } from '../../oracle/web/assets/ui/screenstate.js';
 import { state } from '../../oracle/web/assets/ui/store.js';
 
@@ -80,6 +80,20 @@ test('the reasons under the row, in the PC\'s own order', () => {
   // "Choose a model" goes with the reasons a model can fix.
   reset({ st: status(ready(), { tools: false }) });
   assert.equal(screenReason(state.chat, { appWindow: true }).link, 'model');
+});
+
+test('Oracle 3.12: ready in any chat and any window, also with web pages', () => {
+  const st = status();
+  assert.equal(screenAnywhere(st), false);
+  st.features.push('screenAnywhere');
+  assert.equal(screenAnywhere(st), true);
+  const open = chat({ messages: [{ role: 'assistant', sources: [{ n: 1, kind: 'web', url: 'https://example.com' }] }] });
+  reset({ st, open });
+  assert.equal(screenReason(open, { appWindow: false }), null);
+  st.screen.enabled = false;
+  assert.equal(screenReason(open, { appWindow: false }).text, T.off);
+  assert.equal(screenAnywhere({ features: ['screenAnywhere'] }), false);
+  assert.match(HONEST_ANYWHERE, /asks once for each program/);
 });
 
 test('a chat is switched on while the PC lists it; the draft keeps its own choice', () => {

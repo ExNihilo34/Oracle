@@ -61,8 +61,12 @@ test('a step of a run on another machine is answered in the chat', () => {
   assert.deepEqual(PAUSE_ANSWERS.map((a) => [a.answer, a.label]), [['allow', 'Continue'], ['deny', 'Stop']]);
   assert.equal(remoteAnswers({ ...step, status: 'done' }), null);
   assert.equal(remoteAnswers({ ...step, askId: '' }), null);
-  // A run on this PC's own screen keeps its answers on the PC's bar: no buttons in the chat.
-  const local = { ...step, remote: undefined };
+  // A run on this PC's own screen, asked for at the PC, is answered on its bar: no buttons in the chat. Asked for
+  // from a phone, it names its question, and the chat has them.
+  const away = { ...step, remote: undefined };
+  assert.equal(remoteAnswers(away), SCREEN_ANSWERS);
+  assert.equal(activeLabel(away), FOLDER_WAITING);
+  const local = { ...away, askId: undefined };
   assert.equal(isRemoteStep(local), false);
   assert.equal(remoteAnswers(local), null);
   assert.equal(isRemoteStep({ ...step, kind: 'folder' }), false);

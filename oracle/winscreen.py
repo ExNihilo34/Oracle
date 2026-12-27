@@ -40,7 +40,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +105,7 @@ HOOKPROC = _FUNCTYPE(LRESULT, INT, WPARAM, LPARAM)
 WNDPROC = _FUNCTYPE(LRESULT, HWND, UINT, WPARAM, LPARAM)
 # BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam)
 WNDENUMPROC = _FUNCTYPE(BOOL, HWND, LPARAM)
+MONITORENUMPROC = _FUNCTYPE(BOOL, HMONITOR, HDC, ctypes.c_void_p, LPARAM)
 
 
 class POINT(ctypes.Structure):
@@ -200,7 +201,9 @@ ORACLE_TAG = 0x4F52434C  # "ORCL" in dwExtraInfo: Oracle's own input events
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
 MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
 MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL = 0x0008, 0x0010, 0x0800
+MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_HWHEEL = 0x0020, 0x0040, 0x1000
 MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_ABSOLUTE = 0x4000, 0x8000
+MONITORINFOF_PRIMARY = 1
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0001, 0x0002, 0x0004
 WHEEL_DELTA = 120
 MAPVK_VK_TO_VSC = 0
@@ -229,7 +232,7 @@ ULW_ALPHA, AC_SRC_OVER, AC_SRC_ALPHA = 0x2, 0x0, 0x1
 DIB_RGB_COLORS, BI_RGB = 0, 0
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 GA_ROOT = 2
-GWL_STYLE = -16
+GWL_STYLE, GWL_EXSTYLE = -16, -20
 PROCESS_QUERY_LIMITED_INFORMATION, TOKEN_QUERY, TOKEN_ELEVATION_CLASS = 0x1000, 0x0008, 20
 DESKTOP_READOBJECTS, UOI_NAME = 0x0001, 2
 DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_CLOAKED = 9, 14
@@ -271,16 +274,19 @@ def move_input(x: int, y: int, virtual: Rect) -> INPUT:
 
 def button_inputs(button: str, count: int = 1) -> list[list[INPUT]]:
     """One batch (down, up) per click."""
-    down, up = (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) if button == "right" else \
-        (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+    down, up = {"right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)}.get(
+        button, (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
     return [[INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=flag, dwExtraInfo=ORACLE_TAG)) for flag in (down, up)]
-            for _ in range(max(1, min(2, count)))]
+            for _ in range(max(1, min(3, count)))]
 
 
-def wheel_inputs(notches: int) -> list[INPUT]:
-    """The wheel turned ``notches`` steps (positive: up, away from the person), one event a step."""
+def wheel_inputs(notches: int, sideways: bool = False) -> list[INPUT]:
+    """The wheel turned ``notches`` steps (positive: up, away from the person; ``sideways``: to the
+    right), one event a step."""
+    flag = MOUSEEVENTF_HWHEEL if sideways else MOUSEEVENTF_WHEEL
     step = (WHEEL_DELTA if notches > 0 else -WHEEL_DELTA) & 0xFFFFFFFF  # (mouseData is a DWORD)
-    return [INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(mouseData=step, dwFlags=MOUSEEVENTF_WHEEL, dwExtraInfo=ORACLE_TAG))
+    return [INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(mouseData=step, dwFlags=flag, dwExtraInfo=ORACLE_TAG))
             for _ in range(min(10, abs(int(notches))))]
 
 
@@ -397,7 +403,8 @@ def render_bar(view: BarView, *, scale: float = 1.0, now: float | None = None,
     f13b = fonts(_px(13, s), True)
     pad = _px(12, s)
     button_h = _px(28, s)
-    action = f"Action {min(view.max_actions, view.action + 1)} of {view.max_actions}" if view.max_actions else ""
+    action = f"Action {min(view.max_actions, view.action + 1)} of {view.max_actions}" if view.max_actions else \
+        f"Action {view.action + 1}" if view.action else ""
 
     def button_width(name: str) -> int:
         return int(math.ceil(f13b.getlength(BUTTON_LABELS[name]))) + _px(28, s)
@@ -414,7 +421,7 @@ def render_bar(view: BarView, *, scale: float = 1.0, now: float | None = None,
         text_w = base_w - (pw + _px(14, s) if pw else 0)
         line1 = view.where if view.phase == "asking" else " · ".join(p for p in (BAR_TITLE, action) if p)
         lines1 = [_fit(line1, f13, text_w)]
-        lines2 = _wrap(view.what, f15b, text_w, 8)  # (a typed text of 200 characters fits)
+        lines2 = _wrap(view.what, f15b, text_w, 8)  # (SHOWN_TYPE characters fit)
         more = [_fit(m, f13, text_w) for m in view.more[:2]]
         keys = _wrap(view.keys, f13, text_w, 2) if view.keys else []
         lh13, lh15 = _px(18, s), _px(21, s)
@@ -593,6 +600,7 @@ class _Win32:
         fn(u, "SystemParametersInfoW", BOOL, UINT, UINT, c_void_p, UINT)
         fn(u, "MonitorFromPoint", HMONITOR, POINT, DWORD)
         fn(u, "GetMonitorInfoW", BOOL, HMONITOR, p(MONITORINFO))
+        fn(u, "EnumDisplayMonitors", BOOL, HDC, ctypes.c_void_p, MONITORENUMPROC, LPARAM)
         # desktops
         fn(u, "OpenInputDesktop", HANDLE, DWORD, BOOL, DWORD)  # HDESK OpenInputDesktop(DWORD, BOOL, ACCESS_MASK)
         fn(u, "GetUserObjectInformationW", BOOL, HANDLE, INT, c_void_p, DWORD, p(DWORD))
@@ -845,7 +853,7 @@ class WinScreen:
         if IS_WINDOWS:
             release = [key_input(vk, up=True) for vk in (VK_CONTROL, VK_MENU, VK_SHIFT)]
             release += [INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dwFlags=f, dwExtraInfo=ORACLE_TAG))
-                        for f in (MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP)]
+                        for f in (MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP)]
             with contextlib.suppress(Exception):
                 self._send(release, guard=False)
         for thread, quit_it in ((self._keys_thread, lambda: self._on_keys(self._ui_quit, wait=False)),
@@ -1335,7 +1343,9 @@ class WinScreen:
         shell = u.GetShellWindow()
         desktop = bool(shell and root == shell) or cls in ("Progman", "WorkerW")
         return WindowInfo(hwnd=int(root), title=self._text(root), exe=exe, cls=cls, rect=self._rect(root),
-                          elevated=elevated, own=pid.value == os.getpid(), desktop=desktop, inspected=inspected)
+                          elevated=elevated, own=pid.value == os.getpid(), desktop=desktop, inspected=inspected,
+                          # (A layered window may be see-through, one that lets clicks through nearly always is.)
+                          solid=not u.GetWindowLongW(root, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT))
 
     def _cloaked(self, hwnd: Any) -> bool:
         value = DWORD()
@@ -1393,7 +1403,26 @@ class WinScreen:
 
     # -- capture -------------------------------------------------------------------------
 
-    def capture(self) -> Grab:
+    def screens(self) -> list[Rect]:
+        """The screens, the main one first, then from left to right."""
+        u = _api().user32
+        found: list[tuple[bool, Rect]] = []
+
+        def each(monitor: Any, _dc: Any, _rect: Any, _lparam: int) -> int:
+            info = MONITORINFO()
+            info.cbSize = ctypes.sizeof(MONITORINFO)
+            if u.GetMonitorInfoW(monitor, ctypes.byref(info)):
+                r = info.rcMonitor
+                found.append((not info.dwFlags & MONITORINFOF_PRIMARY, (r.left, r.top, r.right, r.bottom)))
+            return 1
+
+        callback = MONITORENUMPROC(each)
+        u.EnumDisplayMonitors(None, None, callback, 0)
+        if not found:
+            return [(0, 0, u.GetSystemMetrics(SM_CXSCREEN), u.GetSystemMetrics(SM_CYSCREEN))]
+        return [rect for _, rect in sorted(found)]
+
+    def capture(self, screen: int = 0) -> Grab:
         from PIL import ImageGrab
 
         hidden = False
@@ -1401,8 +1430,10 @@ class WinScreen:
             with contextlib.suppress(ScreenError):
                 self._ui(self._hide_for_capture)
                 hidden = True
+        rect = self.screens()[screen] if screen else None
         try:
-            image = ImageGrab.grab()  # the main screen, physical pixels (Pillow sets the DPI context)
+            # (physical pixels: Pillow sets the DPI context; without a box it takes the main screen)
+            image = ImageGrab.grab(bbox=rect, all_screens=True) if rect else ImageGrab.grab()
         except OSError as exc:
             raise ScreenError("The screen couldn't be captured.") from exc
         finally:
@@ -1410,7 +1441,7 @@ class WinScreen:
                 with contextlib.suppress(ScreenError):
                     self._ui(self._paint)
         image = image.convert("RGB")
-        return Grab(image, (0, 0, image.width, image.height))
+        return Grab(image, rect or (0, 0, image.width, image.height))
 
     def _hide_for_capture(self) -> None:
         u = _api().user32
@@ -1458,14 +1489,42 @@ class WinScreen:
             if abs(cx - x) > 2 or abs(cy - y) > 2:
                 raise ScreenError("The mouse pointer didn't go where Oracle sent it.")
 
-    def click(self, x: int, y: int, button: str, count: int) -> None:
+    def _scan(self, vk: int) -> int:
+        return _api().user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
+
+    def click(self, x: int, y: int, button: str, count: int, held: Sequence[int] = ()) -> None:
         self._move(x, y)
         time.sleep(0.05)
-        batches = button_inputs(button, count)
-        for i, batch in enumerate(batches):
-            if i:
-                time.sleep(0.06)
-            self._send(batch)
+        downs, ups = key_inputs(list(held), self._scan)
+        try:
+            self._send(downs)
+            for i, batch in enumerate(button_inputs(button, count)):
+                if i:
+                    time.sleep(0.06)
+                self._send(batch)
+        finally:
+            if ups:
+                self._send(ups, guard=False)  # (nothing stays held)
+
+    def hover(self, x: int, y: int) -> None:
+        self._move(x, y)
+
+    def drag(self, x: int, y: int, x2: int, y2: int) -> None:
+        self._move(x, y)
+        time.sleep(0.05)
+        [[down, up]] = button_inputs("left")
+        try:
+            self._send([down])
+            time.sleep(0.1)
+            steps = max(8, min(40, max(abs(x2 - x), abs(y2 - y)) // 25))
+            for i in range(1, steps + 1):  # (a program notices a drag only when the pointer really moves)
+                px, py = x + (x2 - x) * i // steps, y + (y2 - y) * i // steps
+                self._placed = (px, py)
+                self._send([move_input(px, py, self._virtual())])
+                time.sleep(0.015)
+            time.sleep(0.15)
+        finally:
+            self._send([up], guard=False)  # (the button never stays down)
 
     def type_text(self, text: str, stop: threading.Event) -> None:
         if stop.is_set():
@@ -1473,9 +1532,16 @@ class WinScreen:
         self._send(unicode_inputs(text))
         time.sleep(0.01)
 
+    def hold(self, keys: list[int], seconds: float, stop: threading.Event) -> None:
+        downs, ups = key_inputs(list(keys), self._scan)
+        try:
+            self._send(downs)
+            stop.wait(seconds)
+        finally:
+            self._send(ups, guard=False)
+
     def press(self, keys: list[int]) -> None:
-        scan = _api().user32.MapVirtualKeyW
-        downs, ups = key_inputs(list(keys), lambda vk: scan(vk, MAPVK_VK_TO_VSC))
+        downs, ups = key_inputs(list(keys), self._scan)
         try:
             self._send(downs + ups)
         except ScreenError:
@@ -1483,10 +1549,10 @@ class WinScreen:
                 self._send(ups, guard=False)  # (nothing stays held)
             raise
 
-    def scroll(self, x: int, y: int, notches: int) -> None:
+    def scroll(self, x: int, y: int, notches: int, sideways: bool = False) -> None:
         self._move(x, y)
         time.sleep(0.03)
-        self._send(wheel_inputs(notches))
+        self._send(wheel_inputs(notches, sideways))
 
     # -- programs ------------------------------------------------------------------------
 

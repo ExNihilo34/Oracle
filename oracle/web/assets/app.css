@@ -3055,6 +3055,10 @@ a.src-item { transition: background-color var(--t-hover) var(--ease); }
 .composer-status:has(.status-screen) { height: auto; min-height: 28px; padding-top: 2px; padding-bottom: 2px; line-height: 1.35; }
 /* The screen row's help is longer than web search's: it wraps rather than being cut off. */
 .tool-row[data-focus-key="tool-screen"] .tool-help { white-space: normal; }
+.tool-info { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) var(--s3); }
+.tool-info .icon { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--text-secondary); }
+.tool-info .tool-help { white-space: normal; }
+.tool-info.is-off .tool-label, .tool-info.is-off .icon { color: var(--text-tertiary); }
 
 .step-shot {
   flex: none; display: block; width: 96px; height: 54px; margin-left: auto; padding: 0; overflow: hidden;

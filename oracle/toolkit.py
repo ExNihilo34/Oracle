@@ -54,6 +54,7 @@ from oracle import memory as memory_mod
 from oracle import projects as projects_mod
 from oracle import persona as persona_mod
 from oracle import screen as screen_mod
+from oracle import screenuse as screenuse_mod
 from oracle import websearch, worktime
 from oracle.config import DEFAULT_PORT
 from oracle.llamasrv import ModelCaps, parse_caps
@@ -91,6 +92,12 @@ FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, 
 # somewhere (RunPlan.shares). Since 3.12 only the time ends it: this long in all, or as long as the person
 # asked for (oracle.worktime), or OWN_MAX_SECONDS without anything new. Stop ends it at any moment.
 WORK_SHARES = 100_000
+SCREEN_FULL_CTX = 32_768  # under this, a reply that uses the screen keeps one screenshot less in the context
+# The user asks for the screen, the mouse or the keyboard: with screen control off, the model says why it can't.
+_SCREEN_ASKED = re.compile(
+    r"\b(?:my|the|this|your)\s+(?:screen|mouse|keyboard|desktop|cursor)\b|\b(?:screen|computer|mouse)\s+control\b"
+    r"|\bcontrol\s+(?:my|the|this)\s+(?:screen|computer|pc|mac)\b|\bclick\s+(?:on\s+)?(?:the|my|a)\b|\bscreenshot\b",
+    re.IGNORECASE)
 WORK_TOTAL_SECONDS = 8 * 3_600.0
 WORK_WRAP_SECONDS = 15 * 60.0  # after an asked-for time: to bring it to a good end
 WORK_DETAIL = "Until about {time}, or until nothing is left to do. Stop ends it at any time."
@@ -402,6 +409,15 @@ def memory_chars(n_ctx: int) -> int:
     return int(max(600, min(6_000, n_ctx * 3 * 0.06)))
 
 
+@dataclass(frozen=True)
+class _Computer:
+    """The ``computer`` tool of an ordinary reply (Oracle 3.12)."""
+
+    use: screenuse_mod.ScreenUse  # the tool, and what the reply holds while it runs
+    where: str  # which screens it can use, for the system message
+    coords: str
+
+
 @dataclass
 class _ProjectPart:
     """What a chat's project adds to one reply (see ``Toolkit._project``)."""
@@ -497,6 +513,10 @@ class Toolkit:
         # Oracle 3.3: the oracle.reach.Reach (the screens of the person's other machines). Set by
         # the app; None: a reply can only use this machine's own screen.
         self.reach: Any = None
+        # Oracle 3.12: this machine's name, and writes_from(chat) -> the id of the machine whose Oracle the
+        # newest message was written in ("" = this one, or a phone). Set by the app.
+        self.machine_name: Callable[[], str] = lambda: "This computer"
+        self.writes_from: Callable[[Chat], str] = lambda _chat: ""
         # Oracle 2.6: own(chat) -> Oracle's own tools for a reply in that chat (oracle.tools.own;
         # the settings decide which). Set by the app; None: none at all.
         self.own: Callable[[Chat], Sequence[Tool]] | None = None
@@ -613,6 +633,7 @@ class Toolkit:
         newest = _newest_user(chat)
         newest_text = newest.get("content") if newest is not None and isinstance(newest.get("content"), str) else ""
         notices: list[str] = []
+        armed_notices: list[str] = []  # why a chat that was switched on for the screen alone doesn't run it
         persona = self._persona()
 
         if seat:
@@ -627,6 +648,7 @@ class Toolkit:
             return await self._screen_plan(chat, model_id=model_id, caps=caps, newest=newest, persona=persona)
         if screen_notice:
             notices.append(screen_notice)
+            armed_notices.append(screen_notice)
         if not seat and not chat.get("kind") and caps is not None:
             # Oracle 3.3: the chat is switched on for the screen of another of the person's machines.
             machine, remote_notice = self._remote_screen_gate(chat, model_id=model_id, caps=caps)
@@ -635,6 +657,7 @@ class Toolkit:
                                                machine=machine)
             if remote_notice:
                 notices.append(remote_notice)
+                armed_notices.append(remote_notice)
 
         tools: list[Tool] = []
         switches = chat.get("tools") if isinstance(chat.get("tools"), dict) else {}
@@ -709,6 +732,12 @@ class Toolkit:
                 self._told_no_room.add((model_id, known_ctx))
                 notices.append(NOTICE_SMALL_CONTEXT.format(why=no_room))
 
+        # Oracle 3.12: the screen, beside everything else. The model just uses it when it is asked to.
+        computer: _Computer | None = None
+        no_screen = ""
+        if not seat and not chat.get("kind") and not wanted_tests:
+            computer, no_screen = self._computer(chat, from_pc=from_pc, model_id=model_id, caps=caps, text=newest_text)
+
         block = project.block if project is not None else ""
         prefix = project.prefix if project is not None else ""
         user = _user_tokens(newest) + (texts.MESSAGE_TOKENS + est_tokens(prefix) if prefix else 0)
@@ -718,18 +747,20 @@ class Toolkit:
         folders_on = folder_list if any(t.spec.kind == "folder" for t in tools) else []
         away = not from_pc
         house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock, away=away,
-                            no_room=no_room)
+                            no_room=no_room, no_screen=no_screen or (texts.NO_SCREEN_ROOM if computer else ""))
         own_only = own_offered = False
         live_names: set[str] = set()
         google_names: set[str] = set()
         # With Oracle's own tools and the live tools first; when they don't fit beside the rest,
         # with fewer of them: the live tools asked for most, then none of those, then without Google, then
-        # Oracle's own alone, then none.
+        # Oracle's own alone, then none. The screen (Oracle 3.12) goes only after all of those.
         core = [t for t in live if t.spec.name in LIVE_CORE_TOOLS]
         trials: list[list[Tool]] = []
         for extra in (own + live + google, own + core + google, own + google, own + live, own + core, own, []):
             if extra not in trials:
                 trials.append(extra)
+        if computer is not None:
+            trials = [[*extra, computer.use] for extra in trials] + trials
         for extra in trials:
             offered = tools + extra
             if not offered:
@@ -737,13 +768,17 @@ class Toolkit:
             only = not tools  # nothing but Oracle's own and the live tools: an ordinary reply that may use them
             trial_house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
                                       remember_tool=any(t.spec.name == "remember" for t in extra), away=away,
-                                      runs=any(t.spec.name == "run_python" for t in extra), no_room=no_room)
+                                      runs=any(t.spec.name == "run_python" for t in extra), no_room=no_room,
+                                      screen=computer is not None and computer.use in extra,
+                                      no_screen=no_screen or (texts.NO_SCREEN_ROOM if computer else ""))
             names = [t.spec.name for t in extra]
             section = texts.tools_section(today=self._today(), web=web, screen=False, folders=folders_on,
                                           own=[n for n in names if n in OWN_PER_TOOL],
                                           live=[n for n in names if n in LIVE_PER_TOOL],
                                           google=[n for n in names if n in GOOGLE_PER_TOOL],
-                                          port=self._setting("port") or DEFAULT_PORT)
+                                          port=self._setting("port") or DEFAULT_PORT,
+                                          computer=computer.where if computer and computer.use in extra else None,
+                                          coords=computer.coords if computer else "grid")
             trial = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, section, trial_house),
                                                            [t.spec for t in offered]),
                                   user=user, tools_on=True, plain=only and project is None,
@@ -773,7 +808,8 @@ class Toolkit:
                 role_text = self._role_without_tools(chat, role_text)
             tools = []
             house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
-                                away=away, no_room=no_room)
+                                away=away, no_room=no_room,
+                                no_screen=no_screen or (texts.NO_SCREEN_ROOM if computer else ""))
             budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, house), ()), user=user,
                                    tools_on=False, plain=project is None)
 
@@ -815,6 +851,14 @@ class Toolkit:
                 plan.step_max_tokens = OWN_STEP_MAX_TOKENS
             else:
                 plan.step_extra = {"presence_penalty": 0}
+            if computer is not None and computer.use in tools:
+                plan.session = computer.use
+                plan.notices = [n for n in plan.notices if n not in armed_notices]  # (it can use the screen after all)
+                plan.compact, plan.image_role = True, computer.use.image_role
+                plan.keep_images = screen_mod.KEEP_IMAGES if n_ctx >= SCREEN_FULL_CTX else 2
+                plan.call_content = screen_mod.CALL_CONTENT if computer.use.image_role == "user" else ""
+                if not force_tool:
+                    plan.max_rounds, plan.shares = max(plan.max_rounds, FOLDER_MAX_ROUNDS), WORK_SHARES
             if plan.shares:
                 self._work_long(plan, newest_text)
             plan.verify = self._verifier(model_id)
@@ -979,14 +1023,16 @@ class Toolkit:
             return role_text
 
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
-               remember_tool: bool = False, away: bool = False, runs: bool = False, no_room: str = "") -> str:
+               remember_tool: bool = False, away: bool = False, runs: bool = False, no_room: str = "",
+               screen: bool = False, no_screen: str = "") -> str:
         """Oracle's own words for the system message of an ordinary reply (``RunPlan.house_text``):
         what the chat is when it is a project chat or a thread, that the user's messages say
         when they were sent (``clock``, Oracle 2.6), where the user is (Oracle 3.4; ``away``: the
         newest message came from another device than the PC), how to make an artifact (the
         setting ``artifacts``), and what is remembered (the setting ``memory``): Oracle's memory
         and, for a chat in a project, the project's. ``remember_tool``: the reply has the
-        ``remember`` tool, so the memory's head says to use it. A screen run gets none of it."""
+        ``remember`` tool, so the memory's head says to use it. ``screen``: it has the ``computer`` tool;
+        ``no_screen``: why it hasn't, when the person expects it. A screen run gets none of it."""
         parts = [role_text] if role_text else []
         if clock:
             parts.append(texts.CLOCK_NOTE)
@@ -996,7 +1042,10 @@ class Toolkit:
         if self._setting("artifacts") is True and artifacts_mod.GUIDE:
             parts.append(artifacts_mod.GUIDE)
         if not runs and not chat.get("kind"):  # (Oracle 3.7: said plainly, or a model makes it up)
-            parts.append(texts.NO_ROOM_NOTE.format(why=no_room) if no_room else texts.NO_RUN_NOTE)
+            note = texts.NO_ROOM_NOTE.format(why=no_room) if no_room else texts.NO_RUN_NOTE
+            parts.append(f"{note} {texts.SCREEN_THOUGH}" if screen else note)
+        if no_screen and not screen:
+            parts.append(texts.NO_SCREEN_NOTE.format(why=no_screen))
         store = self.memory
         if store is not None and self._setting("memory") is True:
             room = memory_chars(n_ctx)
@@ -1023,6 +1072,70 @@ class Toolkit:
         return "\n\n".join(parts)
 
     # -- screen control ---------------------------------------------------------
+
+    def _computer(self, chat: Chat, *, from_pc: bool, model_id: str, caps: ModelCaps | None,
+                  text: str) -> tuple[_Computer | None, str]:
+        """Oracle 3.12: the ``computer`` tool of an ordinary reply, or (None, why it has none). The reason
+        is "" when nobody expects one: screen control is off everywhere and ``text`` doesn't ask for it."""
+        ctl = self.screen
+        chat_id = str(chat.get("id") or "")
+        if ctl is None or not model_id or not chat_id:
+            return None, ""
+        try:
+            here = ctl.here_problem()
+            name = clean_name(self.machine_name(), 60) or "This computer"
+            writer = "" if from_pc else self.writes_from(chat)
+            usable = [] if here else [screenuse_mod.Place(name)]
+            why = [] if not ctl.enabled() else [f"{name}: {here}"] if here else []
+            wanted = ctl.enabled()
+            writes_at = ""  # the machine the user sits at, when its screen can't be used
+            for machine in (self.reach.machines() if self.reach is not None else ()):
+                problem = self.reach.screen_problem(machine)
+                label = clean_name(machine["name"], 60) or "Another computer"
+                wanted = wanted or machine["screen"]
+                if problem:
+                    if machine["screen"] or machine["id"] == writer:
+                        why.append(f"{label}: {problem}")
+                    if machine["id"] == writer:
+                        writes_at = f"{label}: {problem}"
+                    continue
+                while any(label.lower() == p.name.lower() for p in usable) or label.lower() == name.lower():
+                    label += " (2)"
+                usable.append(screenuse_mod.Place(label, machine["id"]))
+            asks = bool(_SCREEN_ASKED.search(text))
+            if not wanted and not asks:
+                return None, ""
+            if not usable:
+                return None, "; ".join(why).rstrip(".") or screen_mod.SKIP_OFF
+            model = ctl.use_problem(model_key=self._key(model_id), sees=self._sees(model_id),
+                                    tools=caps is not None and caps.tools, n_ctx=caps.n_ctx if caps is not None else 0)
+            if model:
+                return None, model
+        except Exception:  # noqa: BLE001 - no screen for this reply; the reply goes on
+            log.exception("Asking whether a reply may use a screen failed")
+            return None, ""
+        usable.sort(key=lambda p: p.machine != writer)  # (the one the user sits at first; the order stays otherwise)
+        if len(usable) == 1:
+            where = f"- The screen is the one of “{usable[0].name}”."
+        else:
+            others = ", ".join(f"“{p.name}”" for p in usable[1:])
+            where = (f"- Without “machine” you use the screen of “{usable[0].name}”. You can also use: {others}. Name "
+                     f"one only when the user means that computer.")
+        if writes_at:
+            where += f" The user is writing from another computer, whose screen you can't use. {writes_at.rstrip('.')}."
+        coords = ctl.coords(self._key(model_id))
+
+        def stop(notice: str) -> None:
+            self._screen_stop(chat_id, notice)
+
+        def session(place: screenuse_mod.Place) -> Any:
+            if place.machine:
+                return self.reach.session(chat_id, place.machine, task=text, stop=stop, max_actions=ctl.max_actions(),
+                                          coords=coords, mixed=True)
+            return ctl.session(chat_id, task=text, stop=stop, coords=coords, mixed=True, chat_answers=not from_pc)
+
+        use = screenuse_mod.ScreenUse(usable, session, coords=coords, image_role=screen_mod.IMAGE_ROLE)
+        return _Computer(use, where, coords), ""
 
     def _screen_gate(self, chat: Chat, *, from_pc: bool, model_id: str, caps: ModelCaps | None) -> tuple[bool, str]:
         """May this reply get the ``computer`` tool (design 6.1)? (True, "") or (False, the notice

@@ -1486,6 +1486,9 @@ class Backend(Protocol):
         """Empty normally. While a screen run is active: the sentence for HTTP 423 (MSG_LOCKED_PC
         for the PC itself, MSG_LOCKED_DEVICE for everyone else). Called for every unsafe request,
         so it must be quick."""
+    def answer_locked_reason(self, *, from_pc: bool) -> str:
+        """The same for answering a reply's question (POST .../steps/{step}/answer), which is locked only
+        for the PC itself and only while a step is being carried out on its screen."""
     async def confirm_native(self, what: str) -> bool:
         """Ask the person at the PC with a native Yes/No question before a guarded action
         (``what`` is one of NATIVE_CONFIRMATIONS). True at once while the setting screenControl

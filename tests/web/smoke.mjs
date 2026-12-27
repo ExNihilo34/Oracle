@@ -3548,6 +3548,7 @@ async function tools(browser, base, P) {
 
 const SCREEN = Object.freeze({
   task: 'Shopping list: milk, eggs, bread',
+  just: 'Just ask, in any chat: “open Notepad and …”',
   off: 'Off. Turn it on in Settings → Tools.',
   unchecked: 'Check this PC first: Settings → Tools.',
   notApp: 'Screen control works from the Oracle app window. Open it from the tray icon.',
@@ -3575,6 +3576,19 @@ function screenSizes() {
 
 const screenRowOf = (page) => page.locator('.tools-menu .tool-row[data-focus-key="tool-screen"]');
 const screenWhy = (page) => page.locator('#tool-why-screen');
+/** The same line where any chat can use the screen (Oracle 3.12): no switch, only what to do or why not. */
+const screenInfoOf = (page) => page.locator('.tools-menu .tool-info[data-focus-key="tool-screen"]');
+async function expectInfo(page, want, what) {
+  let got = '';
+  await until(async () => {
+    await openToolsMenu(page);
+    got = (await screenInfoOf(page).locator('.tool-help').innerText()).trim();
+    if (got === want) return true;
+    await closeToolsMenu(page);
+    return false;
+  }, `${what}: the line to say "${want}" (it says "${got}")`, 6000);
+  assert(await screenRowOf(page).count() === 0, 'a switch for the chat, though every chat can use the screen');
+}
 const screenCover = (page) => page.locator('.screen-cover');
 const screenBanner = (page) => page.locator('.screen-banner');
 const setScreenPreview = (base, body) => postJSON(base, '/__preview/screen', body);
@@ -3931,7 +3945,7 @@ async function realScreen(browser, python) {
     await row.click();
     await page.locator('.toast', { hasText: 'Switched to Screen Helper 7B' }).waitFor({ timeout: 20000 });
     await page.mouse.move(5, 5);
-    await expectReason(page, SCREEN.off, 'the real PC, switched off');
+    await expectInfo(page, SCREEN.off, 'the real PC, switched off');
     await closeToolsMenu(page);
     await openSettingsTab(page, 'tools');
     await page.getByRole('button', { name: 'Check this PC' }).click();
@@ -3947,18 +3961,20 @@ async function realScreen(browser, python) {
     await toNewChat(page);
   });
 
-  await step(page, P, 'screen: a run from the PC does five clicks and ends once', async () => {
-    await expectReason(page, '', 'the real PC, ready');
-    await screenRowOf(page).click();
-    await until(async () => await screenRowOf(page).getAttribute('aria-checked') === 'true', 'the row to switch on');
+  await step(page, P, 'screen: a chat uses the screen when it is asked to, with nothing to switch on', async () => {
+    await expectInfo(page, SCREEN.just, 'the real PC, ready');
+    await shot(page, P, 'menu');
     await closeToolsMenu(page);
     await sendMessage(page, clicks);
     await screenCover(page).waitFor({ state: 'visible' });
     assert(await page.title() === 'Oracle', `the window is called "${await page.title()}" during a run`);
     await shot(page, P, 'cover');
+    // (No number of actions ends it any more: it would click for ever.)
+    await until(() => page.evaluate(() => fetch('/api/status').then((r) => r.json()).then((s) => s.screen.action >= 6)), 'more actions than the old limit', 30000);
+    await screenCover(page).getByRole('button', { name: 'Stop' }).click();
     await screenCover(page).waitFor({ state: 'hidden', timeout: 60000 });
     await waitReplyDone(page, 30000);
-    await lastAssistant(page).getByText('Screen control stopped: the limit of 5 actions was reached.').waitFor();
+    await lastAssistant(page).getByText(SCREEN.stopped).waitFor();
     await openWorkRow(page);
     const thumbs = lastAssistant(page).locator('.step-shot img');
     await until(async () => await thumbs.count() >= 5, 'a screenshot with every step', 8000);

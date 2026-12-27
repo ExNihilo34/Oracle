@@ -588,6 +588,8 @@ class App:
             commands_on=self._commands_shared,
             shell_kit=lambda machine: self._shell_kit(owner=machine))
         self.toolkit.reach = self.reach
+        self.toolkit.machine_name = lambda: self.cluster.name()
+        self.toolkit.writes_from = self._writes_from
         # Oracle 2.6: Oracle's own tools (searching earlier chats, the memory, running a program,
         # reminders), the text of chats for searching, and the reminders with what shows them.
         self.chat_texts = chatsearch_mod.ChatTexts(self.chat_store.load_file)
@@ -986,7 +988,8 @@ class App:
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
             "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google", "approvals", "commands",
-            "branch", "temporary", "speed", "separateSearch"]
+            "branch", "temporary", "speed", "separateSearch",
+            "screenAnywhere"]  # (Oracle 3.12: a reply in any chat uses the screen when it is asked to)
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -4961,8 +4964,15 @@ class App:
         "allow-all" or "deny". ``ask_id``: the question's Step.askId (see ``Asks.answer``)."""
         if answer not in folders_mod.ANSWERS:
             raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
-        if not self.folder_asks.answer(chat_id, step_id, answer, ask_id):
+        if not self.folder_asks.answer(chat_id, step_id, answer, ask_id) \
+                and not self.screen.answer(chat_id, ask_id, "skip" if answer == "deny" else "allow"):
             raise UserError("This question isn't waiting for an answer any more.", 409)
+
+    def _writes_from(self, chat: Chat) -> str:
+        """The id of the machine in whose Oracle the chat's newest message was written ("" = this one, a
+        phone, or not known): it shows this machine's chats, signed in as a device of its own."""
+        via = screen_mod.newest_user_via(chat)
+        return next((u.id for u in self.cluster.store.users.values() if via and u.home_device == via), "")
 
     async def set_approvals(self, mode: Optional[str] = None, always_ask: Optional[str] = None) -> dict:
         """Ask, Auto or bypass (Oracle 3.7 and 3.8). Holds from the next action on: a question that is
@@ -5598,6 +5608,12 @@ class App:
         if not self.screen.locked():
             return ""
         return MSG_LOCKED_PC if from_pc else MSG_LOCKED_DEVICE
+
+    def answer_locked_reason(self, *, from_pc: bool) -> str:
+        """The same for the answer to a reply's question (Oracle 3.12). A reply may ask while its screen run is
+        open: about a file or a command, or about the screen when the person is somewhere else. Only a page on
+        this screen can't answer while a step is being carried out on it: it might be the model's click."""
+        return MSG_LOCKED_PC if from_pc and self.screen.locked() and self.screen.acting() else ""
 
     async def confirm_native(self, what: str) -> bool:
         """The question on the PC itself before a guarded action (schema.NATIVE_CONFIRMATIONS),
