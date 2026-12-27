@@ -380,7 +380,7 @@ class FolderListing(TypedDict, total=False):
 
 
 # Limits of what a stored message and chat may hold (oracle.chats cleans to them).
-MAX_STEPS = 80  # Message.steps
+MAX_STEPS = 300  # Message.steps: the newest ones (Oracle 3.12; a long job takes more)
 MAX_SOURCES = 40  # Message.sources
 MAX_NOTICES = 5  # Message.notices
 MAX_NOTICE_CHARS = 300

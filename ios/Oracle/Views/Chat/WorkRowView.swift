@@ -159,6 +159,11 @@ private struct StepLine: View {
         step.failed ? step.error.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
+    /// A long reply wrote down how far it was (Oracle 3.12).
+    private var hasNote: Bool {
+        status == "done" && !step.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// The question on the PC's bar, when it says more than the detail does.
     private var ask: String {
         guard status == "waiting" else { return "" }
@@ -234,10 +239,13 @@ private struct StepLine: View {
             if step.asksOnStep {
                 folderParts
             }
+            if hasNote {
+                codeFold("The notes", step.note)
+            }
         }
         .padding(.vertical, 4)
         .frame(minHeight: 32, alignment: .leading)
-        .accessibilityElement(children: step.asksOnStep ? .contain : .combine)
+        .accessibilityElement(children: step.asksOnStep || hasNote ? .contain : .combine)
         .confirmationDialog("Undo this change?", isPresented: $confirmingUndo, titleVisibility: .visible) {
             Button("Undo") {
                 guard let controller else { return }

@@ -300,6 +300,16 @@ of Oracle but `oracle.schema`, `oracle.tools` and the error types `llamasrv.Mode
   rounds, of one tool or of room starts a new share instead: older results keep only their beginning and
   end, the model is told `GO_ON`, and the counters start over. Only while at least every fourth step was
   new and worked, while there is room, and within `plan.max_seconds`.
+* **Work for hours (3.12).** With `plan.total_seconds` (the same replies) `max_seconds` is the longest time
+  without a new step that worked, and `total_seconds` the most in all (8 hours, or the time the person asked
+  for, `oracle.worktime`, and 15 minutes). When the context fills up, older results and long calls are
+  shortened; when that brings little, the model writes notes (a request of its own, `NOTES_ASK`), which take
+  the place of the older steps together with Oracle's own list of them and of what the person said no to
+  (`_take_notes`; without an answer that list alone has to do). The newest steps stay. Stumbling twice, going
+  in circles or a full context first gets fresh notes, once until something new has worked (`_recover`). With
+  `plan.work_seconds`, a turn without a call while time is left is sent back to work, at most `IDLE_ENDS`
+  times in a row (`_keep_working`); when the time is over the model is told to finish (`TIME_OVER`). The clock
+  stands still while a step waits for the person, and nothing ever answers in their place.
 * **A model that went away (3.8.1).** `ModelLost` from `complete` (llama.cpp or the machine it is on
   restarted, the connection broke): `come_back(error, wrote)` waits until it is loaded again, what the turn
   had written is taken back (`sink.take_back`) and the turn is asked for again; finished steps are not done

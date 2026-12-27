@@ -42,6 +42,37 @@ SCREENSHOT_REMOVED = "[Screenshot removed.]"
 RESULT_SHORTENED = "[Oracle shortened this result to make room. Look again if you need the rest.]"
 GO_ON = ("There is room for more steps now. Go on until the task is finished, then answer. "
          "The user does not have to say \"continue\".")
+# Oracle 3.12: long jobs (RunPlan.total_seconds). What Oracle says to the model in the middle of a reply
+# stands in a user message, so it says who speaks.
+CALL_SHORTENED = "[Oracle shortened this text here to make room. The tool got all of it.]"
+NOTE_TOOL, TIME_TOOL = "progress_note", "work_time"  # Step.tool of the two steps Oracle itself adds
+NOTES_ASK = (
+    "(This is Oracle, not the user. The context is nearly full. What you did in this reply is about to be replaced by "
+    "notes that you write now, and you go on with them. Write them for yourself in at most {words} words, without a tool "
+    "call: 1. the task, with everything the user wants or doesn't want. 2. What is done and what a test showed, with exact "
+    "paths, commands, addresses and program ids. 3. What failed, and why. 4. What you were doing just now and the next "
+    "steps. Only what really happened above.)")
+NOTES_NONE = "I was working on the user's task. My earlier steps were taken out to make room."
+NOTES_GO_ON = (
+    "(This is Oracle, not the user. Above are your own notes on the work so far. The older steps were taken out to make "
+    "room. Go on with the user's task from there, don't start again, and look at a file or a program again when you need "
+    "its details. When the task is finished, answer the user.")
+NOTES_CIRCLES = "You were repeating yourself or your calls couldn't be read. Go another way now."
+NOTES_STEPS = "Steps so far: {n}. The last ones, as Oracle saw them:\n{lines}"
+NOTES_REFUSED = "The user said no to these. Don't try them again, and don't look for a way around them:\n{lines}"
+KEEP_WORKING = (
+    "(This is Oracle, not the user. The user asked you to work for {asked}. You have worked for {done}, so {left} are left, "
+    "and nobody has to say \"continue\". Compare what you made with what the user asked for: test it, fix what is wrong, "
+    "add what is missing, then make it better, all within the user's task. Leave alone what the user said no to. Go on now "
+    "with the next tool call. Only when really nothing useful is left, say so in one sentence without a tool call.)")
+TIME_OVER = ("The time the user asked you to work is over. Bring what you are doing to a state that works, in a few steps, "
+             "then answer: what you did, what a test showed, and what is left.")
+STEP_WORK_TIME = "Working for {time}"
+STEP_WORKED = "Worked for {time}"
+STEP_NOTING = "Noting the progress to make room"
+STEP_NOTED = "Noted the progress and went on"
+NOTICE_STALLED = "Nothing new was finished for {minutes} minutes, so this reply was stopped."
+EARLIER_NOTES = "(Oracle's note: during your reply above you wrote these notes on your work, and went on after them.\n{notes})"
 
 # ---------------------------------------------------------------------------
 # What the user is told: quiet lines under a reply (Message.notices) and step errors
@@ -158,6 +189,9 @@ _TOOLS_OWN = (
      "never ask in the chat whether you may go ahead: call the tool. When the user presses No, they were asked and have "
      "answered: say that it wasn't run because they said no, not that you still need permission. Check the result before you say that something works. If an earlier reply in this chat says that you "
      "can't run anything, it was wrong. Put a long script in a file first when you have write_file.\n"
+     "- One reply can work for hours, also while the user is away: there is no session limit, and Oracle makes room when "
+     "the context fills up. So finish the task before you answer, and never say that you can't work for long or "
+     "unattended. Oracle still asks the user where that is needed, and the work waits for the answer.\n"
      "- Say how things are on a computer only from what a tool showed you, and look again when it may have changed. A "
      "check that finds nothing, fails or takes too long proves nothing: say what you tried, and look in another way before "
      "you say that something isn't there. When the user says that it is there, look again, somewhere else.\n"
@@ -438,12 +472,12 @@ def budgets(n_ctx: int, *, fixed: int, user: int, tools_on: bool, plain: bool,
     return Budgets(b, reserve, tool_tokens, history, part_chars(b), fit)
 
 
-def shortened(text: str) -> str:
+def shortened(text: str, mark: str = RESULT_SHORTENED) -> str:
     """An old tool result with its beginning and end only ("" when that would save nothing)."""
     head, tail = SHORT_RESULT_CHARS
-    if len(text) <= head + tail + len(RESULT_SHORTENED) + 40 or RESULT_SHORTENED in text:
+    if len(text) <= head + tail + len(mark) + 40 or mark in text:
         return ""
-    return f"{text[:head].rstrip()}\n{RESULT_SHORTENED}\n{text[-tail:].lstrip()}"
+    return f"{text[:head].rstrip()}\n{mark}\n{text[-tail:].lstrip()}"
 
 
 def est_content_tokens(content: Any, picture_tokens: int = PICTURE_TOKENS) -> int:

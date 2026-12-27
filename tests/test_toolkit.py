@@ -961,6 +961,24 @@ async def test_work_with_commands_is_sent_back_to_look_and_goes_on_past_the_limi
     kit.own = None
     plan = await kit.plan(_chat("Is the server running?", web=True), from_pc=True, model_id=MODEL)
     assert "run_command" not in names(plan) and plan.shares == 0 and plan.insist is None
+    assert plan.total_seconds == 0 and plan.work_seconds == 0
+
+
+@pytest.mark.oracle26
+async def test_a_reply_that_works_may_take_hours_and_as_long_as_the_person_said() -> None:
+    class RunCommand:
+        spec = ToolSpec(name="run_command", description="Run a command.", kind="run", parameters={
+            "type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]})
+
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
+    kit.own = lambda chat: [RunCommand()]
+    plan = await kit.plan(_chat("Fix the server.", web=False), from_pc=True, model_id=MODEL)
+    assert plan.total_seconds == toolkit_mod.WORK_TOTAL_SECONDS and plan.work_seconds == 0 and plan.work_detail == ""
+    assert "there is no session limit" in plan.system_text
+    plan = await kit.plan(_chat("Work on the game for two hours.", web=False), from_pc=True, model_id=MODEL)
+    assert plan.work_seconds == 7_200 and plan.total_seconds == 7_200 + toolkit_mod.WORK_WRAP_SECONDS
+    assert plan.max_seconds == toolkit_mod.OWN_MAX_SECONDS and plan.work_detail.startswith("Until about ")
+    assert "Stop ends it" in plan.work_detail and len(plan.work_detail) < 200
 
 
 async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() -> None:

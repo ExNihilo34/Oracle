@@ -310,7 +310,7 @@ class RunningProgramsTool(_ShellTool):
                 "stop": {"type": "boolean", "description": "true: stop this program."},
                 **self._machine_property()},
                 "required": []},
-            kind="code")
+            kind="code", changes_by_itself=True)
 
     def describe(self, args: dict, done: bool) -> tuple[str, str]:
         if _flag(args, "stop"):

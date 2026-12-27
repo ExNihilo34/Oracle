@@ -311,7 +311,8 @@ def unchecked(text: Any, asked: Any = "", *, recent: bool = False) -> str:
 def any_steps(message: Any) -> bool:
     """Did this reply use a tool at all, however it went?"""
     steps = message.get("steps") if isinstance(message, dict) else message
-    return any(isinstance(s, dict) and s.get("status") in ("done", "error", "refused", "running", "waiting", "stopped")
+    return any(isinstance(s, dict) and s.get("tool") not in ("work_time", "progress_note")
+               and s.get("status") in ("done", "error", "refused", "running", "waiting", "stopped")
                for s in steps or ()) if isinstance(steps, (list, tuple)) else False
 
 

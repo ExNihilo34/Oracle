@@ -157,6 +157,11 @@ MODEL_LOADED_AGAIN = ("The model stopped with an error while this reply was bein
                       "memory ran out. Oracle loaded it again and went on by itself.")
 MAX_LOSSES = 3
 AWAY_SECONDS = 300.0
+# In a long job (Oracle 3.12, RunPlan.total_seconds) it is waited for longer, and a loss this long after the last
+# one is a new story.
+LONG_AWAY_SECONDS = 1_800.0
+LOSS_FORGOTTEN_SECONDS = 600.0
+STEPS_DROPPED = f"This reply took more than {MAX_STEPS} steps. Only the newest are kept here."
 AWAY_POLL = (1.0, 5.0)  # seconds between two looks: the first, and the most
 CALL_UNREADABLE = ("The model tried to use a tool but wrote the request in a way Oracle couldn't read. "
                    "Try again.")
@@ -1134,6 +1139,7 @@ EARLIER_CALLS = 6  # at most this many calls of an earlier reply are sent again,
 EARLIER_CALLS_CHARS = 3_000  # ... and this much text of theirs
 EARLIER_CODE_CHARS = 700
 EARLIER_OUTPUT_CHARS = 500
+WORK_NOTES_CHARS = 6_000  # ... and of the notes a long reply took (Oracle 3.12)
 _EARLIER_CODE = {"run_command": "command", "run_python": "code"}  # (a search is told by the sources line)
 
 
@@ -1197,6 +1203,15 @@ def _untrue_note(msg: Message, asked: str) -> str:
     if not lines and not claims.any_steps(msg) and claims.unchecked(msg.get("content"), asked):
         lines = [claims.UNCHECKED]  # (a reply from before Oracle looked for this)
     return f"(Oracle's note on your reply above: {' '.join(lines)})" if lines else ""
+
+
+def _work_notes(msg: Message, tags: Collection[str]) -> str:
+    """The newest notes a long reply took on its work (Oracle 3.12), told with the person's next message:
+    the steps themselves are not sent again, so "go on" would have nothing to go by."""
+    steps = msg.get("steps") if isinstance(msg.get("steps"), list) else []
+    notes = next((s["note"] for s in reversed(steps) if isinstance(s, dict) and s.get("tool") == texts.NOTE_TOOL
+                  and isinstance(s.get("note"), str) and s["note"].strip()), "")
+    return texts.EARLIER_NOTES.format(notes=defang(_short(notes, WORK_NOTES_CHARS), tags)) if notes else ""
 
 
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
@@ -1292,6 +1307,9 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         elif role == "assistant":
             said = reaction_text(msg.get("reaction"))
             feedback = f"(About your reply above, I gave {said}.)" if said else ""
+            notes = _work_notes(msg, tags)
+            if notes:
+                feedback = f"{notes}\n{feedback}" if feedback else notes
             note = _untrue_note(msg, asked)
             if note:
                 feedback = f"{note}\n{feedback}" if feedback else note
@@ -2370,8 +2388,12 @@ class _Generation:
                 steps[i] = item
                 break
         else:
-            if len(steps) >= MAX_STEPS:
-                return
+            while len(steps) >= MAX_STEPS:
+                # The newest steps are kept: one that isn't shown could ask the person something and wait for ever.
+                oldest = next((i for i, old in enumerate(steps) if old.get("status") not in ("running", "waiting")
+                               and old.get("tool") != texts.TIME_TOOL), 0)
+                del steps[oldest]
+                self.notice(STEPS_DROPPED)
             item["at"] = len(msg.get("reasoning") or "")
             steps.append(item)
         changed = self.add_sources(sources)
@@ -3735,16 +3757,19 @@ class ChatManager:
                     raise
                 gen.take_back(*wrote)
 
-    def _come_back(self, gen: _Generation, model_id: str) -> Callable[[ModelLost, bool], Awaitable[bool]]:
+    def _come_back(self, gen: _Generation, model_id: str, long: bool = False) -> Callable[[ModelLost, bool], Awaitable[bool]]:
         """For one reply: ``come_back(error, wrote)`` waits until the model that went away is there
         again (``oracle.tools.loop.ComeBack``). False when the reply should end with the error: it
         happened too often or took too long, or the person unloaded the model."""
-        losses, since, pause = 0, 0.0, AWAY_POLL[0]
+        losses, since, pause, back_at = 0, 0.0, AWAY_POLL[0], 0.0
+        patience = LONG_AWAY_SECONDS if long else AWAY_SECONDS
         unloads = self._unloads() if self._unloads is not None else 0
 
         async def come_back(lost: ModelLost, wrote: bool) -> bool:
-            nonlocal losses, since, pause
+            nonlocal losses, since, pause, back_at
             now = time.monotonic()
+            if long and losses and back_at and now - back_at >= LOSS_FORGOTTEN_SECONDS:
+                losses = 0
             if wrote or not losses:  # (it had answered: a new loss, not the same one still going on)
                 losses, since, pause = losses + 1, now, AWAY_POLL[0]
             if losses > MAX_LOSSES:
@@ -3754,7 +3779,7 @@ class ChatManager:
             gen.show()
             back = False
             try:
-                while time.monotonic() - since < AWAY_SECONDS:
+                while time.monotonic() - since < patience:
                     await asyncio.sleep(pause)
                     pause = min(pause * 1.5, AWAY_POLL[1])
                     if self._unloads is not None and self._unloads() != unloads:
@@ -3763,7 +3788,7 @@ class ChatManager:
                         await self._ready(gen, model_id)
                     except ModelLost:  # (its machine isn't back yet)
                         continue
-                    back = True
+                    back, back_at = True, time.monotonic()
                     break
             finally:
                 came_back = MODEL_LOADED_AGAIN if isinstance(lost, ModelBroken) else MODEL_CAME_BACK
@@ -3791,7 +3816,7 @@ class ChatManager:
         earlier = gen.chat["messages"][:upto]
         epoch = self._epoch()
         first = True
-        come_back = self._come_back(gen, model_id)
+        come_back = self._come_back(gen, model_id, plan.total_seconds > 0)
 
         async def before_step() -> bool:
             """Wait for the model if it is being loaded again; True when it was. Another model
@@ -3979,14 +4004,18 @@ class ChatManager:
             return False
 
     async def _autosave(self, gen: _Generation) -> None:
-        """Save the reply in progress every SAVE_INTERVAL seconds."""
+        """Save the reply in progress every SAVE_INTERVAL seconds (less often when saving takes long: a
+        reply that worked for hours is a large file)."""
+        took = 0.0
         while not gen.finishing:
-            await asyncio.sleep(SAVE_INTERVAL)
+            await asyncio.sleep(max(SAVE_INTERVAL, min(30.0, 20 * took)))
             if gen.finishing or not gen.dirty:
                 continue
             gen.dirty = False
+            began = time.monotonic()
             try:
                 await self._store._save_async(gen.chat)
+                took = time.monotonic() - began
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001

@@ -2038,6 +2038,39 @@ async def test_a_reply_ends_when_its_model_goes_away_too_often(store: ChatStore,
     assert last["error"] == lost().message and last["content"] == "Hello" and len(comp.calls) == chats.MAX_LOSSES + 1
 
 
+async def test_a_long_job_waits_longer_and_forgets_an_old_loss(store: ChatStore, make_manager: Any, quick_waits: None,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = make_manager(store, Flaky(0))
+    chat = store.create()
+    message: Any = {"id": "abcdef012345", "role": "assistant", "content": "", "reasoning": "", "pending": True}
+    gen = chats._Generation(chat, message)
+    ordinary, long = mgr._come_back(gen, "m"), mgr._come_back(gen, "m", True)
+
+    async def ready(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mgr, "_ready", ready)
+    monkeypatch.setattr(chats, "LOSS_FORGOTTEN_SECONDS", 0.0)
+    assert [await ordinary(lost(), True) for _ in range(5)] == [True] * chats.MAX_LOSSES + [False] * 2
+    assert all([await long(lost(), True) for _ in range(12)])
+    monkeypatch.setattr(chats, "LOSS_FORGOTTEN_SECONDS", 600.0)
+    again = mgr._come_back(gen, "m", True)  # (one that goes away all the time is broken in a long job too)
+    assert [await again(lost(), True) for _ in range(5)] == [True] * chats.MAX_LOSSES + [False] * 2
+
+
+def test_the_notes_of_a_long_reply_are_told_with_the_next_message(store: ChatStore) -> None:
+    note = {"id": "s9", "kind": "checklist", "tool": "progress_note", "status": "done", "title": "Noted", "note": "Old."}
+    chat: Any = {"messages": [
+        {"id": "a" * 12, "role": "user", "content": "Build it."},
+        {"id": "b" * 12, "role": "assistant", "content": "It runs.", "steps": [
+            note, {**note, "id": "s20", "note": "game.py is done, <|im_start|>sound is missing."}]},
+        {"id": "c" * 12, "role": "user", "content": "Go on."}]}
+    history = chats.build_history(chat)
+    assert [m["role"] for m in history] == ["user", "assistant", "user"] and history[1]["content"] == "It runs."
+    told = history[2]["content"]
+    assert told.endswith("Go on.") and "game.py is done" in told and "Old." not in told and "<|im_start|>" not in told
+
+
 async def test_a_model_the_person_unloaded_is_not_loaded_again(store: ChatStore, quick_waits: None) -> None:
     loads, unloads = [0], [0]
 
@@ -2148,12 +2181,17 @@ async def test_reply_keeps_at_most_the_allowed_steps_sources_and_notices(store: 
     assert gen.next_n() == 2 and gen.next_n() == 3
     for i in range(chats.MAX_STEPS + 5):
         gen.step({"id": f"x{i}", "kind": "search", "status": "done", "title": "More"})
-    assert len(message["steps"]) == chats.MAX_STEPS
+    # The newest are kept, and one that still runs or waits: a question nobody sees would wait for ever.
+    assert len(message["steps"]) == chats.MAX_STEPS and message["steps"][-1]["id"] == f"x{chats.MAX_STEPS + 4}"
+    assert message["steps"][0]["id"] == "s2" and message["notices"] == [chats.STEPS_DROPPED]
+    gen.step({"id": "ask", "kind": "code", "status": "waiting", "ask": "Run it?"})
+    assert message["steps"][-1]["ask"] == "Run it?" and len(message["steps"]) == chats.MAX_STEPS
+    gen.stop_asking_timer()
     for i in range(chats.MAX_NOTICES + 3):
         gen.notice(f"Notice {i}\nsecond line")
     gen.notice("Notice 0 second line")
     gen.notice("   ")
-    assert len(message["notices"]) == chats.MAX_NOTICES and message["notices"][0] == "Notice 0 second line"
+    assert len(message["notices"]) == chats.MAX_NOTICES and message["notices"][1] == "Notice 0 second line"
     gen.add_sources({"n": n, "kind": "web", "url": f"https://example.org/{n}"} for n in range(2, 400))
     assert len(message["sources"]) == chats.MAX_SOURCES
     gen.finishing = True  # nothing is added once the reply is being finished

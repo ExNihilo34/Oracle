@@ -658,6 +658,10 @@ export function stepLine(step) {
     kids.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'What you allowed'), diffView(step.diff, true)));
   }
   if (step.kind === 'code') kids.push(...codeParts(step, status));
+  // (Oracle 3.12: what a long reply wrote down before its older steps made room.)
+  if (status === 'done' && str(step.note).trim()) {
+    kids.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The notes'), codeBlock(step.note, 'The notes')));
+  }
   return el('div', { class: `step is-${status}`, 'data-step': step.id }, kids);
 }
 

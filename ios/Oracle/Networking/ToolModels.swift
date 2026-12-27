@@ -50,6 +50,8 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     var auto = false
     /// Why Auto left the waiting question to the person.
     var autoWhy = ""
+    /// What a long reply wrote down before its older steps made room (Oracle 3.12).
+    var note = ""
 
     init(id: String, kind: String = "", status: String = "done", title: String = "", detail: String = "",
          result: String = "", error: String = "", at: Int? = nil, stage: String = "", seat: Int? = nil) {
@@ -67,7 +69,7 @@ struct ToolStep: Decodable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted, stage, seat, diff, change, undone
-        case code, output, problem, askOnce, askId, auto, autoWhy
+        case code, output, problem, askOnce, askId, auto, autoWhy, note
     }
 
     init(from decoder: Decoder) throws {
@@ -100,6 +102,7 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         askId = c.value(.askId, default: "")
         auto = c.value(.auto, default: false)
         autoWhy = c.value(.autoWhy, default: "")
+        note = c.value(.note, default: "")
     }
 
     /// The status as it is drawn: an unknown one counts as finished.

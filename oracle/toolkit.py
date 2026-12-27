@@ -45,7 +45,7 @@ import sys
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from oracle import artifacts as artifacts_mod
@@ -54,7 +54,7 @@ from oracle import memory as memory_mod
 from oracle import projects as projects_mod
 from oracle import persona as persona_mod
 from oracle import screen as screen_mod
-from oracle import websearch
+from oracle import websearch, worktime
 from oracle.config import DEFAULT_PORT
 from oracle.llamasrv import ModelCaps, parse_caps
 from oracle.schema import MAX_SOURCES, MSG_NOT_YET, MSG_WEB_OFF_IN_CHAT, Chat, Message, NotFound, Source
@@ -88,8 +88,14 @@ NOTICE_SMALL_CONTEXT = "Oracle can't run commands or use its other tools in this
 OWN_PER_TOOL = {**OWN_TOOL_LIMITS, **SHELL_PER_TOOL}
 FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, then changing, takes many)
 # Oracle 3.8.1: work (commands, changes in folders) goes on by itself past those limits while its steps get
-# somewhere: this many times more, within the reply's time (RunPlan.shares). Stop ends it at any moment.
-WORK_SHARES = 9
+# somewhere (RunPlan.shares). Since 3.12 only the time ends it: this long in all, or as long as the person
+# asked for (oracle.worktime), or OWN_MAX_SECONDS without anything new. Stop ends it at any moment.
+WORK_SHARES = 100_000
+WORK_TOTAL_SECONDS = 8 * 3_600.0
+WORK_WRAP_SECONDS = 15 * 60.0  # after an asked-for time: to bring it to a good end
+WORK_DETAIL = "Until about {time}, or until nothing is left to do. Stop ends it at any time."
+WORK_DETAIL_ACTIVE = ("Until about {time}, or until nothing is left to do. Waiting for your answers doesn't count. "
+                      "Stop ends it at any time.")
 ANOTHER_DEVICE = "another device"
 # Oracle's own tools (Oracle 2.6, oracle.tools.own): searching earlier chats, the memory, running
 # a program, reminders. They are offered in every ordinary chat, so they must cost a long chat
@@ -808,9 +814,24 @@ class Toolkit:
                 plan.step_max_tokens = OWN_STEP_MAX_TOKENS
             else:
                 plan.step_extra = {"presence_penalty": 0}
+            if plan.shares:
+                self._work_long(plan, newest_text)
             plan.verify = self._verifier(model_id)
             plan.refresh = self._refresher(model_id, n_ctx)
         return plan
+
+    def _work_long(self, plan: RunPlan, asked: str) -> None:
+        """A reply that does work may take hours (Oracle 3.12)."""
+        plan.max_seconds = max(plan.max_seconds, OWN_MAX_SECONDS)
+        plan.total_seconds = WORK_TOTAL_SECONDS
+        now = self._now()
+        wanted = worktime.asked(asked, now)
+        if wanted is None:
+            return
+        plan.work_seconds, plan.work_until = wanted.seconds, wanted.until
+        plan.total_seconds = wanted.seconds + WORK_WRAP_SECONDS
+        plan.work_detail = (WORK_DETAIL if wanted.until else WORK_DETAIL_ACTIVE).format(
+            time=worktime.clock_text(now + timedelta(seconds=wanted.seconds)))
 
     def _persona(self) -> str:
         """Oracle's personality for this reply (Oracle 2.8, ``oracle.persona``; "" when off)."""
