@@ -33,7 +33,9 @@ struct SidebarView: View {
         .toolbar {
             // "New chat" is the first row of the list (and the chat screen has its own pencil).
             ToolbarItem(placement: .topBarLeading) {
+                // Its own width: held sideways, the lower bar offers it so little that the name was cut to "O…".
                 BrandLockup()
+                    .fixedSize()
             }
         }
         .toolbarBackground(Theme.sidebar, for: .navigationBar)
