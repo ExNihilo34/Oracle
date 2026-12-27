@@ -130,7 +130,7 @@ enum StatusLook: Equatable, CaseIterable {
         case .starting:
             return Motion(turn: 2.4, colors: 0, blink: 1.6, low: 0.45, glow: 0.4, fps: 24)
         case .retrying:
-            return Motion(turn: 5, colors: 0, blink: 1.2, low: 0.3, glow: 0.3, fps: 12)
+            return Motion(turn: 5, colors: 0, blink: 1.2, low: 0.5, glow: 0.3, fps: 12)
         case .problem, .empty:
             return nil
         }
@@ -170,22 +170,55 @@ enum StatusLook: Equatable, CaseIterable {
         var glow: Double = 0
     }
 
-    /// What to draw at a moment. Still: upright and evenly lit, for Reduce Motion.
-    func frame(at seconds: Double, still: Bool) -> Frame {
+    /// Where the movement stands: each part runs from 0 to 1 and starts again.
+    struct Place: Equatable {
+        var turn: Double = 0
+        var color: Double = 0
+        var blink: Double = 0
+    }
+
+    /// The next place after `seconds`. It goes on from where it was, so a change of state never jumps.
+    func advance(_ place: Place, by seconds: Double) -> Place {
+        guard let motion else { return Place() }
+        let step = max(0, min(0.25, seconds)) // (after a pause it goes on, it doesn't catch up)
+        var next = place
+        next.turn = (place.turn + step / motion.turn).truncatingRemainder(dividingBy: 1)
+        if motion.colors > 0 {
+            next.color = (place.color + step / motion.colors).truncatingRemainder(dividingBy: 1)
+        }
+        next.blink = (place.blink + step / motion.blink).truncatingRemainder(dividingBy: 1)
+        return next
+    }
+
+    /// What to draw there. At the start of all three it is upright and evenly lit (Reduce Motion).
+    func frame(at place: Place) -> Frame {
         guard let motion else { return Frame(color: color) }
-        let time = still ? 0 : seconds
-        let bright = 0.5 + 0.5 * cos(time / motion.blink * 2 * Double.pi)
+        let bright = 0.5 + 0.5 * cos(place.blink * 2 * Double.pi)
         var shade = color
         if motion.colors > 0 {
-            let rgb = StatusLook.colorAt(time / motion.colors)
+            let rgb = StatusLook.colorAt(place.color)
             shade = Color(red: rgb[0] / 255, green: rgb[1] / 255, blue: rgb[2] / 255)
         }
         return Frame(
-            angle: (time / motion.turn).truncatingRemainder(dividingBy: 1) * 360,
+            angle: place.turn * 360,
             color: shade,
             light: motion.low + (1 - motion.low) * bright,
             glow: motion.glow * (0.25 + 0.75 * bright)
         )
+    }
+}
+
+/// Keeps where a logo's movement stands between two pictures. Not observed: the timeline asks for the
+/// next picture, not a change in here.
+@MainActor
+private final class StatusMotion {
+    private var place = StatusLook.Place()
+    private var last: Date?
+
+    func frame(for look: StatusLook, at date: Date) -> StatusLook.Frame {
+        place = look.advance(place, by: last.map { date.timeIntervalSince($0) } ?? 0)
+        last = date
+        return look.frame(at: place)
     }
 }
 
@@ -196,14 +229,15 @@ struct StatusMark: View {
     var size: CGFloat = 16
     var isVisible = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var movement = StatusMotion()
 
     var body: some View {
         let fps = look.motion?.fps ?? 1
         let paused = reduceMotion || !isVisible || look.motion == nil
         TimelineView(.animation(minimumInterval: 1 / fps, paused: paused)) { timeline in
-            let frame = look.frame(at: timeline.date.timeIntervalSinceReferenceDate, still: reduceMotion)
+            let frame = reduceMotion ? look.frame(at: StatusLook.Place()) : movement.frame(for: look, at: timeline.date)
             Canvas { context, canvasSize in
-                StatusMark.draw(in: context, size: canvasSize, look: look, frame: frame)
+                StatusMark.draw(in: context, size: canvasSize, look: look, frame: frame, isSmall: size < 14)
             }
         }
         // The glow needs room around the logo, but takes none in the row.
@@ -212,7 +246,7 @@ struct StatusMark: View {
         .accessibilityHidden(true)
     }
 
-    private static func draw(in context: GraphicsContext, size: CGSize, look: StatusLook, frame: StatusLook.Frame) {
+    private static func draw(in context: GraphicsContext, size: CGSize, look: StatusLook, frame: StatusLook.Frame, isSmall: Bool) {
         let side = min(size.width, size.height)
         var logo = context
         logo.translateBy(x: size.width / 2, y: size.height / 2)
@@ -229,8 +263,14 @@ struct StatusMark: View {
         logo.scaleBy(x: scale, y: scale)
         logo.rotate(by: .degrees(frame.angle))
         logo.opacity = frame.light
+        // One layer: dimmed one by one, ring and notch would show through each other where they cross.
+        logo.drawLayer { layer in
+            drawShape(in: layer, look: look, color: frame.color, isSmall: isSmall)
+        }
+    }
 
-        let ink = GraphicsContext.Shading.color(frame.color)
+    private static func drawShape(in logo: GraphicsContext, look: StatusLook, color: Color, isSmall: Bool) {
+        let ink = GraphicsContext.Shading.color(color)
         let width: CGFloat = look == .empty ? 3 : 5
         let round = StrokeStyle(lineWidth: width, lineCap: .round)
         let ringRadius: CGFloat = 16.5
@@ -265,10 +305,11 @@ struct StatusMark: View {
             var fade = Path()
             fade.move(to: CGPoint(x: 5.5, y: -14))
             fade.addLine(to: CGPoint(x: 5.5, y: -7))
-            logo.stroke(fade, with: .color(frame.color.opacity(0.5)), style: StrokeStyle(lineWidth: 3.6))
+            logo.stroke(fade, with: .color(color.opacity(0.5)), style: StrokeStyle(lineWidth: 3.6))
         }
         if look == .working {
-            logo.fill(Path(ellipseIn: CGRect(x: -4.6, y: -4.6, width: 9.2, height: 9.2)), with: ink)
+            let core: CGFloat = isSmall ? 6.5 : 4.6 // (small, a finer dot can't be seen)
+            logo.fill(Path(ellipseIn: CGRect(x: -core, y: -core, width: core * 2, height: core * 2)), with: ink)
         }
     }
 }

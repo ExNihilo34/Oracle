@@ -41,7 +41,7 @@ export const MOTION = {
   ready: { turn: 8, colors: 24, blink: 4, low: 0.55, glow: 0.45, fps: 12 },
   working: { turn: 1.6, colors: 6, blink: 1, low: 0.45, glow: 0.8, fps: 24 },
   starting: { turn: 2.4, colors: 0, blink: 1.6, low: 0.45, glow: 0.4, fps: 24 },
-  retrying: { turn: 5, colors: 0, blink: 1.2, low: 0.3, glow: 0.3, fps: 12 },
+  retrying: { turn: 5, colors: 0, blink: 1.2, low: 0.5, glow: 0.3, fps: 12 },
 };
 
 // Green, teal, blue, violet and back. Never amber or red: those mean something.

@@ -39,7 +39,7 @@ struct SidebarView: View {
         .toolbarBackground(Theme.sidebar, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarFooter()
+            SidebarFooter(isVisible: isVisible)
         }
     }
 
@@ -376,6 +376,7 @@ private struct SectionLabel: View {
 /// Status of the PC and the account/settings row at the bottom of the sidebar.
 private struct SidebarFooter: View {
     @Environment(AppModel.self) private var app
+    var isVisible: Bool
 
     var body: some View {
         VStack(spacing: 0) {
