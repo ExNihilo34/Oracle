@@ -67,8 +67,12 @@ class Pack:
     model: str = "model.onnx"  # the .onnx file in it
 
 
+# sherpa-onnx sometimes replaces this archive under the same name, and then no new computer can get
+# the voice until the checksum here is renewed. Compare the files in it with the last known archive
+# first. This one is from 2026-12-26: all 377 files are the same as in the one before (60703707...),
+# except lexicon-zh.txt, the Chinese pronunciations, which was corrected and extended.
 KOKORO = Pack("kokoro-multi-lang-v1_0", "kokoro", 334,
-              "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4")
+              "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c")
 
 
 @dataclass(frozen=True)

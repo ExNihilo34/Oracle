@@ -659,8 +659,10 @@ class Downloads:
             got = await asyncio.to_thread(_sha256, part)
             if got != want.lower():
                 await asyncio.to_thread(part.unlink)
-                raise UserError(f"The download of {label} was damaged on the way (its checksum didn't match). "
-                                "Please try again.", 502)
+                log.warning("the checksum of %s is %s, not %s", url, got, want.lower())
+                raise UserError(f"The download of {label} was damaged or isn't the file Oracle knows (its checksum "
+                                "didn't match), so it was deleted. Please try again. If this happens twice, the file "
+                                "was probably replaced on the internet, and you need a newer version of Oracle.", 502)
         await asyncio.to_thread(os.replace, part, dest)
         return dest
 

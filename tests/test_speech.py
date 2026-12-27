@@ -280,6 +280,8 @@ async def test_damaged_or_unsafe_downloads_are_refused(tmp_path, monkeypatch, ho
         sp.install()  # the real checksum: this archive doesn't match it
         st = await wait_install(sp)
         assert st["state"] == "failed" and "checksum" in st["message"]
+        assert "newer version of Oracle" in st["message"]  # (sherpa-onnx may have replaced the archive)
+        assert not (tmp_path / "speech" / speech.KOKORO.name).exists() and not list((tmp_path / "tmp").glob("*"))
     finally:
         await sp.close()
     bad = pack_archive("kokoro-multi-lang-v1_0", "model.onnx", extra="../escape.txt")
