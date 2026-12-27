@@ -1445,6 +1445,15 @@ Since Oracle 3.12: `masked_parts` / `visible_parts` (a hidden window is black on
 (the picture follows the active window to another screen), `session(..., mixed=, chat_answers=)`,
 `app_allowed` / `allow_app` (once for each program), `answer(chat_id, ask_id, value)`, `use_problem`, `here_problem`.
 
+**Trading and money** are asked about in every mode, and not only by a window's title: `risks.screen` (names of
+programs, a share with its ticker, order pages, fingerprints of the person's own programs, windows of a script's
+runtime), `risks.address` (what the browser's address bar says; one that can't be read, a file or a page on
+somebody's own computer is asked about), `starts_something` (whatever could start a program in Explorer, a menu,
+the taskbar, the Finder or the Dock). Between the parts of one action `_still_there` compares the window, before
+Enter and Space also the address, and the rest isn't sent when it changed (`MOVED_ON`). Backends give
+`address(win)`: `oracle/uia.py` (UI Automation) on Windows, `find_mac_address` (Accessibility) on macOS; neither
+enters the page itself, so a page can't show a false address bar.
+
 ## oracle/screenuse.py  (the screen beside the other tools of a reply, Oracle 3.12)
 `ScreenUse(places, session, coords=, image_role=, idle=)` is both the `computer` tool of an ordinary reply and
 its `RunPlan.session`. A run starts with the first call and ends with the reply, when another tool has its turn

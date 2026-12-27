@@ -13,7 +13,7 @@ import threading
 import pytest
 from PIL import Image
 
-from oracle import screen, winscreen
+from oracle import screen, uia, winscreen
 from oracle.screen import BarView
 from oracle.winscreen import (
     INPUT,
@@ -347,3 +347,52 @@ def test_a_typed_text_of_200_characters_is_shown_whole():
     assert not lines[-1].endswith("…")
     image, _ = render_bar(view, now=0)
     assert image.height > 120
+
+
+# ---------------------------------------------------------------------------
+# The address bar (Oracle 3.12)
+# ---------------------------------------------------------------------------
+
+
+class Node:
+    def __init__(self, kind=0, cls="", value=None, ident="", kids=()):
+        self.props = {uia._P_TYPE: kind, uia._P_CLASS: cls, uia._P_VALUE: value, uia._P_AUTOMATION_ID: ident}
+        self.kids = kids
+
+    def prop(self, which):
+        return self.props[which]
+
+    def children(self):
+        return iter(self.kids)
+
+
+def test_the_address_bar_is_found_and_a_page_is_never_entered():
+    page = Node(uia._DOCUMENT, kids=[Node(uia._EDIT, "OmniboxViewViews", "example.org")])
+    view = Node(0, uia._PAGE_CLASS, kids=[Node(uia._EDIT, "OmniboxViewViews", "example.org")])
+    bar = Node(uia._TOOLBAR, kids=[Node(uia._EDIT, "Search", "find"), Node(uia._EDIT, "OmniboxViewViews", "robinhood.com")])
+    assert uia.find_address(Node(kids=[page, view, bar])) == "robinhood.com"
+    assert uia.find_address(Node(kids=[page, view])) is None
+    fox = Node(uia._TOOLBAR, kids=[Node(kids=[Node(uia._COMBO, "", "kraken.com", "urlbar-input")])])
+    assert uia.find_address(Node(kids=[page, fox])) == "kraken.com"
+    other = Node(uia._TOOLBAR, kids=[Node(uia._EDIT, "Address", "example.org")])
+    assert uia.find_address(Node(kids=[Node(uia._EDIT, "", "elsewhere"), other])) == "example.org"
+    ticks = iter(range(100))
+    assert uia.find_address(Node(kids=[Node(kids=[bar])]), clock=lambda: next(ticks)) is None  # (it took too long)
+
+
+def test_no_address_away_from_windows_or_for_no_window():
+    assert uia.browser_address(0) is None
+    if sys.platform != "win32":
+        assert uia.browser_address(5) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_the_walk_through_a_real_window():
+    from ctypes import wintypes
+
+    get = ctypes.WinDLL("user32").GetDesktopWindow
+    get.restype = wintypes.HWND
+    automation = uia._Automation()
+    window = automation.window(get())
+    assert window is not None and isinstance(window.prop(uia._P_TYPE), int) and isinstance(window.prop(uia._P_CLASS), str)
+    assert next(iter(window.children()), None) is not None

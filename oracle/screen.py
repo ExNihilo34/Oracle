@@ -159,6 +159,7 @@ MSG_TYPE_LONG = f"type takes at most {MAX_TYPE} characters. Send the text in sma
 MSG_KEY_NEEDS = "key needs text: a key such as enter, or a shortcut such as ctrl+s."
 MSG_KEY_UNKNOWN = ("Oracle can't press {key}. It can press enter, tab, esc, backspace, delete, space, the arrow "
                    "keys, home, end, pageup, pagedown, f1 to f11, letters and digits, with ctrl, alt or shift.")
+MSG_HOLD = "Oracle doesn't hold {key} down: that would press it many times. Use key."
 MSG_KEY_ONE = "Send one key at a time, with ctrl, alt or shift if needed, such as ctrl+s."
 MSG_SCROLL_DIRECTION = "scroll needs direction: up, down, left or right."
 MSG_SCREEN = "There is no screen {n}. This computer has {count}."
@@ -181,6 +182,7 @@ ZOOMED = ("Here is that part of the last screenshot, larger. It is only for read
 WHICH_SCREEN = "This is screen {n} of {count}. For another one: action screenshot with screen."
 ACTIVE_ELSEWHERE = "The active window is on screen {n}."
 SCREEN_CHANGED = "The screen changed. Look again."
+MOVED_ON = "The window changed after a part of this ({part}). The rest was not sent. Look again."
 MASKED = "A black box in the screenshot hides {name}. Oracle doesn't show or control it."
 MASKED_STEP = "{name} was hidden from the screenshot."
 NOT_RUNNING = "Screen control is not running in this reply. Answer the user."
@@ -584,6 +586,8 @@ def normalize_call(args: Any, *, coords: str = "grid", shot: tuple[int, int] = P
         if isinstance(keys, str):
             return keys
         if kind == "hold_key":
+            if {VK_RETURN, VK_SPACE}.intersection(keys):
+                return MSG_HOLD.format(key=key_label(keys))
             seconds = _number(_first_text(args, "amount", "duration", "seconds", "time"))
             seconds = float(DEFAULT_HOLD) if seconds is None else seconds
             return Action(kind, keys=tuple(keys), label=key_label(keys),
@@ -788,7 +792,16 @@ BLOCKED_CLASSES = frozenset({"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLAS
 DIALOG_CLASS = "#32770"  # a dialog; owned by explorer it is the Run dialog
 SENSITIVE = frozenset({"systemsettings", "control", "code", "devenv", "notepad++", "outlook", "olk", "thunderbird",
                        "ms-teams", "teams", "slack", "discord", "whatsapp", "telegram", "signal"})
-BROWSERS = frozenset({"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"})
+BROWSERS = frozenset({"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium", "arc", "iexplore", "librewolf",
+                      "waterfox", "zen", "thorium", "opera_gx", "comet", "dia",
+                      # as macOS names them
+                      "safari", "google chrome", "microsoft edge", "brave browser", "google chrome canary",
+                      "safari technology preview", "firefox developer edition", "opera gx", "duckduckgo", "orion"})
+FILES = frozenset({"explorer", "finder", "dock"})  # what they show may be any program
+FILE_WINDOWS = frozenset({"CabinetWClass", "ExploreWClass", "Progman", "WorkerW", ""})  # Explorer's windows with files, and
+# the desktop ("": macOS has no window classes). Its other windows are menus, the taskbar, the overflow of the tray.
+MENU_CLASS = "#32768"
+MENU_CLASSES = frozenset({MENU_CLASS, "Microsoft.UI.Content.PopupWindowSiteBridge", "Xaml_WindowedPopupClass"})
 SENSITIVE_TITLE_WORDS = ("bank", "pay", "checkout", "sign in", "log in", "login", "password", "account")
 STORE_HOST = "applicationframehost"  # hosts Store apps; the backend resolves the app inside
 
@@ -1042,6 +1055,25 @@ class RunState:
     apps: Mapping[str, str] = field(default_factory=dict)  # rule 15: display name -> program path
     same: int = 0  # rule 16: times in a row this exact action was carried out and nothing changed
     patient: bool = False  # rule 16: say so to the model first (a run inside an ordinary reply)
+
+
+def starts_something(action: Action, win: WindowInfo, *, menu: bool = False) -> bool:
+    """Could this start a program that nobody named? In Explorer, the Finder, the taskbar and the Dock:
+    whatever opens a file, and a click in a menu or on the taskbar. ``menu``: a menu is open there, so
+    a letter chooses from it."""
+    if win.exe not in FILES:
+        return False
+    if action.kind in CLICKS:
+        return action.kind in ("double_click", "triple_click") or win.exe == "dock" or win.cls not in FILE_WINDOWS
+    if action.kind == "drag":  # (a file dropped on a program opens with it)
+        return True
+    if action.kind == "type":
+        return menu or "\n" in action.text
+    if action.kind in PRESSES:
+        keys = frozenset(action.keys)
+        return menu or VK_RETURN in keys or keys in (_K({VK_CONTROL, ord("O")}), _K({VK_CONTROL, VK_DOWN})) or \
+            VK_SPACE in keys and win.cls not in FILE_WINDOWS
+    return False
 
 
 def match_app(name: str, apps: Mapping[str, str]) -> tuple[str, str, list[str]]:
@@ -1355,9 +1387,19 @@ def _way(action: Action) -> str:
 
 
 def shown_text(text: str) -> str:
-    """Typed text on one line, as a question shows it: a long one's beginning, and how long it is."""
+    """Typed text on one line, as a question shows it: of a long one the beginning, the part that looks
+    like a command (else the end), and how long it is."""
     line = text.replace("\n", " \u23ce ")
-    return line if len(line) <= SHOWN_TYPE else f"{line[:SHOWN_TYPE].rstrip()}\u2026 ({len(text):,} characters)"
+    if len(line) <= SHOWN_TYPE:
+        return line
+    lowered, head = line.lower(), SHOWN_TYPE * 2 // 5
+    places = [at for at in (lowered.find(part, max(0, head - 12)) for part in _COMMAND_PARTS) if at >= 0]
+    start = max(head, min(places) - 30) if places else len(line)
+    start = min(start, len(line) - (SHOWN_TYPE - head))
+    middle = line[start:start + SHOWN_TYPE - head]
+    gap = "" if start == head else " \u2026 "
+    end = "" if start + SHOWN_TYPE - head >= len(line) else "\u2026"
+    return f"{line[:head]}{gap}{middle.rstrip()}{end} ({len(text):,} characters)"
 
 
 def question_lines(action: Action, win: WindowInfo, *, typed_before: str = "", app: str = "") -> tuple[str, str, tuple]:
@@ -1546,6 +1588,11 @@ class ScreenBackend(Protocol):
     def window_at(self, x: int, y: int) -> WindowInfo: ...
 
     def foreground(self) -> WindowInfo: ...
+
+    def address(self, win: WindowInfo) -> str | None:
+        """What the address bar of this browser window says ("" for an empty new tab); None when it can't
+        be read."""
+        ...
 
     def focus_is_password(self) -> bool: ...
 
@@ -2111,6 +2158,10 @@ def same_program(name: str, win: WindowInfo) -> bool:
     return any(len(word) >= 4 and word in here for word in re.split(r"\W+", name.lower()))
 
 
+class _Moved(Exception):
+    """The window or the page changed in the middle of an action."""
+
+
 class _Ended(Exception):
     """The run ends; the model is told and writes its summary."""
 
@@ -2172,6 +2223,9 @@ class ScreenSession:
         self._shot: _Shot | None = None
         self._baseline: tuple[int, int] | None = None
         self._typed = ""  # since the active window last changed
+        self._addresses: dict[int, str | None] = {}  # of the browser windows of this step
+        self._place = WindowInfo(0)  # the active window an action was allowed for
+        self._sent = ""  # how much of it went out
         self._typed_window = 0
         self._typed_since_enter = ""
         self._last_same = ""
@@ -2456,6 +2510,14 @@ class ScreenSession:
         if verdict.kind == "ask" and dropped_on.hwnd != target.hwnd:
             there = decide(action, dropped_on, foreground, state)  # (where it ends counts as much)
             verdict = there if there.kind != "ask" or there.risky else verdict
+        # What a browser shows, by its address: a page chooses its title.
+        self._addresses = {}
+        if verdict.kind == "ask":
+            for win in (target, foreground, dropped_on):
+                if win.exe in BROWSERS and win.hwnd not in self._addresses:
+                    self._addresses[win.hwnd] = await self._call(backend.address, win)
+        menu = action.kind in ("type", *PRESSES) and foreground.exe in FILES and any(
+            w.cls in MENU_CLASSES for w in await self._call(backend.windows))
         record.update({"rule": verdict.rule, "window": target.title, "program": target.exe,
                        "point": list(point) if point else None})
         if verdict.kind == "end":
@@ -2481,7 +2543,7 @@ class ScreenSession:
         if action.kind == "open_app":
             app_name, app_path, _ = match_app(action.text, self._apps or {})
         acted_on = target if point else foreground
-        risk, auto = self._risk(action, acted_on, app_name), self.auto
+        risk, auto = self._risk(action, acted_on, app_name, menu), self.auto
         if dropped_on.hwnd != target.hwnd and risk not in risks.ALWAYS:
             risk = self._risk(action, dropped_on, app_name) or risk
         if app_path and not risk:
@@ -2505,7 +2567,8 @@ class ScreenSession:
             answer = "allow"
         else:
             sensitive = classify(acted_on, ports=self._ports) == "sensitive"
-            answer = await self._ask(action, target, foreground, point, sensitive if wanted else verdict.risky, ctx,
+            risky = sensitive or risk in ASK_AGAIN if wanted else verdict.risky or risk == "hidden"
+            answer = await self._ask(action, target, foreground, point, risky, ctx,
                                      app_name, {"risk": risk or "none"} if auto is None else
                                      {"autoWhy": judged.why} if judged else {}, app=" and ".join(wanted.values()))
             if wanted and answer == "allow":
@@ -2533,12 +2596,26 @@ class ScreenSession:
         changed = recheck((foreground, target), (foreground2, target2), *patches)
         if end and not changed and _identity(await self._call(backend.window_at, *end)) != _identity(dropped_on):
             changed = SCREEN_CHANGED
+        for win in {w.hwnd: w for w in (target, foreground, dropped_on)}.values() if not changed else ():
+            if win.hwnd in self._addresses and await self._call(backend.address, win) != self._addresses[win.hwnd]:
+                changed = SCREEN_CHANGED
         if changed:
             record["rule"] = "18"
             return await self._result(ctx, image_role, changed, acted=False)
 
         # Rule 19: act.
-        await self._act(action, point, app_path, end)
+        self._place = foreground2
+        try:
+            await self._act(action, point, app_path, end)
+        except _Moved:
+            record["rule"] = "18"
+            self._same = 0
+            if not self._sent:
+                return await self._result(ctx, image_role, SCREEN_CHANGED, acted=False)
+            self.actions += 1
+            await self.c.sleep(SETTLE_SECONDS)
+            return await self._result(ctx, image_role, MOVED_ON.format(part=self._sent), acted=True,
+                                      step=self._step_fields(action, target))
         key = action.same()
         self._same = self._same + 1 if key == self._last_same else 1
         self._last_same = key
@@ -2601,12 +2678,12 @@ class ScreenSession:
             return self.remote_asks_apps
         return asks_apps(self.auto, ctx.user_texts)
 
-    def _risk(self, action: Action, win: WindowInfo, app_name: str) -> str:
+    def _risk(self, action: Action, win: WindowInfo, app_name: str, menu: bool = False) -> str:
         """What is risky about an action, for the mode the person chose (``risks.screen``)."""
         listed = self._listed()
         if action.kind == "open_app":
             return risks.screen(program_=app_name or action.text, title="", listed=listed)
-        if action.kind in ("scroll", "mouse_move"):
+        if action.kind == "mouse_move":
             return ""
         typed = self._typed_since_enter + action.text if action.kind == "type" else ""
         keys = frozenset(action.keys) if action.kind in PRESSES else frozenset()
@@ -2614,9 +2691,15 @@ class ScreenSession:
                             sensitive=classify(win, ports=self._ports) == "sensitive",
                             command_like=looks_like_command(typed), deletes=keys == _K({VK_SHIFT, VK_DELETE}),
                             submits=keys == _K({VK_CONTROL, VK_RETURN}))
+        if risk in ("money", "listed"):
+            return risk
+        there = risks.address(self._addresses[win.hwnd]) if win.hwnd in self._addresses else ""
+        if there == "money":
+            return there
+        if action.kind == "scroll":  # (it starts nothing, but the wheel changes a number in an order)
+            return ""
         # (Among files, a double-click or Enter opens whatever is there: it could be any program.)
-        opens = win.exe in ("explorer", "finder") and (action.kind == "double_click" or keys == _K({VK_RETURN}))
-        return "hidden" if opens and risk not in risks.ALWAYS else risk
+        return "hidden" if there or starts_something(action, win, menu=menu) else risk
 
     async def _ask(self, action: Action, target: WindowInfo, foreground: WindowInfo, point: tuple[int, int] | None,
                    risky: bool, ctx: ToolContext, app_name: str, more_fields: Mapping[str, str] | None = None,
@@ -2629,9 +2712,12 @@ class ScreenSession:
         assert backend is not None and self._shot is not None
         win = target if point is not None else foreground
         where, what, more = question_lines(action, win, typed_before=self._typed_since_enter, app=app_name)
-        if app:
+        plain_app = app and not (action.kind == "type" and risky)
+        if plain_app:
             first = f"Type ({len(action.text)} characters)" if action.kind == "type" else what
             what, more = ASK_APP.format(name=app), (ASK_APP_FIRST.format(what=first),)
+        elif app:  # (it types something like a command: that has to be seen)
+            what, more = f"{ASK_APP.format(name=app)} {ASK_APP_FIRST.format(what=what)}", ()
         preview = magnify(self._shot.image, *point, self._shot.rect[:2]) if point is not None else None
         bar = backend.bar_rect()
         top = point is not None and _inside(point, bar, BAR_MARGIN)
@@ -2646,11 +2732,12 @@ class ScreenSession:
         typed: int | None = None
         public = ""
         step_ask = ask
-        if app:
+        if plain_app:
             pass  # (it names the program and shows no typed text)
         elif action.kind == "type":
             typed = len(action.text)
-            public = "\n".join([where, f"Type ({typed} characters)"])
+            hint = f"Type ({typed} characters)"
+            public = "\n".join([where, f"{ASK_APP.format(name=app)} {ASK_APP_FIRST.format(what=hint)}" if app else hint])
         elif more:
             typed = len(self._typed_since_enter)
             public = step_ask = "\n".join([where, what, f"after typing ({typed} characters)"])
@@ -2728,7 +2815,7 @@ class ScreenSession:
         self.status = "paused"
         self.ask, self.ask_typed, self.ask_public = text, None, ""
         self._set_phase("asking")
-        fields: dict[str, Any] = {"status": "waiting", "ask": text}
+        fields: dict[str, Any] = {"status": "waiting", "ask": text.replace("press F8", "choose Continue") if self.chat_answers else text}
         self._open_question(fields, "pause")
         ctx.update_step(**fields)
         self._questions += 1
@@ -2746,10 +2833,43 @@ class ScreenSession:
         self._user.clear()
         self._baseline = await self._call(self.backend.cursor)  # type: ignore[union-attr]
 
+    def _still_there(self, *, page: bool) -> None:
+        """Between the parts of one action, on the worker thread: is it still the window it was meant for?
+        In a browser with its title; elsewhere a title may change (Notepad shows what is typed), but not into
+        one that is asked about. ``page``: Enter or Space comes next, so also the address and a password box."""
+        backend, before = self.backend, self._place
+        assert backend is not None
+        now = backend.foreground()
+        same = _identity(now) == _identity(before)
+        if not same and (before.exe in BROWSERS or _identity(now)[:-1] != _identity(before)[:-1] or
+                         classify(now, ports=self._ports) != classify(before, ports=self._ports) or
+                         self._title_risk(now) in risks.ALWAYS):
+            raise _Moved
+        if page and before.hwnd in self._addresses:
+            address = backend.address(before)
+            if address != self._addresses[before.hwnd] and risks.address(address):
+                raise _Moved
+        if page and self._sent and backend.focus_is_password():
+            raise _Moved
+
+    def _title_risk(self, win: WindowInfo) -> str:
+        return risks.screen(program_=f"{win.exe} {program_name(win)}", title=win.title, listed=self._listed())
+
+    async def _keys(self, sent: str, fn: Callable[..., Any], *args: Any, page: bool = False) -> None:
+        """One part of typing or of repeated keys; ``sent``: how much that makes, for the model."""
+        def run() -> None:
+            self._still_there(page=page)
+            fn(*args)
+        await self._input(run)
+        self._sent = sent
+
     async def _act(self, action: Action, point: tuple[int, int] | None, app_path: str,
                    end: tuple[int, int] | None = None) -> None:
         backend = self.backend
         assert backend is not None
+        self._sent = ""
+        # (A page needs a moment to change after Enter. Space presses a button too.)
+        after_enter = SETTLE_SECONDS if self._place.exe in BROWSERS else 0.03
         if action.kind in CLICKS:
             assert point is not None
             button = {"right_click": "right", "middle_click": "middle"}.get(action.kind, "left")
@@ -2771,21 +2891,27 @@ class ScreenSession:
             await self._input(backend.scroll, point[0], point[1], action.notches, action.sideways)
             self._baseline = point
         elif action.kind == "type":
+            done = 0
             for i, line in enumerate(action.text.split("\n")):
                 if i:
-                    await self._input(backend.press, [VK_RETURN])
-                    self._typed_since_enter = ""
+                    done += 1
+                    await self._keys(f"{done} characters", backend.press, [VK_RETURN], page=True)
+                    self._typed, self._typed_since_enter = self._typed + "\n", ""
+                    if done < len(action.text):
+                        await self.c.sleep(after_enter)
                 for start in range(0, len(line), TYPE_BATCH):
-                    await self._input(backend.type_text, line[start:start + TYPE_BATCH], self._stop)
-                self._typed_since_enter += line
-            self._typed += action.text
+                    part = line[start:start + TYPE_BATCH]
+                    done += len(part)
+                    await self._keys(f"{done} characters", backend.type_text, part, self._stop, page=bool(i and not start))
+                    self._typed, self._typed_since_enter = self._typed + part, self._typed_since_enter + part
         elif action.kind == "key":
+            goes = bool({VK_RETURN, VK_SPACE}.intersection(action.keys))
             for i in range(action.repeat):
                 if i:
-                    await self.c.sleep(0.03)
-                await self._input(backend.press, list(action.keys))
-            if VK_RETURN in action.keys:
-                self._typed_since_enter = ""
+                    await self.c.sleep(after_enter if goes else 0.03)
+                await self._keys(f"{i + 1} times", backend.press, list(action.keys), page=goes)
+                if VK_RETURN in action.keys:
+                    self._typed_since_enter = ""
         elif action.kind == "hold_key":
             await self._input(backend.hold, list(action.keys), action.seconds, self._stop)
             if VK_RETURN in action.keys:
@@ -3308,6 +3434,9 @@ class TestScreen:
 
     def foreground(self) -> WindowInfo:
         return self.notepad
+
+    def address(self, win: WindowInfo) -> str | None:
+        return None
 
     def focus_is_password(self) -> bool:
         return False

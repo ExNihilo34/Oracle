@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import hashlib
 import os
 import re
 import sys
@@ -752,6 +753,85 @@ def _plain_name(name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# What only counts in a window (a program or a text may well have these words): programs and sites for
+# money, a share with its ticker, the page before an order goes out.
+_MONEY_SEEN = re.compile(
+    r"(?<![a-z])(?:trading ?view|think ?or ?swim|ninja ?trader|fidelity|vanguard|moomoo|futu|tiger brokers|merrill|"
+    r"etoro|plus500|trading ?212|saxo|ameritrade|tastytrade|tradier|questrade|wealthsimple|public\.com|m1 finance|acorns|"
+    r"sofi|betterment|wealthfront|stockcharts|meta ?mask|phantom wallet|rabby|exodus wallet|ledger live|trezor|uniswap|pancakeswap|raydium|"
+    r"jupiter exchange|hyperliquid|dydx|gmx|crypto\.com|gemini exchange|okx|bitget|gate\.io|mexc|bitfinex|cash app|"
+    r"revolut|chase (?:online|bank|mobile)|wells fargo|citibank|capital one|american express|predictit|draftkings|fanduel|bet365|"
+    r"(?:review|confirm|preview|submit|complete)(?: your)?(?: (?:buy|sell|market|limit|trade))? orders?|"
+    r"order (?:ticket|entry|preview|review|confirmation|summary)|open orders|buying power|open positions|"
+    r"confirm (?:your )?(?:purchase|payment|transfer|trade|swap)|(?:stock|share|options?) (?:price|chain|quote)s?)(?![a-z])", re.I)
+_TICKER = re.compile(r"\b(?:[Bb]uy|[Ss]ell|BUY|SELL|[Ss]hort|[Tt]rade)\s+(?:\d[\d.,]*\s+)?(?:shares? of\s+)?\$?[A-Z]{1,5}\b(?!\s+[A-Z]{2})|"
+                     r"\b(?:Inc|Corp|Corporation|Company|Co|Ltd|PLC|ETF|Trust|Holdings|Group|N\.?V|S\.?A)\.?,? ?\([A-Z.:]{1,12}\)|"
+                     r"(?:NYSE|NASDAQ|NasdaqGS|AMEX|CRYPTO|BINANCE|COINBASE)\s*:\s*[A-Z]|(?<![\w$])\$[A-Z]{2,5}\b|\b[A-Z]{2,5}[-/](?:USDT?|EUR|BTC)\b")
+# Trading programs of the person this Oracle was made for. This file is public, so their names aren't in it,
+# only fingerprints of them. The second kind are ordinary words: only as a whole part of a title.
+_OWN_WORDS = frozenset({"175fa523476e", "4952dcbc86ca", "6b1580f9ba87"})
+_OWN_PARTS = frozenset({"79b254413ff0", "5f45efba0286"})
+
+
+def _print(word: str) -> str:
+    return hashlib.blake2b(word.encode(), digest_size=6).hexdigest()
+
+
+def _own_trading(program_: str, title: str) -> bool:
+    text = f"{program_} {title}".lower()
+    if any(_print(word) in _OWN_WORDS for word in set(re.findall(r"[a-z]{3,}", text))):
+        return True
+    parts = [*program_.lower().split(), *re.split(r"\s[-|\u00b7\u2013\u2014:]\s|[\\/]", title.lower())]
+    return any(_print(re.sub(r"[\s\d.v_()-]*$|\.exe$", "", part.strip())) in _OWN_PARTS for part in parts)
+
+
+def _money_seen(text: str) -> bool:
+    return is_money(text) or bool(_MONEY_WINDOW.search(text) or _MONEY_SEEN.search(text) or _TICKER.search(text))
+
+
+# Programs that show the window of a script: which one it is, nobody can see from outside.
+RUNTIMES = frozenset({"python", "pythonw", "python3", "py", "pyw", "java", "javaw", "node", "electron", "dotnet",
+                      "autohotkey", "autohotkey64", "ruby", "deno", "bun", "nw", "tclsh", "wish", "msedgewebview2"})
+
+_ADDRESS = re.compile(r"(?:([a-z][a-z0-9+.-]*):(?://)?)?(?:[^\s/@]*@)?(\[[0-9a-f:.]+\]|[^\s/?#:\[\]]+)?(?::\d+)?([/?#]\S*)?", re.I)
+_MONEY_HOST = re.compile(
+    r"(?:^|\.)(?:tradingview|fidelity|vanguard|schwab|tdameritrade|etrade|interactivebrokers|ibkr|webull|moomoo|futunn|merrilledge|"
+    r"ml|etoro|plus500|trading212|home\.saxo|tastytrade|tradier|questrade|wealthsimple|public|m1|acorns|sofi|stash|"
+    r"betterment|wealthfront|ninjatrader|tradovate|topstepx?|tradestation|thinkorswim|alpaca|metamask|phantom|uniswap|"
+    r"pancakeswap|raydium|jup|hyperliquid|dydx|gmx|aave|opensea|crypto|gemini|okx|bitget|gate|mexc|bitfinex|kraken|cash|"
+    r"wise|revolut|chase|wellsfargo|bankofamerica|citi|citibank|capitalone|americanexpress|usbank|pnc|ally|discover|"
+    r"dexscreener|birdeye|pump|stocktwits|predictit|polymarket|kalshi|draftkings|fanduel|bet365)"
+    r"\.(?:com|org|net|io|app|exchange|fun|ag|finance|xyz|trade|fi|us|eu|ca|markets|co|uk|co\.uk|bank)$", re.I)
+_NOT_TRADING = re.compile(r"(?:^|\.)gemini\.google\.com$", re.I)
+_MONEY_PATH = re.compile(r"(?<!/wiki)/(?:checkouts?|cart|basket|orders?|order-?(?:ticket|entry|review)|place-?order|trad(?:e|es|ing)|buy|sell|swap|billing|"
+                         r"payments?|pay|withdraw(?:als?)?|deposits?|transfers?|portfolio|positions|brokerage|wallet)(?=[/?#]|$)", re.I)
+_NEAR_HOST = re.compile(r"^(?:localhost|\[.*\]|[\d.]+|0x[0-9a-f]+|[^.]+|.*\.(?:local|lan|home|internal|ts\.net|arpa|localhost))$", re.I)
+
+
+def address(text: str | None) -> str:
+    """What the address bar of a browser says (None: it can't be read). A site for money or trading is
+    "money" whatever its title says; what can't be told, a file or a page on somebody's own computer,
+    which may be a trading program's, is "hidden"."""
+    if text is None:
+        return "hidden"
+    text = text.strip()
+    found = _ADDRESS.fullmatch(text)
+    scheme, host, path = (found.group(1) or "", found.group(2) or "", found.group(3) or "") if found else ("", "", "")
+    if scheme and text[len(scheme):].startswith(":") and not text[len(scheme):].startswith("://") and scheme.lower() != "about" and "." in scheme:
+        scheme, host = "", scheme  # (example.com:8080)
+    if not text or scheme.lower() in ("about", "chrome", "edge", "brave", "vivaldi", "opera", "arc", "favorites", "view-source"):
+        return "money" if scheme.lower() == "view-source" and _money_seen(text) else ""
+    if not found or not host or not (scheme or path or "." in host or host[0] == "[" or host.lower() == "localhost"):
+        return "money" if _money_seen(text) else "hidden" if scheme and not host else ""  # (words to search for)
+    if scheme and scheme.lower() not in ("http", "https"):
+        return "hidden"  # (a file, an extension's own page, such as a wallet's)
+    if _NOT_TRADING.search(host):
+        return ""
+    if _MONEY_HOST.search(host) or _MONEY_PATH.search(path) or is_money(host) or _MONEY_WINDOW.search(host.replace(".", " ")):
+        return "money"
+    return "hidden" if _NEAR_HOST.match(host) else ""
+
+
 def screen(*, program_: str, title: str, typed: str = "", sensitive: bool = False, command_like: bool = False,
            deletes: bool = False, submits: bool = False, listed: Sequence[str] = ()) -> str:
     """One action with the mouse or the keyboard, in the window ``title`` of ``program_``.
@@ -759,8 +839,10 @@ def screen(*, program_: str, title: str, typed: str = "", sensitive: bool = Fals
     where = f"{program_} {title}"
     if is_listed([where, typed], listed):
         return "listed"
-    if is_money(where) or _MONEY_WINDOW.search(where) or (typed and is_money(typed)):
+    if _money_seen(where) or _own_trading(program_, title) or (typed and is_money(typed)):
         return "money"
+    if RUNTIMES.intersection(program_.lower().split()[:1]):
+        return "hidden"
     if sensitive:
         return "sensitive"
     if command_like:

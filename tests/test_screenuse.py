@@ -348,3 +348,14 @@ async def test_a_terminal_behind_the_app_does_not_black_out_the_picture(tmp_path
 
 def test_the_house_note_has_the_reason():
     assert "but not in this reply: it is off." in texts.NO_SCREEN_NOTE.format(why="it is off")
+
+
+async def test_the_question_for_a_program_shows_a_command(tmp_path):
+    """What would be typed has to be seen, and it needs F8 held; other readers see how long it is."""
+    text = "powershell -c calc"
+    fake, _, use, _ = make(tmp_path, ["skip"])
+    _, ctx = await steps(use, LOOK, {"action": "type", "text": text})
+    view = next(v for v in fake.views if v.phase == "asking")
+    assert view.risky and text in view.what and "Notepad" in view.what
+    [step] = [s for s in ctx.steps if s.get("status") == "waiting"]
+    assert text not in step["public"]["ask"] and "18 characters" in step["public"]["ask"]

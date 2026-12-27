@@ -54,3 +54,18 @@ def test_open_app_refuses_anything_but_an_app_folder(tmp_path):
     term.mkdir()
     with pytest.raises(ScreenError):
         s.open_app(str(term))
+
+
+def test_the_address_of_a_mac_browser():
+    """The window's document, the web area's own address, or the text in the toolbar; never a page's field."""
+    def get(element, name):
+        return element.get(name)
+
+    field = {"AXRole": "AXTextField", "AXValue": "robinhood.com"}
+    bar = {"AXRole": "AXToolbar", "AXChildren": [field]}
+    page = {"AXRole": "AXWebArea", "AXChildren": [{"AXRole": "AXToolbar", "AXChildren": [{**field, "AXValue": "example.org"}]}]}
+    find = macscreen.find_mac_address
+    assert find({"AXDocument": "https://kraken.com/"}, get) == "https://kraken.com/"
+    assert find({"AXChildren": [page, bar]}, get) == "robinhood.com"
+    assert find({"AXChildren": [bar, {**page, "AXURL": "https://example.org/"}]}, get) == "https://example.org/"
+    assert find({"AXChildren": [page, field]}, get) is None

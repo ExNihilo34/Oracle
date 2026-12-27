@@ -232,6 +232,7 @@ ULW_ALPHA, AC_SRC_OVER, AC_SRC_ALPHA = 0x2, 0x0, 0x1
 DIB_RGB_COLORS, BI_RGB = 0, 0
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 GA_ROOT = 2
+GA_ROOTOWNER = 3
 GWL_STYLE, GWL_EXSTYLE = -16, -20
 PROCESS_QUERY_LIMITED_INFORMATION, TOKEN_QUERY, TOKEN_ELEVATION_CLASS = 0x1000, 0x0008, 20
 DESKTOP_READOBJECTS, UOI_NAME = 0x0001, 2
@@ -1373,6 +1374,19 @@ class WinScreen:
 
     def foreground(self) -> WindowInfo:
         return self._info(_api().user32.GetForegroundWindow())
+
+    def address(self, win: WindowInfo) -> str | None:
+        from oracle import uia
+
+        u = _api().user32
+        # (A menu or a list of a page is a window of its own, without an address bar.)
+        front = self.foreground()
+        for hwnd in dict.fromkeys((win.hwnd, u.GetAncestor(win.hwnd, GA_ROOTOWNER) or 0,
+                                   front.hwnd if front.exe == win.exe else 0)):
+            found = uia.browser_address(int(hwnd)) if hwnd else None
+            if found is not None:
+                return found
+        return None
 
     def focus_is_password(self) -> bool:
         u = _api().user32

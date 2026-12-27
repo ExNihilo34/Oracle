@@ -994,7 +994,7 @@ async def test_opening_a_program_by_name_or_among_files(tmp_path):
     (tmp_path / "bot").mkdir()
     (tmp_path / "bot" / "helper.exe").write_bytes(b"MZ\0ccxt.base\0")
     (tmp_path / "bot" / "paint.exe").write_bytes(b"MZ")
-    files = NOTEPAD._replace(exe="explorer", title="Things")
+    files = NOTEPAD._replace(exe="explorer", cls="CabinetWClass", title="Things")
     double, enter = {**click_at(), "action": "double_click"}, {"action": "key", "text": "enter"}
     cases = [("Helper", NOTEPAD, {"action": "open_app", "text": "Helper"}, "money"), ("Painter", NOTEPAD, {"action": "open_app", "text": "Painter"}, ""),
              ("", files, double, "hidden"), ("", files, enter, "hidden"), ("", files, click_at(), ""), ("", NOTEPAD, double, "")]
@@ -2130,3 +2130,133 @@ def test_ci_runs_the_probe_on_windows_and_only_reports_it():
     step = step[:step.index("\n      - ", 1)]
     assert "run: python tools/screen_probe.py" in step and "continue-on-error: true" in step
     assert windows.index("Screen control probe") < windows.index("pyinstaller packaging/oracle.spec")
+
+
+# ---------------------------------------------------------------------------
+# Trading programs are never used without a question (Oracle 3.12)
+# ---------------------------------------------------------------------------
+
+BROWSER = NOTEPAD._replace(title="Shop talk", exe="chrome", cls="Chrome_WidgetWin_1")
+MODES = ("ask", "auto", "bypass")
+
+
+def ready(tmp_path, mode, window, answers=()):
+    fake, ctl = setup(tmp_path, answers)
+    ctl.auto = Autopilot(lambda: mode)
+    fake.windows_list[0] = fake.fg = window
+    return fake, ctl
+
+
+def becomes(change, after=1, name="press"):
+    """After the input number ``after`` of this kind the window is another one."""
+    seen = []
+
+    def hook(fake, what):
+        seen.append(what)
+        if seen.count(name) == after and what == name:
+            fake.windows_list[0] = fake.fg = fake.fg._replace(**change)
+    return hook
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("action", [{"action": "key", "text": "enter", "amount": 30}, {"action": "key", "text": "space", "amount": 5},
+                                    {"action": "key", "text": "tab", "amount": 5}, {"action": "type", "text": "next page\n100\n"}])
+async def test_nothing_more_is_sent_once_the_page_changes(tmp_path, mode, action):
+    fake, ctl = ready(tmp_path, mode, BROWSER, ["allow"] * 3)
+    fake.after_input = becomes({"title": "AAPL | Robinhood"})
+    (_, done), _, _ = await run_steps(ctl, [LOOK, action])
+    assert len([i for i in fake.inputs if i[0] == "press"]) == 1 and "100" not in fake.typed
+    assert done.acted and "The rest was not sent" in done.text
+
+
+async def test_the_address_is_looked_at_before_enter(tmp_path):
+    """The browser completes "ro" to a broker's address, or the page changes under the same title."""
+    fake, ctl = ready(tmp_path, "bypass", BROWSER)
+
+    def complete(fake, name):
+        if name == "type_text":
+            fake.addresses[BROWSER.hwnd] = "robinhood.com"
+    fake.after_input = complete
+    (_, done), _, _ = await run_steps(ctl, [LOOK, {"action": "type", "text": "ro\n"}])
+    assert [i[0] for i in fake.inputs] == ["type_text"] and done.acted and "The rest was not sent" in done.text
+
+
+async def test_a_title_may_change_while_a_text_is_written(tmp_path):
+    """Notepad shows the first line of the text as its title."""
+    fake, ctl = ready(tmp_path, "bypass", NOTEPAD)
+    fake.after_input = becomes({"title": "Dear Alex, how - Notepad"}, name="type_text")
+    text = "Dear Alex, how are you doing today?\nSee you soon"
+    (_, done), _, _ = await run_steps(ctl, [LOOK, {"action": "type", "text": text}])
+    assert done.acted and fake.typed == text.replace("\n", "")
+
+
+async def test_a_password_box_after_enter_gets_nothing(tmp_path):
+    fake, ctl = ready(tmp_path, "bypass", BROWSER)
+    fake.after_input = lambda fake, name: setattr(fake, "password", name == "press")
+    await run_steps(ctl, [LOOK, {"action": "type", "text": "alex\nsecret"}])
+    assert fake.typed == "alex"
+
+
+@pytest.mark.parametrize("keys", ["enter", "space", "ctrl+enter"])
+def test_enter_and_space_are_not_held_down(keys):
+    assert isinstance(screen.normalize_call({"action": "hold_key", "text": keys}), str)
+
+
+FILE_WINDOW = NOTEPAD._replace(exe="explorer", cls="CabinetWClass", title="Things")
+MENU = WindowInfo(hwnd=7, exe="explorer", cls="#32768", rect=(900, 500, 1000, 600))
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("window", "action"), [
+    (FILE_WINDOW, {**click_at(), "action": "triple_click"}), (FILE_WINDOW, {**click_at(), "action": "double_click"}),
+    (FILE_WINDOW, {"action": "type", "text": "bot\n"}), (FILE_WINDOW, {"action": "key", "text": "ctrl+o"}),
+    (FILE_WINDOW, {"action": "key", "text": "ctrl+down"}), (FILE_WINDOW, {"action": "drag", "x": 400, "y": 400, "x2": 500, "y2": 500}),
+    (FILE_WINDOW._replace(cls="Shell_TrayWnd", title=""), click_at()), (FILE_WINDOW._replace(cls="#32768", title=""), click_at()),
+    (FILE_WINDOW._replace(cls="Shell_TrayWnd", title=""), {"action": "key", "text": "space"}),
+    (FILE_WINDOW._replace(exe="dock", cls="Dock"), click_at()), (FILE_WINDOW._replace(exe="finder", cls=""), {"action": "key", "text": "ctrl+down"}),
+])
+async def test_starting_something_among_files_always_asks(tmp_path, mode, window, action):
+    """Also for a program the person let the chat use."""
+    fake, ctl = ready(tmp_path, mode, window, ["skip"])
+    _, _, ctx = await run_steps(ctl, [LOOK, action])
+    assert len([s for s in ctx.steps if s.get("status") == "waiting"]) == 1 and not fake.inputs
+
+
+async def test_a_letter_in_an_open_menu_asks(tmp_path):
+    fake, ctl = ready(tmp_path, "bypass", FILE_WINDOW, ["skip"])
+    fake.windows_list.append(MENU)
+    _, _, ctx = await run_steps(ctl, [LOOK, {"action": "type", "text": "o"}])
+    assert [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"] == [risks.WHY["hidden"]] and not fake.inputs
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("address", "action", "asks"), [
+    ("https://robinhood.com/stocks/AAPL", click_at(), True), ("https://www.fidelity.com/", {"action": "type", "text": "5"}, True),
+    ("a.shop/checkout", click_at(), True), (None, click_at(), True), ("100.70.1.2:9000", click_at(), True),
+    ("robinhood.com", {"action": "scroll", "x": 500, "y": 500, "direction": "down"}, True),
+    ("example.org/page", click_at(), False), (None, {"action": "scroll", "x": 500, "y": 500, "direction": "down"}, False)])
+async def test_a_browser_is_judged_by_its_address(tmp_path, mode, address, action, asks):
+    """Whatever title the page gives itself."""
+    fake, ctl = ready(tmp_path, mode, BROWSER, ["skip"])
+    fake.addresses[BROWSER.hwnd] = address
+    _, _, ctx = await run_steps(ctl, [LOOK, action])
+    waiting = [s for s in ctx.steps if s.get("status") == "waiting"]
+    assert len(waiting) == (1 if asks or mode == "ask" else 0)
+    assert bool(fake.inputs) is not bool(waiting)
+
+
+async def test_another_address_while_the_question_was_open(tmp_path):
+    def change(fake, view):
+        fake.addresses[BROWSER.hwnd] = "example.org/other"
+        return "allow"
+    fake, ctl = ready(tmp_path, "ask", BROWSER, [change])
+    (_, done), _, _ = await run_steps(ctl, [LOOK, click_at()])
+    assert not fake.inputs and not done.acted and done.text.startswith(screen.SCREEN_CHANGED)
+
+
+def test_a_long_text_shows_the_part_that_looks_like_a_command():
+    text = "a" * 700 + " powershell -c calc " + "b" * 700
+    shown = screen.shown_text(text)
+    assert "powershell -c calc" in shown and "(1,420 characters)" in shown and len(shown) < 240
+    assert screen.shown_text("x" * 500 + "the end").endswith("the end (507 characters)")
+    assert screen.shown_text("short\ntext") == "short \u23ce text"

@@ -44,6 +44,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,7 @@ from typing import Any
 from PIL import Image
 
 from oracle.screen import (
+    MENU_CLASS,
     PROBLEM_BAR,
     PROBLEM_CAPTURE,
     PROBLEM_HOOK,
@@ -174,6 +176,29 @@ def bundle_executable_name(app: Path) -> str:
     except (OSError, ValueError, plistlib.InvalidFileException):
         return app.stem
     return str(info.get("CFBundleExecutable") or app.stem)
+
+
+def find_mac_address(window: Any, get: Callable[[Any, str], Any], clock: Callable[[], float] = time.monotonic) -> str | None:
+    """The address a browser window shows, through its accessibility elements; None when there is none."""
+    document = get(window, "AXDocument")
+    if document:
+        return str(document)
+    until, bar = clock() + 1.5, None
+    todo = deque([(window, False)])
+    for _ in range(700):
+        if not todo or clock() > until:
+            break
+        element, in_toolbar = todo.popleft()
+        role = str(get(element, "AXRole") or "")
+        if role == "AXWebArea":  # (what is inside is the page's: it is never looked at)
+            url = get(element, "AXURL")
+            if url:
+                return str(url)
+            continue
+        if role in ("AXTextField", "AXComboBox") and in_toolbar and bar is None:
+            bar = str(get(element, "AXValue") or "")
+        todo.extend((child, in_toolbar or role == "AXToolbar") for child in get(element, "AXChildren") or ())
+    return bar
 
 
 class MacScreen:
@@ -665,7 +690,43 @@ class MacScreen:
             out.append(self._info(d))
         return out
 
+    def _menu_or_dock(self, x: int, y: int) -> WindowInfo | None:
+        """An open menu or the Dock at this point: they are above the ordinary windows, and a click there may
+        start a program."""
+        def at(rect: Rect) -> bool:
+            return rect[0] <= x < rect[2] and rect[1] <= y < rect[3]
+
+        dock = WindowInfo(hwnd=-1, title="Dock", exe="dock", cls="Dock")
+        with contextlib.suppress(Exception):
+            menu_level = int(self._Q.CGWindowLevelForKey(self._Q.kCGPopUpMenuWindowLevelKey))
+            whole = self.screens()
+            for d in self._window_list():
+                rect = self._px_rect(d.get("kCGWindowBounds") or {})
+                if not at(rect) or int(d.get("kCGWindowNumber") or 0) in self._own_numbers():
+                    continue
+                if int(d.get("kCGWindowLayer") or 0) == menu_level:
+                    return self._info(d)._replace(cls=MENU_CLASS)
+                if d.get("kCGWindowOwnerName") == "Dock" and rect not in whole:
+                    return dock._replace(rect=rect)
+        with contextlib.suppress(Exception):  # (the Dock's own window is as large as the screen)
+            screens = self._AK.NSScreen.screens()
+            height = screens[0].frame().size.height
+            for s in screens:
+                f, v = s.frame(), s.visibleFrame()
+                full = self._px_rect({"X": f.origin.x, "Y": height - f.origin.y - f.size.height,
+                                      "Width": f.size.width, "Height": f.size.height})
+                free = self._px_rect({"X": v.origin.x, "Y": full[1] / self._scale,  # (the menu bar isn't the Dock)
+                                      "Width": v.size.width,
+                                      "Height": height - v.origin.y - full[1] / self._scale})
+                if at(full) and not at(free):
+                    return dock
+        return None
+
     def window_at(self, x: int, y: int) -> WindowInfo:
+        self._load()
+        above = self._menu_or_dock(x, y)
+        if above is not None:
+            return above
         for w in self.windows():
             left, top, right, bottom = w.rect
             if left <= x < right and top <= y < bottom:
@@ -680,6 +741,27 @@ class MacScreen:
             if int(d.get("kCGWindowOwnerPID") or 0) == pid and int(d.get("kCGWindowLayer") or 0) == 0:
                 return self._info(d)
         return WindowInfo(hwnd=0, desktop=True)
+
+    def address(self, win: WindowInfo) -> str | None:
+        """The page's own address (a window's document, or the web area's), else what the address bar says."""
+        try:
+            from ApplicationServices import AXUIElementCopyAttributeValue, AXUIElementCreateApplication
+
+            def get(element: Any, name: str) -> Any:
+                err, value = AXUIElementCopyAttributeValue(element, name, None)
+                return value if err == 0 else None
+
+            pid = next((int(d.get("kCGWindowOwnerPID") or 0) for d in self._window_list()
+                        if int(d.get("kCGWindowNumber") or 0) == win.hwnd), 0)
+            if not pid:
+                return None
+            app = AXUIElementCreateApplication(pid)
+            named = [w for w in get(app, "AXWindows") or () if win.title and str(get(w, "AXTitle") or "") == win.title]
+            window = named[0] if len(named) == 1 else get(app, "AXFocusedWindow") or get(app, "AXMainWindow")
+            return find_mac_address(window, get) if window is not None else None
+        except Exception:  # noqa: BLE001 - it can't be told: the person is asked
+            log.debug("Reading a browser's address failed", exc_info=True)
+            return None
 
     def focus_is_password(self) -> bool:
         try:

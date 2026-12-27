@@ -90,6 +90,8 @@ class FakeScreen:
         self.apps_map = {"Notepad": r"C:\Windows\System32\notepad.exe", "Paint": r"C:\Windows\System32\mspaint.exe",
                          "Command Prompt": r"C:\Windows\System32\cmd.exe"}
         self.names = ["my-pc"]
+        self.addresses: dict[int, str | None] = {}  # window -> what its address bar says
+        self.after_input: Callable[[FakeScreen, str], None] | None = None  # what a program does with an input
         self.typed = ""
         self.frame = 0  # changes the picture after every input, so "the screen changed"
         self.changes = True  # False: the screen never changes (loop detection)
@@ -122,6 +124,8 @@ class FakeScreen:
         self.order.append(name)
         if self.changes:
             self.frame += 1
+        if self.after_input is not None:
+            self.after_input(self, name)
         if self.esc_after is not None and len(self.inputs) >= self.esc_after:
             self.esc_after = None
             self.press_esc()
@@ -232,6 +236,10 @@ class FakeScreen:
     def foreground(self) -> WindowInfo:
         self._rec("foreground")
         return self.fg
+
+    def address(self, win: WindowInfo) -> str | None:
+        self._rec("address", win.hwnd)
+        return self.addresses.get(win.hwnd, "example.org/page")
 
     def focus_is_password(self) -> bool:
         self._rec("focus_is_password")
