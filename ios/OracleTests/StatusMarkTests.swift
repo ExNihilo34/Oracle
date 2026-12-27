@@ -10,7 +10,7 @@ final class StatusMarkTests: XCTestCase {
     }
 
     func testAChangeOfStateOrAPauseNeverJumps() {
-        let place = StatusLook.Place(turn: 0.25, color: 0.5, blink: 0.5)
+        let place = StatusLook.Place(turn: 0.25, blink: 0.5)
         XCTAssertEqual(StatusLook.working.advance(place, by: 0), place)
         XCTAssertLessThan(StatusLook.ready.frame(at: StatusLook.ready.advance(place, by: 3600)).angle, 105)
         XCTAssertEqual(StatusLook.ready.advance(place, by: -5), place)
@@ -37,12 +37,8 @@ final class StatusMarkTests: XCTestCase {
         }
     }
 
-    func testTheColoursCloseTheCircle() {
-        XCTAssertEqual(StatusLook.colorAt(0), [61, 214, 140])
-        XCTAssertEqual(StatusLook.colorAt(1), [61, 214, 140])
-        for step in 0..<100 {
-            let rgb = StatusLook.colorAt(Double(step) / 100)
-            XCTAssertLessThan(rgb[0], max(rgb[1], rgb[2]))
-        }
+    func testConnectedAndWritingAreOraclesGreen() {
+        XCTAssertEqual(StatusLook.ready.color, Theme.accent)
+        XCTAssertEqual(StatusLook.working.color, Theme.accent)
     }
 }

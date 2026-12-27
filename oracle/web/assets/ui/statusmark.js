@@ -21,7 +21,6 @@ export function createStatusMark() {
     shape('circle', 'sm-ring', { r: 16.5, pathLength: 100 }),
     shape('path', 'sm-glyph', { d: 'M5.5 -21.2V-14' }),
     shape('path', 'sm-glyph sm-fade', { d: 'M5.5 -14V-7' }),
-    shape('circle', 'sm-core', { r: 4.6 }),
     shape('path', 'sm-alert', { d: 'M0 -8V1.5M0 8.4V8.5' }),
     shape('path', 'sm-slash', { d: 'M-17 17L17 -17' }));
   const el = h('span', { class: 'status-mark', 'aria-hidden': 'true' }, h('span', { class: 'sm-glow' }), svg);
@@ -42,7 +41,6 @@ export function createStatusMark() {
     svg.style.transform = f.angle ? `rotate(${f.angle.toFixed(1)}deg)` : '';
     svg.style.opacity = f.light.toFixed(2);
     glow.style.opacity = f.glow.toFixed(2);
-    el.style.color = f.color ? `rgb(${f.color.join(' ')})` : '';
   }
 
   function tick() {
