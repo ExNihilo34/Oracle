@@ -35,7 +35,8 @@ WINDOWS = sys.platform == "win32"
 
 def py(code: str) -> str:
     """A command that runs a line of Python in the shell of this computer."""
-    return f"& '{sys.executable}' -c '{code}'" if WINDOWS else f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+    quoted = code.replace("'", "''")  # (in PowerShell a quote inside a quoted text is written twice)
+    return f"& '{sys.executable}' -c '{quoted}'" if WINDOWS else f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
 
 
 def same(a: Any, b: Any) -> bool:
@@ -64,7 +65,7 @@ async def test_a_command_gives_what_it_printed_and_its_exit_code(commands, tmp_p
 async def test_a_command_that_takes_too_long_is_stopped_with_all_it_started(tmp_path) -> None:  # noqa: F811
     c = cm.Commands(tmp_path / "code", seconds=8.0)
     mark = tmp_path / "late.txt"
-    child = f"import time; time.sleep(12); open({str(mark)!r}, chr(119)).close()".replace("'", '"' if not WINDOWS else "''")
+    child = f"import time; time.sleep(12); open({str(mark)!r}, chr(119)).close()"
     command = py(child) + (" & sleep 60" if not WINDOWS else "")
     got = await c.run("echo begin\n" + command)
     assert got.timed_out and got.code is None and "begin" in got.output
