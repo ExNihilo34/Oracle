@@ -592,7 +592,8 @@ _MENU_PLAIN = frozenset({
     "large icons", "medium icons", "small icons", "extra large icons", "list", "details", "tiles", "name", "size", "date modified"})
 
 
-# Files that ``oracle.starts`` follows the whole way: what they start is found, or it says that it can't be told.
+# Scripts that ``oracle.starts`` follows best, judged as in a command. (What a script only works out while it runs, such as
+# a program named in its arguments, isn't found.)
 _FOLLOWED = frozenset({".py", ".bat", ".cmd", ".ps1", ".sh", ".command"})
 # Folders that are programs or installers (macOS shows them as one file).
 _BUNDLES = frozenset({".app", ".workflow", ".mpkg", ".pkg", ".prefpane", ".action", ".saver", ".bundle", ".plugin", ".kext", ".scptd",
@@ -600,7 +601,7 @@ _BUNDLES = frozenset({".app", ".workflow", ".mpkg", ".pkg", ".prefpane", ".actio
 
 
 def _app_folders() -> tuple[str, ...]:
-    return ("/Applications/", "/System/", os.path.realpath(os.path.expanduser("~/Applications")) + os.sep)
+    return ("/Applications/", "/System/Applications/", "/System/Library/", "/System/Cryptexes/", os.path.realpath(os.path.expanduser("~/Applications")) + os.sep)
 
 
 def _opens(path: str, installed: Collection[str], listed: Sequence[str]) -> str:
