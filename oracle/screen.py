@@ -801,7 +801,7 @@ _BROWSER_STARTS = ("google chrome ", "microsoft edge ", "brave browser ", "firef
 # Programs with a Run button or a terminal of their own: what they start can't be seen from outside.
 EDITORS = frozenset({"code", "code - insiders", "vscodium", "codium", "cursor", "windsurf", "trae", "kiro", "antigravity", "devenv",
                      "rider64", "pycharm64", "idea64", "webstorm64", "clion64", "goland64", "phpstorm64", "rubymine64", "rustrover64",
-                     "dataspell64", "datagrip64", "studio64", "fleet", "zed", "sublime_text", "notepad++", "eclipse", "netbeans64",
+                     "dataspell64", "datagrip64", "studio64", "fleet", "zed", "sublime_text", "notepad++", "zeditor", "gvim", "vim", "nvim-qt", "neovide", "emacs", "windsurf - next", "runemacs", "eclipse", "netbeans64",
                      "spyder", "thonny", "idle", "jupyterlab", "rstudio", "atom", "positron", "geany", "matlab", "arduino ide",
                      # as macOS names them
                      "visual studio code", "visual studio code - insiders", "visual studio", "xcode", "pycharm", "pycharm ce",
@@ -2198,7 +2198,7 @@ class Thing(NamedTuple):
     name: str
     paths: tuple[str, ...] = ()  # every file it may stand for; none: it can't be told
     menu: bool = False  # an entry of a menu
-    installed: bool = False  # the paths are programs of the Start menu
+    installed: tuple[str, ...] = ()  # the programs of the Start menu
     switches: bool = False  # it only brings an open window to the front
 
 

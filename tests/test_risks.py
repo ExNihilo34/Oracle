@@ -371,7 +371,7 @@ def test_the_screen():
 
 
 @pytest.mark.parametrize(("text", "risk"), [
-    (None, "hidden"), ("", ""), ("about:blank", "hidden"), ("blob:https://example.org/1", "hidden"), ("chrome://downloads/", "hidden"), ("about:home", ""),
+    (None, "hidden"), ("", ""), ("about:blank", "hidden"), ("blob:https://example.org/1", "hidden"), ("chrome://downloads/", "hidden"), ("about:home", ""), ("http://home/", "hidden"), ("https://version/", "hidden"), ("http://settings/x", "hidden"), ("edge://settings/", ""),
     ("fidelity.com.", "money"), ("localhost:3000/a%20b", "hidden"), ("https://example.org/a%20b", ""), ("fidelity.com/a%20b", "money"), ("a.shop/%63heckout", "money"), ("a.site/?view=trade", "money"), ("a.site/#/trade", "money"),
     ("robinhood-com.translate.goog/stocks", "money"), ("example-org.translate.goog/x", ""), ("web.archive.org/web/2026/https://www.fidelity.com/", "money"),
     ("example.org\nweather", ""), ("weather\nhttps://robinhood.com/", "money"), ("example.org\nlocalhost:3000", "hidden"), ("chrome://newtab/", ""), ("weather berlin", ""), ("robinhood", "money"),
@@ -1173,3 +1173,52 @@ def test_a_limit_in_the_chat_is_not_about_looking():
     pilot = Autopilot(lambda: "auto")
     assert pilot.judge("", ["don't change anything"], looks=r.only_looks("ssh mini 'ls -la'")).allow
     assert not pilot.judge("", ["don't change anything"], looks=r.only_looks("python x.py")).allow
+
+
+def test_what_a_file_under_the_pointer_opens(tmp_path, monkeypatch):
+    """A document, a folder or an installed program is harmless; what isn't followed the whole way is asked about."""
+    def opens(name: str, *installed: str) -> str:
+        return r.under_pointer("Thing", (str(tmp_path / name),), installed=[str(tmp_path / p) for p in installed])
+
+    for ending in ("ahk", "reg", "jnlp", "tcl", "terminal", "settingcontent-ms", "jse", "inf", "appref-ms", "pyw", "vbs", "js", "hta", "wsf",
+                   "rb", "pl", "lua", "applescript", "url", "exe", "lnk", "unknown"):
+        (tmp_path / f"a.{ending}").write_text("hello")
+        assert opens(f"a.{ending}") == "hidden", ending
+    (tmp_path / "notes.txt").write_text("hello")
+    (tmp_path / "count.py").write_text("print(1 + 1)")
+    assert opens("notes.txt") == opens("count.py") == "" and opens("a.exe", "a.exe") == ""
+    assert opens("a.exe", "other.exe") == "hidden"
+    # macOS: folders that are programs, and links
+    apps = tmp_path / "Apps"
+    for place in (apps / "Good.app", tmp_path / "Loose.app", tmp_path / "x.workflow", tmp_path / "y.mpkg", tmp_path / "plain", tmp_path / "odd" / "Contents"):
+        place.mkdir(parents=True)
+    monkeypatch.setattr(r, "_app_folders", lambda: (f"{apps}/",))
+    assert opens("plain") == "" and opens("Apps/Good.app") == ""
+    for name in ("Loose.app", "x.workflow", "y.mpkg", "odd"):
+        assert opens(name) == "hidden", name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a right there")
+def test_a_link_is_what_it_leads_to(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "_app_folders", lambda: (f"{tmp_path}/Apps/",))
+    (tmp_path / "Apps").mkdir()
+    (tmp_path / "Loose.app").mkdir()
+    (tmp_path / "go.command").write_text("python -m ccxt.base")
+    for link, target in (("folder", "Loose.app"), ("Apps/Good.app", "../Loose.app")):
+        (tmp_path / link).symlink_to(target)
+        assert r.under_pointer("Thing", (str(tmp_path / link),)) == "hidden", link
+    (tmp_path / "notes.txt").symlink_to("go.command")
+    assert r.under_pointer("Thing", (str(tmp_path / "notes.txt"),)) in ("money", "hidden")
+
+
+def test_a_shortcut_is_judged_by_its_target(tmp_path, monkeypatch):
+    from oracle.shortcuts import Shortcut
+
+    (tmp_path / "n.exe").write_bytes(b"MZ")
+    (tmp_path / "Notepad.lnk").write_bytes(b"x")
+    monkeypatch.setattr(r, "_scripts", lambda *a, **k: "")
+    target, link = str(tmp_path / "n.exe"), str(tmp_path / "Notepad.lnk")
+    for shortcut, installed, risk in ((Shortcut(target, ""), [target], ""), (Shortcut(target, ""), [], "hidden"),
+                                      (Shortcut(target, "--run x"), [target], "hidden"), (None, [target], "hidden")):
+        monkeypatch.setattr(r, "read_shortcut", lambda _data, shortcut=shortcut: shortcut)
+        assert r.under_pointer("Notepad", (link,), installed=installed) == risk

@@ -2274,10 +2274,10 @@ async def test_harmless_things_open_without_a_question_in_bypass(tmp_path):
     double, bar = {**click_at(), "action": "double_click"}, FILE_WINDOW._replace(cls="Shell_TrayWnd", title="")
     thing = screen.Thing
     cases = [(FILE_WINDOW, double, thing("notes", path("notes.txt")), ""), (FILE_WINDOW, double, thing("Folder", path("Folder")), ""),
-             (FILE_WINDOW, double, thing("paint", path("paint.exe")), "hidden"), (FILE_WINDOW, double, thing("paint", path("paint.exe"), installed=True), ""), (FILE_WINDOW, double, thing("helper", path("helper.exe")), "money"),
+             (FILE_WINDOW, double, thing("paint", path("paint.exe")), "hidden"), (FILE_WINDOW, double, thing("paint", path("paint.exe"), installed=path("paint.exe")), ""), (FILE_WINDOW, double, thing("helper", path("helper.exe")), "money"),
              (FILE_WINDOW, double, thing("notes", path("notes.txt") + path("helper.exe")), "money"),
              (FILE_WINDOW, double, thing("gone", path("gone.exe")), "hidden"), (FILE_WINDOW, double, thing("notes"), "hidden"),
-             (bar, click_at(), thing("Notepad", path("paint.exe"), installed=True), ""), (bar, click_at(), thing("Tool", path("helper.exe"), installed=True), "money"), (bar, click_at(), thing("Notepad", switches=True), ""),
+             (bar, click_at(), thing("Notepad", path("paint.exe"), installed=path("paint.exe")), ""), (bar, click_at(), thing("Tool", path("helper.exe"), installed=path("helper.exe")), "money"), (bar, click_at(), thing("Notepad", switches=True), ""),
              (bar, {**click_at(), "action": "middle_click"}, thing("Notepad", switches=True), "hidden"),
              (bar, click_at(), thing("Robinhood", switches=True), "money"), (bar, click_at(), None, "hidden"),
              (bar._replace(cls="#32768"), click_at(), thing("Rename", menu=True), ""),

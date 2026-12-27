@@ -25,11 +25,13 @@ import builtins
 import os
 import re
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import unquote
 
 from oracle import starts
+from oracle.shortcuts import read_shortcut
 
 # The risk -> how the question explains itself ("Oracle is asking because ..."). The word travels
 # between two machines (``oracle.reach``); a machine that doesn't know a word asks.
@@ -590,11 +592,57 @@ _MENU_PLAIN = frozenset({
     "large icons", "medium icons", "small icons", "extra large icons", "list", "details", "tiles", "name", "size", "date modified"})
 
 
-def under_pointer(name: str, paths: Sequence[str], *, menu: bool = False, switches: bool = False, installed: bool = False,
+# Files that ``oracle.starts`` follows the whole way: what they start is found, or it says that it can't be told.
+_FOLLOWED = frozenset({".py", ".bat", ".cmd", ".ps1", ".sh", ".command"})
+# Folders that are programs or installers (macOS shows them as one file).
+_BUNDLES = frozenset({".app", ".workflow", ".mpkg", ".pkg", ".prefpane", ".action", ".saver", ".bundle", ".plugin", ".kext", ".scptd",
+                      ".service", ".xpc", ".appex", ".component", ".framework", ".qlgenerator", ".mdimporter", ".wdgt"})
+
+
+def _app_folders() -> tuple[str, ...]:
+    return ("/Applications/", "/System/", os.path.realpath(os.path.expanduser("~/Applications")) + os.sep)
+
+
+def _opens(path: str, installed: Collection[str], listed: Sequence[str]) -> str:
+    """What opening this file starts. ``installed``: the programs of the Start menu."""
+    real = os.path.realpath(path)  # (a link is what it leads to)
+    if is_listed([path, real], listed):
+        return "listed"
+    if is_money(path) or is_money(real):
+        return "money"
+    ending = os.path.splitext(real)[1].lower()
+    if os.path.isdir(real):
+        if ending == ".app" and real.startswith(_app_folders()):
+            return opening(real, listed=listed)
+        return "hidden" if ending in _BUNDLES or os.path.isdir(os.path.join(real, "Contents")) else ""
+    if not os.path.isfile(real):
+        return "hidden"
+    if ending == ".lnk":
+        risk = _scripts(f'"{real}"', "", listed)
+        if risk in ("money", "listed"):
+            return risk
+        try:
+            shortcut = read_shortcut(Path(real).read_bytes()) if os.path.getsize(real) <= 1_000_000 else None
+        except OSError:
+            shortcut = None
+        if shortcut is None or not shortcut.target or shortcut.target.lower().endswith(".lnk"):
+            return "hidden"
+        there = _opens(shortcut.target, installed, listed)
+        return there or ("hidden" if shortcut.arguments.strip() else "")
+    known = {os.path.normcase(p) for p in installed}
+    if os.path.normcase(path) in known or os.path.normcase(real) in known:
+        return opening(real, listed=listed)
+    if ending in _DOCUMENTS:
+        return ""
+    risk = _scripts(f'"{real}"', "", listed)
+    return risk if ending in _FOLLOWED or risk in ("money", "listed") else "hidden"
+
+
+def under_pointer(name: str, paths: Sequence[str], *, menu: bool = False, switches: bool = False, installed: Collection[str] = (),
                   listed: Sequence[str] = ()) -> str:
     """What a click there would open. ``name``: as it is shown; ``paths``: every file it may stand for (none:
     it can't be told). ``menu``: a menu's entry. ``switches``: only brings a window to the front that is
-    already open. ``installed``: they are programs of the Start menu (``opening``). Everything that can't be told is "hidden"."""
+    already open. ``installed``: the programs of the Start menu. Everything that can't be told is "hidden"."""
     name = " ".join(str(name or "").split())
     if is_listed([name, *paths], listed):
         return "listed"
@@ -605,21 +653,8 @@ def under_pointer(name: str, paths: Sequence[str], *, menu: bool = False, switch
     if menu:
         entry = re.sub(r"\s*\([^)]*\)$|\t.*$|&", "", name).strip().lower().replace("\u2026", "...")
         return "" if entry in _MENU_PLAIN else "delete" if entry in ("delete", "move to trash", "move to bin") else "hidden"
-    found = ""
-    for path in paths:
-        ending = os.path.splitext(path)[1].lower()
-        if ending == ".app" or installed:
-            risk = opening(path, listed=listed)
-        elif os.path.isdir(path):
-            risk = ""
-        elif not os.path.isfile(path):
-            return "hidden"
-        else:
-            risk = "" if ending in _DOCUMENTS else _scripts(f'"{path}"', "", listed)
-        if risk in ALWAYS:
-            return risk
-        found = found or risk
-    return found if paths else "hidden"
+    found = [_opens(path, installed, listed) for path in paths] or ["hidden"]
+    return next((risk for risk in ("listed", "money", "hidden", *found) if risk in found and risk), "")
 
 
 def command_elsewhere(text: str) -> str:
@@ -834,7 +869,7 @@ _MONEY_PATH = re.compile(r"(?<!/wiki)/(?:checkouts?|cart|basket|orders?|order-?(
                          r"payments?|pay|withdraw(?:als?)?|deposits?|transfers?|portfolio|positions|brokerage|wallet)(?=[/?#]|$)|[?&](?:view|page|tab|action|mode|screen|step|route|section)="
                          r"(?:checkout|cart|orders?|trad(?:e|es|ing)|buy|sell|swap|billing|payments?|pay|withdraw|transfer|portfolio)(?=[&#]|$)", re.I)
 _INSIDE = re.compile(r"https?://([^/\s?#&:]+)", re.I)  # another site's address in an address: a copy or a translation of it
-_BROWSERS_OWN = re.compile(r"(?:about:(?:newtab|home|privatebrowsing|preferences|settings)|[a-z]+://(?:newtab|new-tab-page|new-tab-page-third-party|"
+_BROWSERS_OWN = re.compile(r"(?:about:(?:newtab|home|privatebrowsing|preferences|settings)|(?:chrome|edge|brave|vivaldi|opera|arc|favorites)://(?:newtab|new-tab-page|new-tab-page-third-party|"
                            r"settings|history|bookmarks|favorites|home|startpage|version|whats-new)(?=[/?#]|$))\S*", re.I)
 _NEAR_HOST = re.compile(r"^(?:localhost|\[.*\]|[\d.]+|0x[0-9a-f]+|[^.]+|.*\.(?:local|lan|home|internal|ts\.net|arpa|localhost))$", re.I)
 

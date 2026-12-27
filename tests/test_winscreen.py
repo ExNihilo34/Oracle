@@ -410,10 +410,13 @@ def test_what_is_under_the_pointer(tmp_path):
 
 
 def test_a_button_of_the_taskbar():
-    apps = {"Notepad": "n.exe", "Notepad++": "npp.exe"}
-    assert winscreen.taskbar_thing("Notepad pinned", apps) == screen.Thing("Notepad", ("n.exe",), installed=True)
-    assert winscreen.taskbar_thing("Notepad - 2 running windows", apps) == screen.Thing("Notepad", ("n.exe",), installed=True, switches=True)
-    assert winscreen.taskbar_thing("Start", apps) == screen.Thing("Start")
+    apps, all_ = {"Notepad": "n.exe", "Notepad++": "npp.exe"}, ("n.exe", "npp.exe")
+    button, thing = winscreen.taskbar_thing, screen.Thing
+    assert button("Notepad pinned", apps) == thing("Notepad", ("n.exe",), installed=all_)
+    for name in ("Notepad - 2 running windows", "Notepad - 1 running window pinned", "Notepad pinned - 1 running window"):
+        assert button(name, apps) == thing("Notepad", ("n.exe",), installed=all_, switches=True)
+    assert button("Notepad pinned", apps, ["pins/Notepad.lnk", "pins/Other.lnk"]).paths == ("n.exe", "pins/Notepad.lnk")
+    assert button("Start", apps) == thing("Start", installed=all_)
 
 
 def test_no_address_away_from_windows_or_for_no_window():
