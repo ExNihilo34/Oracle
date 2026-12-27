@@ -578,6 +578,50 @@ def opening(path: str, *, listed: Sequence[str] = ()) -> str:
     return risk if risk in ("money", "listed") else ""
 
 
+# What a click in Explorer, the Finder, a menu, the taskbar or the Dock may open without starting anything.
+_DOCUMENTS = frozenset({
+    ".txt", ".md", ".rtf", ".pdf", ".log", ".csv", ".tsv", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub", ".png", ".jpg",
+    ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff", ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".mp4", ".mkv", ".mov", ".avi",
+    ".webm", ".zip"})
+_MENU_PLAIN = frozenset({
+    "copy", "cut", "paste", "undo", "redo", "rename", "properties", "refresh", "select all", "view", "sort by", "group by", "new",
+    "new folder", "folder", "text document", "show more options", "more options", "expand group", "collapse group", "copy as path",
+    "get info", "duplicate", "make alias", "quick look", "clean up", "clean up by", "show view options", "tags...", "compress",
+    "large icons", "medium icons", "small icons", "extra large icons", "list", "details", "tiles", "name", "size", "date modified"})
+
+
+def under_pointer(name: str, paths: Sequence[str], *, menu: bool = False, switches: bool = False, installed: bool = False,
+                  listed: Sequence[str] = ()) -> str:
+    """What a click there would open. ``name``: as it is shown; ``paths``: every file it may stand for (none:
+    it can't be told). ``menu``: a menu's entry. ``switches``: only brings a window to the front that is
+    already open. ``installed``: they are programs of the Start menu (``opening``). Everything that can't be told is "hidden"."""
+    name = " ".join(str(name or "").split())
+    if is_listed([name, *paths], listed):
+        return "listed"
+    if _money_seen(name) or _own_trading("", name) or any(is_money(p) or _own_trading("", p) for p in paths):
+        return "money"
+    if switches and name:
+        return ""
+    if menu:
+        entry = re.sub(r"\s*\([^)]*\)$|\t.*$|&", "", name).strip().lower().replace("\u2026", "...")
+        return "" if entry in _MENU_PLAIN else "delete" if entry in ("delete", "move to trash", "move to bin") else "hidden"
+    found = ""
+    for path in paths:
+        ending = os.path.splitext(path)[1].lower()
+        if ending == ".app" or installed:
+            risk = opening(path, listed=listed)
+        elif os.path.isdir(path):
+            risk = ""
+        elif not os.path.isfile(path):
+            return "hidden"
+        else:
+            risk = "" if ending in _DOCUMENTS else _scripts(f'"{path}"', "", listed)
+        if risk in ALWAYS:
+            return risk
+        found = found or risk
+    return found if paths else "hidden"
+
+
 def command_elsewhere(text: str) -> str:
     """A command for a machine that doesn't say itself what is risky about it (an Oracle before 3.8):
     what it starts there can't be seen from here."""

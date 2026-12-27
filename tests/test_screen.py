@@ -2260,3 +2260,33 @@ def test_a_long_text_shows_the_part_that_looks_like_a_command():
     assert "powershell -c calc" in shown and "(1,420 characters)" in shown and len(shown) < 240
     assert screen.shown_text("x" * 500 + "the end").endswith("the end (507 characters)")
     assert screen.shown_text("short\ntext") == "short \u23ce text"
+
+
+async def test_harmless_things_open_without_a_question_in_bypass(tmp_path):
+    """What is under the pointer decides; what can't be told is asked about."""
+    (tmp_path / "Folder").mkdir()
+    for name, data in (("notes.txt", b"hi"), ("paint.exe", b"MZ"), ("helper.exe", b"MZ\0ccxt.base\0"), ("broker.lnk", b"x")):
+        (tmp_path / name).write_bytes(data)
+
+    def path(name):
+        return (str(tmp_path / name),)
+
+    double, bar = {**click_at(), "action": "double_click"}, FILE_WINDOW._replace(cls="Shell_TrayWnd", title="")
+    thing = screen.Thing
+    cases = [(FILE_WINDOW, double, thing("notes", path("notes.txt")), ""), (FILE_WINDOW, double, thing("Folder", path("Folder")), ""),
+             (FILE_WINDOW, double, thing("paint", path("paint.exe")), "hidden"), (FILE_WINDOW, double, thing("paint", path("paint.exe"), installed=True), ""), (FILE_WINDOW, double, thing("helper", path("helper.exe")), "money"),
+             (FILE_WINDOW, double, thing("notes", path("notes.txt") + path("helper.exe")), "money"),
+             (FILE_WINDOW, double, thing("gone", path("gone.exe")), "hidden"), (FILE_WINDOW, double, thing("notes"), "hidden"),
+             (bar, click_at(), thing("Notepad", path("paint.exe"), installed=True), ""), (bar, click_at(), thing("Tool", path("helper.exe"), installed=True), "money"), (bar, click_at(), thing("Notepad", switches=True), ""),
+             (bar, {**click_at(), "action": "middle_click"}, thing("Notepad", switches=True), "hidden"),
+             (bar, click_at(), thing("Robinhood", switches=True), "money"), (bar, click_at(), None, "hidden"),
+             (bar._replace(cls="#32768"), click_at(), thing("Rename", menu=True), ""),
+             (bar._replace(cls="#32768"), click_at(), thing("Open", menu=True), "hidden"),
+             (FILE_WINDOW, {**click_at(), "action": "right_click"}, None, "")]
+    for window, action, there, risk in cases:
+        fake, ctl = ready(tmp_path, "bypass", window, ["skip"])
+        fake.thing = there
+        _, _, ctx = await run_steps(ctl, [LOOK, action])
+        why = [s.get("autoWhy") for s in ctx.steps if s.get("status") == "waiting"]
+        assert why == ([risks.WHY[risk]] if risk else []), (there, action)
+        assert bool(fake.inputs) is not bool(risk)

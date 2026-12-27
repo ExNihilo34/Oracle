@@ -380,6 +380,27 @@ def test_the_address_bar_is_found_and_a_page_is_never_entered():
     assert uia.find_address(Node(kids=[Node(kids=[bar])]), clock=lambda: next(ticks)) is None  # (it took too long)
 
 
+def test_what_is_under_the_pointer(tmp_path):
+    item = Node(uia._LIST_ITEM)
+    item.props[uia._P_NAME] = "notes"
+    around = {1: Node(1), 2: item}
+    text = Node(0)
+    parents = {text: around[1], around[1]: item, item: None}
+    assert uia.find_thing(text, frozenset({uia._LIST_ITEM}), parents.get) == (uia._LIST_ITEM, "notes")
+    assert uia.find_thing(text, frozenset({uia._BUTTON}), parents.get) is None
+    for name in ("notes.txt", "Notes.exe", "other.txt"):
+        (tmp_path / name).write_text("")
+    assert len(uia.files_called("notes", [tmp_path])) == 2 and len(uia.files_called("notes.txt", [tmp_path])) == 1
+    assert uia.files_called("notes", [tmp_path, tmp_path / "gone"]) == ()  # (one that can't be read: it can't be told)
+
+
+def test_a_button_of_the_taskbar():
+    apps = {"Notepad": "n.exe", "Notepad++": "npp.exe"}
+    assert winscreen.taskbar_thing("Notepad pinned", apps) == screen.Thing("Notepad", ("n.exe",), installed=True)
+    assert winscreen.taskbar_thing("Notepad - 2 running windows", apps) == screen.Thing("Notepad", ("n.exe",), installed=True, switches=True)
+    assert winscreen.taskbar_thing("Start", apps) == screen.Thing("Start")
+
+
 def test_no_address_away_from_windows_or_for_no_window():
     assert uia.browser_address(0) is None
     if sys.platform != "win32":
@@ -396,3 +417,6 @@ def test_the_walk_through_a_real_window():
     window = automation.window(get())
     assert window is not None and isinstance(window.prop(uia._P_TYPE), int) and isinstance(window.prop(uia._P_CLASS), str)
     assert next(iter(window.children()), None) is not None
+    assert isinstance(uia.open_folders(1), tuple) and uia.thing_name(-30000, -30000) is None
+    shell = automation.make(uia._SHELL_WINDOWS, uia._IDISPATCH, 4)
+    assert isinstance(shell.get("Count"), int) and shell.get("NoSuchName") is None

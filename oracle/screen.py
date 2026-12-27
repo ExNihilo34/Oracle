@@ -1063,6 +1063,8 @@ def starts_something(action: Action, win: WindowInfo, *, menu: bool = False) -> 
     a letter chooses from it."""
     if win.exe not in FILES:
         return False
+    if action.kind == "right_click":  # (it opens a menu; the click in there is looked at)
+        return False
     if action.kind in CLICKS:
         return action.kind in ("double_click", "triple_click") or win.exe == "dock" or win.cls not in FILE_WINDOWS
     if action.kind == "drag":  # (a file dropped on a program opens with it)
@@ -1592,6 +1594,11 @@ class ScreenBackend(Protocol):
     def address(self, win: WindowInfo) -> str | None:
         """What the address bar of this browser window says ("" for an empty new tab); None when it can't
         be read."""
+        ...
+
+    def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
+        """What a click at this point of Explorer, a menu, the taskbar, the Finder or the Dock would open;
+        None when it can't be told."""
         ...
 
     def focus_is_password(self) -> bool: ...
@@ -2158,6 +2165,16 @@ def same_program(name: str, win: WindowInfo) -> bool:
     return any(len(word) >= 4 and word in here for word in re.split(r"\W+", name.lower()))
 
 
+class Thing(NamedTuple):
+    """What is under the pointer in Explorer, a menu, the taskbar, the Finder or the Dock."""
+
+    name: str
+    paths: tuple[str, ...] = ()  # every file it may stand for; none: it can't be told
+    menu: bool = False  # an entry of a menu
+    installed: bool = False  # the paths are programs of the Start menu
+    switches: bool = False  # it only brings an open window to the front
+
+
 class _Moved(Exception):
     """The window or the page changed in the middle of an action."""
 
@@ -2224,6 +2241,7 @@ class ScreenSession:
         self._baseline: tuple[int, int] | None = None
         self._typed = ""  # since the active window last changed
         self._addresses: dict[int, str | None] = {}  # of the browser windows of this step
+        self._thing: Thing | None = None  # what a click of this step would open
         self._place = WindowInfo(0)  # the active window an action was allowed for
         self._sent = ""  # how much of it went out
         self._typed_window = 0
@@ -2516,6 +2534,9 @@ class ScreenSession:
             for win in (target, foreground, dropped_on):
                 if win.exe in BROWSERS and win.hwnd not in self._addresses:
                     self._addresses[win.hwnd] = await self._call(backend.address, win)
+        self._thing = None
+        if verdict.kind == "ask" and point and action.kind in CLICKS and target.exe in FILES and starts_something(action, target):
+            self._thing = await self._call(backend.thing_at, target, *point)
         menu = action.kind in ("type", *PRESSES) and foreground.exe in FILES and any(
             w.cls in MENU_CLASSES for w in await self._call(backend.windows))
         record.update({"rule": verdict.rule, "window": target.title, "program": target.exe,
@@ -2546,6 +2567,13 @@ class ScreenSession:
         risk, auto = self._risk(action, acted_on, app_name, menu), self.auto
         if dropped_on.hwnd != target.hwnd and risk not in risks.ALWAYS:
             risk = self._risk(action, dropped_on, app_name) or risk
+        if risk == "hidden" and self._thing is not None and not self._addresses:
+            thing = self._thing
+            if thing.switches and (action.kind != "left_click" or action.keys):
+                thing = thing._replace(switches=False)  # (the middle button or Shift opens the program once more)
+            risk = await asyncio.to_thread(risks.under_pointer, thing.name, thing.paths, menu=thing.menu,
+                                           switches=thing.switches, installed=thing.installed,
+                                           listed=self._listed())
         if app_path and not risk:
             risk = await asyncio.to_thread(risks.opening, app_path, listed=self._listed())
         # In an ordinary reply the person is asked once for each program, in the mode "ask" (the other
@@ -2599,6 +2627,9 @@ class ScreenSession:
         for win in {w.hwnd: w for w in (target, foreground, dropped_on)}.values() if not changed else ():
             if win.hwnd in self._addresses and await self._call(backend.address, win) != self._addresses[win.hwnd]:
                 changed = SCREEN_CHANGED
+        if not changed and self._thing is not None and point and \
+                await self._call(backend.thing_at, target2, *point) != self._thing:
+            changed = SCREEN_CHANGED
         if changed:
             record["rule"] = "18"
             return await self._result(ctx, image_role, changed, acted=False)
@@ -3436,6 +3467,9 @@ class TestScreen:
         return self.notepad
 
     def address(self, win: WindowInfo) -> str | None:
+        return None
+
+    def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
         return None
 
     def focus_is_password(self) -> bool:

@@ -69,3 +69,15 @@ def test_the_address_of_a_mac_browser():
     assert find({"AXChildren": [page, bar]}, get) == "robinhood.com"
     assert find({"AXChildren": [bar, {**page, "AXURL": "https://example.org/"}]}, get) == "https://example.org/"
     assert find({"AXChildren": [page, field]}, get) is None
+
+
+def test_what_is_under_the_pointer_on_a_mac():
+    def get(element, name):
+        return element.get(name)
+
+    find, thing = macscreen.find_mac_thing, screen.Thing
+    dock = {"AXRole": "AXDockItem", "AXTitle": "Notes", "AXURL": "file:///Applications/My%20Notes.app/"}
+    assert find(dock, get) == thing("Notes", ("/Applications/My Notes.app",))
+    assert find({"AXRole": "AXImage", "AXParent": {"AXURL": "file:///Users/x/a.txt", "AXFilename": "a.txt"}}, get) == thing("a.txt", ("/Users/x/a.txt",))
+    assert find({"AXRole": "AXMenuItem", "AXTitle": "Open"}, get) == thing("Open", menu=True)
+    assert find({"AXRole": "AXDockItem", "AXTitle": "Trash"}, get) is None

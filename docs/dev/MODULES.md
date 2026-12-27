@@ -1449,7 +1449,9 @@ Since Oracle 3.12: `masked_parts` / `visible_parts` (a hidden window is black on
 programs, a share with its ticker, order pages, fingerprints of the person's own programs, windows of a script's
 runtime), `risks.address` (what the browser's address bar says; one that can't be read, a file or a page on
 somebody's own computer is asked about), `starts_something` (whatever could start a program in Explorer, a menu,
-the taskbar, the Finder or the Dock). Between the parts of one action `_still_there` compares the window, before
+the taskbar, the Finder or the Dock; for a click `thing_at` reads what is under the pointer and
+`risks.under_pointer` judges it, so a folder, a document or an installed harmless program needs no question in Bypass, and what
+can't be read does). Between the parts of one action `_still_there` compares the window, before
 Enter and Space also the address, and the rest isn't sent when it changed (`MOVED_ON`). Backends give
 `address(win)`: `oracle/uia.py` (UI Automation) on Windows, `find_mac_address` (Accessibility) on macOS; neither
 enters the page itself, so a page can't show a false address bar.

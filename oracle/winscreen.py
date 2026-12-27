@@ -35,12 +35,13 @@ import logging
 import math
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,8 @@ from oracle.screen import (
     BAR_TITLE,
     BUILTIN_APPS,
     EXTENDED_KEYS,
+    FILE_WINDOWS,
+    MENU_CLASSES,
     PROBLEM_BAR,
     PROBLEM_CAPTURE,
     PROBLEM_HOOK,
@@ -58,9 +61,9 @@ from oracle.screen import (
     PROBLEM_TYPING,
     VK_CONTROL,
     VK_ESCAPE,
+    VK_F24,
     VK_F8,
     VK_F9,
-    VK_F24,
     VK_MENU,
     VK_SHIFT,
     WHY_ADMIN,
@@ -70,6 +73,7 @@ from oracle.screen import (
     Grab,
     Rect,
     ScreenError,
+    Thing,
     WindowInfo,
     _font,
     find_apps,
@@ -696,6 +700,18 @@ def _base_name(path: str) -> str:
 # ---------------------------------------------------------------------------
 # WinScreen
 # ---------------------------------------------------------------------------
+
+
+_RUNNING_RE = re.compile(r"\s+[-\u2013]\s+\d+ running windows?$", re.I)
+
+
+def taskbar_thing(name: str, apps: Mapping[str, str]) -> Thing:
+    """What a button of the taskbar opens. ``name``: as Windows says it, "Notepad pinned" or "Notepad - 1
+    running window"."""
+    running = bool(_RUNNING_RE.search(name))
+    plain = re.sub(r"\s+pinned$", "", _RUNNING_RE.sub("", name), flags=re.I).strip()
+    paths = tuple(path for display, path in apps.items() if display.casefold() == plain.casefold())
+    return Thing(plain, paths, installed=bool(paths), switches=running)
 
 
 class WinScreen:
@@ -1374,6 +1390,37 @@ class WinScreen:
 
     def foreground(self) -> WindowInfo:
         return self._info(_api().user32.GetForegroundWindow())
+
+    def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
+        from oracle import uia
+
+        files = win.desktop or win.cls in FILE_WINDOWS
+        found = uia.thing_name(x, y, files=files)
+        if found is None:
+            return None
+        menu, name = found
+        if files:
+            folders = self._desktop_folders() if win.desktop else uia.open_folders(win.hwnd)
+            paths = uia.files_called(name, folders)
+            shortcut = bool(paths) and all(p.lower().endswith(".lnk") for p in paths)
+            return Thing(name, paths, installed=shortcut and name.casefold() in {n.casefold() for n in self.apps()})
+        if menu or win.cls in MENU_CLASSES:
+            return Thing(name, menu=True)
+        return taskbar_thing(name, self.apps())
+
+    def _desktop_folders(self) -> tuple[str, ...]:
+        """The person's desktop and the one everybody has (OneDrive may have moved the first)."""
+        import winreg
+
+        out = []
+        for root, key, value in ((winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders", "Desktop"),
+                                 (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders", "Common Desktop")):
+            try:
+                with winreg.OpenKey(root, key) as opened:
+                    out.append(os.path.expandvars(str(winreg.QueryValueEx(opened, value)[0])))
+            except OSError:
+                return ()
+        return tuple(out)
 
     def address(self, win: WindowInfo) -> str | None:
         from oracle import uia

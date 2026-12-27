@@ -48,11 +48,13 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 
 from oracle.screen import (
     MENU_CLASS,
+    Thing,
     PROBLEM_BAR,
     PROBLEM_CAPTURE,
     PROBLEM_HOOK,
@@ -176,6 +178,22 @@ def bundle_executable_name(app: Path) -> str:
     except (OSError, ValueError, plistlib.InvalidFileException):
         return app.stem
     return str(info.get("CFBundleExecutable") or app.stem)
+
+
+def find_mac_thing(element: Any, get: Callable[[Any, str], Any]) -> Thing | None:
+    """An entry of a menu by its title, else a file or a program in the Finder or the Dock by its own address."""
+    for _ in range(6):
+        if element is None:
+            return None
+        title = str(get(element, "AXTitle") or get(element, "AXFilename") or "")
+        if str(get(element, "AXRole") or "") == "AXMenuItem":
+            return Thing(title, menu=True) if title else None
+        url = str(get(element, "AXURL") or "")
+        if url.startswith("file://"):
+            path = unquote(urlsplit(url).path)
+            return Thing(title or Path(path).name, (path.rstrip("/") or "/",))
+        element = get(element, "AXParent")
+    return None
 
 
 def find_mac_address(window: Any, get: Callable[[Any, str], Any], clock: Callable[[], float] = time.monotonic) -> str | None:
@@ -741,6 +759,24 @@ class MacScreen:
             if int(d.get("kCGWindowOwnerPID") or 0) == pid and int(d.get("kCGWindowLayer") or 0) == 0:
                 return self._info(d)
         return WindowInfo(hwnd=0, desktop=True)
+
+    def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
+        try:
+            from ApplicationServices import (
+                AXUIElementCopyAttributeValue,
+                AXUIElementCopyElementAtPosition,
+                AXUIElementCreateSystemWide,
+            )
+
+            def get(element: Any, name: str) -> Any:
+                err, value = AXUIElementCopyAttributeValue(element, name, None)
+                return value if err == 0 else None
+
+            err, element = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x / self._scale, y / self._scale, None)
+            return find_mac_thing(element, get) if err == 0 and element is not None else None
+        except Exception:  # noqa: BLE001 - it can't be told: the person is asked
+            log.debug("Reading what is under the pointer failed", exc_info=True)
+            return None
 
     def address(self, win: WindowInfo) -> str | None:
         """The page's own address (a window's document, or the web area's), else what the address bar says."""
