@@ -2058,6 +2058,65 @@ async def test_a_long_job_waits_longer_and_forgets_an_old_loss(store: ChatStore,
     assert [await again(lost(), True) for _ in range(5)] == [True] * chats.MAX_LOSSES + [False] * 2
 
 
+async def test_a_long_job_goes_on_with_nobody_there_and_its_late_question_is_seen(store: ChatStore,
+                                                                                   make_tool_manager: Any) -> None:
+    answered = asyncio.Event()
+
+    class Command(EchoTool):
+        async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+            self.calls.append(args)
+            if args["query"] == "step 310":
+                ctx.update_step(status="waiting", ask="Run this command?", askId="q1", code="rm old.txt")
+                await answered.wait()
+                ctx.update_step(status="running")
+            return ToolResult("x" * 400, summary="Done")
+
+    turn = 0
+
+    async def model(model_id: str, messages: list[dict], on_delta: Any, extra: Any = None) -> dict:
+        nonlocal turn
+        await asyncio.sleep(0)
+        if "about to be replaced by notes" in str(messages[-1]["content"]):
+            on_delta("My notes.", "")
+            return {"content": "My notes.", "finishReason": "stop", "stats": {}, "toolCalls": []}
+        turn += 1
+        if turn > 350:
+            on_delta("The program is finished.", "")
+            return {"content": "The program is finished.", "finishReason": "stop", "stats": {}, "toolCalls": []}
+        return {"content": "", "finishReason": "tool_calls", "stats": {}, "toolCalls": [
+            {"id": "", "name": "run_command", "arguments": json.dumps({"query": f"step {turn}"})}]}
+
+    tool = Command("run_command", kind="code")
+    mgr = make_tool_manager(store, model, Provider(lambda: plan_with(
+        tool, n_ctx=16_384, budget_ctx=16_384, reserve=3_277, tool_tokens=3_000, max_rounds=24, shares=100_000,
+        max_seconds=3_600.0, total_seconds=28_800.0)))
+    chat = store.create()
+    await mgr.send(chat["id"], "Work on it.")
+    first = mgr.stream(chat["id"])
+    assert (await anext(first))["type"] == "snapshot"
+    await first.aclose()  # (the window is closed, the phone is put away)
+
+    async def waits() -> dict:
+        while True:
+            step = (mgr._gens[chat["id"]].message.get("steps") or [{}])[-1]
+            if step.get("status") == "waiting":
+                return step
+            await asyncio.sleep(0.01)
+
+    step = await asyncio.wait_for(waits(), 20)
+    assert step["ask"] == "Run this command?" and len(tool.calls) == 310
+    back = mgr.stream(chat["id"])  # (another device opens the chat: it sees the question)
+    assert (await anext(back))["message"]["steps"][-1]["askId"] == "q1"
+    await asyncio.sleep(0.05)
+    assert len(tool.calls) == 310  # (nobody answered, so nothing went on)
+    answered.set()
+    events = [event async for event in back]
+    last = store.get(chat["id"])["messages"][-1]
+    assert events[-1]["type"] == "done" and last["content"] == "The program is finished." and "error" not in last
+    assert len(tool.calls) == 350 and len(last["steps"]) == chats.MAX_STEPS and last["notices"] == [chats.STEPS_DROPPED]
+    assert any(s["tool"] == "progress_note" and s["note"] == "My notes." for s in last["steps"])
+
+
 def test_the_notes_of_a_long_reply_are_told_with_the_next_message(store: ChatStore) -> None:
     note = {"id": "s9", "kind": "checklist", "tool": "progress_note", "status": "done", "title": "Noted", "note": "Old."}
     chat: Any = {"messages": [
