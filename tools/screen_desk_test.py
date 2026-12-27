@@ -2,6 +2,7 @@
 
     python tools/screen_desk_test.py --look                 (reads only: no window, no input)
     python tools/screen_desk_test.py [--idle 900] [--only edge,explorer] [--out result.json]
+    python tools/screen_desk_test.py --model http://127.0.0.1:PORT/v1 --only model     (a model decides the steps)
 
 It moves the mouse and types. So it first waits until nobody has used the PC for ``--idle`` seconds,
 and stops at once when somebody touches the mouse or a key (exit code 3). It runs no Oracle: no server,
@@ -33,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from pointing_test import make_completer  # noqa: E402
 
 from oracle import screen, screenuse, winscreen, winsys  # noqa: E402
 from oracle.autopilot import Autopilot  # noqa: E402
@@ -555,7 +558,9 @@ async def explorer(desk: Desk) -> None:
         desk.note("explorer: opens a window of its own", False)
         return
     desk.hwnds.add(win.hwnd)
-    await desk.pause(1.5)
+    await desk.pause(1.0)
+    desk.to_front(win.hwnd)
+    await desk.pause(1.0)
     win = desk.everything().get(win.hwnd) or win
     from oracle import uia
 
@@ -601,6 +606,72 @@ async def calculator(desk: Desk) -> None:
             await desk.do(use, "calculator: types 12+30", {"action": "type", "text": "12+30"}, asks=False)
             await desk.do(use, "calculator: Enter", {"action": "key", "text": "Return"}, asks=False)
     await desk.close_window(win.hwnd)
+
+
+GOALS = (
+    # (what the model is asked, the event the page has to report, what it has to be, is a question answered with "allow")
+    ("Click the pink button on the web page once.", "click", None, True),
+    ("Click into the light blue text box on the web page and type: good morning", "text", "good morning", True),
+    ("Move the mouse over the orange box on the web page.", "hover", None, True),
+    ("Drag the yellow-green box on the web page onto the purple box.", "drop", "to", True),
+    ("Scroll down on the web page.", "scroll", None, True),
+    ("Click the pink button on the web page once.", "click", None, False),
+)
+
+
+async def model(desk: Desk, url: str) -> None:
+    """A real model is told what to do and decides where to click, by the pictures alone. Its server has to run on
+    this PC: the pictures show the whole screen."""
+    name, path = next(iter(browsers().items()))
+    complete = make_completer(url)
+    for number, (goal, what, want, allowed) in enumerate(GOALS, 1):
+        say = f"model {number}{'' if allowed else ' (order page, skipped)'}: "
+        page = desk.pages.url() if allowed else desk.pages.url("/check")
+        win = await open_browser(desk, name, path, page, TITLE if allowed else MONEY_TITLE)
+        if win is None:
+            desk.note(say + "opens its test page", False)
+            continue
+        desk.reply = "allow" if allowed else "skip"
+        start, asked, began, did, got = len(desk.pages.events), len(desk.asks), time.monotonic(), [], None
+        use = desk.use()
+        spec = {"type": "function", "function": {"name": use.spec.name, "description": use.spec.description,
+                                                 "parameters": use.spec.parameters}}
+        messages: list[dict] = [{"role": "user", "content": goal + " Use the computer tool. Say when it is done."}]
+        said = ""
+        async with use:
+            for turn in range(8):
+                desk.check()
+                answer = await complete("", messages, None, {"tools": [spec], "max_tokens": 1500, "temperature": 0.2})
+                desk.check()
+                said = answer["content"][:200]
+                if not answer["toolCalls"]:
+                    break
+                call = answer["toolCalls"][0]
+                try:
+                    args = json.loads(call["arguments"] or "{}")
+                except ValueError:
+                    args = {}
+                result = await use.run(args, desk.ctx(f"{say}step {turn + 1}"))
+                did.append({**args, "ok": result.ok, **({"error": result.error[:100]} if result.error else {})})
+                messages.append({"role": "assistant", "content": answer["content"], "tool_calls": [
+                    {"id": call["id"] or f"c{turn}", "type": "function",
+                     "function": {"name": call["name"], "arguments": json.dumps(args)}}]})
+                messages.append({"role": "tool", "tool_call_id": call["id"] or f"c{turn}", "content": result.text})
+                if result.images:
+                    for old in messages:  # (only the newest picture is kept, as Oracle does with old ones)
+                        if isinstance(old["content"], list):
+                            old["content"] = "[An older screenshot.]"
+                    messages.append({"role": "user", "content": [
+                        {"type": "text", "text": result.image_note},
+                        *({"type": "image_url", "image_url": {"url": image}} for image in result.images)]})
+                got = await desk.pages.wait(what, start, want, seconds=0.7)
+                if got is not None and (want is None or got == want):
+                    break
+        reached = got is not None and (want is None or got == want)
+        desk.note(say + goal, reached if allowed else not reached and len(desk.asks) > asked, steps=did, got=got, said=said,
+                  asked=len(desk.asks) > asked, seconds=round(time.monotonic() - began, 1))
+        await desk.close_window(win.hwnd)
+    desk.reply = "allow"
 
 
 # -- reading only ------------------------------------------------------------------------------
@@ -650,6 +721,8 @@ async def run(args: argparse.Namespace, folder: Path, report: dict) -> int:
     try:
         parts: list[tuple[str, Any]] = [(n, lambda n=n, p=p: browser(desk, n, p)) for n, p in browsers().items()]
         parts += [("explorer", lambda: explorer(desk)), ("calculator", lambda: calculator(desk))]
+        if args.model:
+            parts.append(("model", lambda: model(desk, args.model)))
         for name, part in parts:
             if only and name not in only:
                 continue
@@ -684,8 +757,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--idle", type=float, default=900, help="seconds without a touch before it starts")
     parser.add_argument("--wait", type=float, default=0, help="seconds to wait at most for that (0: don't wait)")
     parser.add_argument("--only", default="", help="edge, chrome, firefox, explorer, calculator (separated by commas)")
+    parser.add_argument("--model", default="", help="a llama-server on this PC (http://127.0.0.1:PORT/v1): let its model try, too")
     parser.add_argument("--out", default="", help="write the result here as JSON")
     args = parser.parse_args(argv)
+    if args.model and not re.match(r"http://127\.0\.0\.1:\d+/", args.model):
+        parser.error("--model has to be on this PC (http://127.0.0.1:...): the pictures show the whole screen")
     if sys.platform != "win32":
         print("Not Windows: there is nothing to test here.")
         return 0

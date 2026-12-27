@@ -1192,7 +1192,7 @@ def test_what_a_file_under_the_pointer_opens(tmp_path, monkeypatch):
     apps = tmp_path / "Apps"
     for place in (apps / "Good.app", tmp_path / "Loose.app", tmp_path / "x.workflow", tmp_path / "y.mpkg", tmp_path / "plain", tmp_path / "odd" / "Contents"):
         place.mkdir(parents=True)
-    monkeypatch.setattr(r, "_app_folders", lambda: (f"{apps}/",))
+    monkeypatch.setattr(r, "_app_folders", lambda: (f"{apps}{os.sep}",))
     assert opens("plain") == "" and opens("Apps/Good.app") == ""
     for name in ("Loose.app", "x.workflow", "y.mpkg", "odd"):
         assert opens(name) == "hidden", name

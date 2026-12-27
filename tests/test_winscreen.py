@@ -289,6 +289,7 @@ def test_a_new_run_never_starts_a_second_bar_thread(monkeypatch):
     monkeypatch.setattr(winscreen, "_STOP_EXIT_SECONDS", 0.01)
     monkeypatch.setattr(winscreen, "UI_START_SECONDS", 0.05)
     ws = winscreen.WinScreen()
+    monkeypatch.setattr(ws, "_send", lambda *a, **k: None)  # (on Windows it would let go of the person's own keys)
     release = threading.Event()
     stuck = threading.Thread(target=release.wait, daemon=True)
     stuck.start()
