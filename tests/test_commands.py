@@ -363,10 +363,10 @@ async def test_only_the_machines_the_person_chose_may_run_commands(two) -> None:
     air = SimpleNamespace(id="a" * 32, name="MacBook Air")
     assert two.gate.offer(two.user)["commands"] is True and two.gate.offer(air)["commands"] is False
     body = {"tool": "run_command", "args": {"command": "echo x"}, "chat": "c0ffee00", "step": "s1", "run": "0123456789ab"}
-    async with aiohttp.ClientSession() as s:  # (it knows the way in, for the folders, and asks anyway)
-        async with s.post(f"http://127.0.0.1:{two.gate.port}/commands/run", json=body,
-                          headers={"Authorization": f"Bearer {two.gate.offer(air)['token']}"}) as r:
-            assert r.status == 403
+    way_in = {"Authorization": f"Bearer {two.gate.offer(air)['token']}"}  # (it has one, for the folders, and asks anyway)
+    async with aiohttp.ClientSession() as s, \
+            s.post(f"http://127.0.0.1:{two.gate.port}/commands/run", json=body, headers=way_in) as r:
+        assert r.status == 403
     assert link.online
 
 
