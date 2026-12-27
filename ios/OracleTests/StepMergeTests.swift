@@ -91,12 +91,18 @@ final class StepMergeTests: XCTestCase {
         XCTAssertEqual(back.map(\.id), ["t0", "s-s1", "s-s2", "t5", "s-s3", "t6"])
     }
 
-    /// The newest entries of the opened work row are always laid out; the row before them is lazy.
-    func testOnlyTheOlderEntriesOfALongReplyAreLazy() {
-        XCTAssertEqual([0, 1, 59, 60, 79, 80, 1_000].map(StepMerge.lazyCount), [0, 0, 0, 40, 40, 60, 980])
-        for total in 60...400 {
-            XCTAssertTrue((20...39).contains(total - StepMerge.lazyCount(total)), "\(total)")
+    /// The opened work row is drawn in groups; an entry stays in its group while the reply grows.
+    func testTheWorkRowIsDrawnInGroupsThatDoNotShift() {
+        func groups(_ count: Int) -> [[String]] {
+            let steps = (0..<count).map { (n: Int) in step("s\(n)") }
+            return StepMerge.groups(StepMerge.timeline(reasoning: "", steps: steps)).map { $0.items.map(\.id) }
         }
+        XCTAssertEqual(groups(0), [])
+        XCTAssertEqual(groups(1), [["s-s0"]])
+        XCTAssertEqual(groups(20).map(\.count), [20])
+        XCTAssertEqual(groups(45).map(\.count), [20, 20, 5])
+        XCTAssertEqual(groups(45).flatMap { $0 }, (0..<45).map { "s-s\($0)" })
+        XCTAssertEqual(Array(groups(300).prefix(2)), Array(groups(45).prefix(2)))
     }
 
     /// The PC keeps the newest 300 steps of a reply; the phone keeps those it has shown (Oracle 3.12).

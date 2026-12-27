@@ -172,11 +172,20 @@ enum StepMerge {
         return items
     }
 
-    /// How many entries of the opened work row, from its start, are drawn only when they come into
-    /// view. The newest 20 to 39 are always laid out: a lazy stack guesses its height, and at the
-    /// very end that could show an empty area. It moves on 20 at a time, not with every step.
-    static func lazyCount(_ total: Int) -> Int {
-        total < 60 ? 0 : (total - 20) / 20 * 20
+    /// Some entries of the opened work row that follow each other, drawn together.
+    struct TimelineGroup: Identifiable {
+        let id: Int
+        let items: ArraySlice<TimelineItem>
+    }
+
+    static let groupSize = 20
+
+    /// The opened work row in groups of 20, each drawn when it comes into view. An entry never changes
+    /// its group while a reply grows, so the text being read stays where it is.
+    static func groups(_ items: [TimelineItem]) -> [TimelineGroup] {
+        stride(from: 0, to: items.count, by: groupSize).map { start in
+            TimelineGroup(id: start, items: items[start..<min(start + groupSize, items.count)])
+        }
     }
 
     // MARK: Labels

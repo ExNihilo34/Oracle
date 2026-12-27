@@ -102,14 +102,14 @@ private struct WorkTimeline: View {
 
     var body: some View {
         let items = StepMerge.timeline(reasoning: message.reasoning, steps: message.steps)
-        let lazy = StepMerge.lazyCount(items.count)
         let sources = StepMerge.ordered(message.sources)
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            // Of a long reply only what is on screen is drawn, and the newest entries.
-            if lazy > 0 {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.xs) { drawn(items[..<lazy]) }
+            // Of a long reply only the groups on screen are drawn.
+            LazyVStack(alignment: .leading, spacing: Theme.Space.xs) {
+                ForEach(StepMerge.groups(items)) { group in
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) { drawn(group.items) }
+                }
             }
-            drawn(items[lazy...])
             if !sources.isEmpty {
                 SourceList(sources: sources)
                     .padding(.top, Theme.Space.xxs)
