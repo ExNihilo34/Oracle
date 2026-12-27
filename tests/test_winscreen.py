@@ -7,8 +7,10 @@ from __future__ import annotations
 import ctypes
 import math
 import struct
+import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -441,3 +443,44 @@ def test_the_walk_through_a_real_window():
     assert isinstance(uia.open_folders(1), tuple) and uia.thing_name(-30000, -30000) is None
     shell = automation.make(uia._SHELL_WINDOWS, uia._IDISPATCH, 4)
     assert isinstance(shell.get("Count"), int) and shell.get("NoSuchName") is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_reading_still_works_in_the_next_reply_s_thread():
+    """Every run has a new worker thread; what UI Automation needs was made on the first one, which is gone."""
+    code = ("import threading, time\n"
+            "from oracle import uia\n"
+            "out = []\n"
+            "def work():\n"
+            "    window = uia._ready().window(__import__('ctypes').windll.user32.GetDesktopWindow())\n"
+            "    out.append(isinstance(window.prop(uia._P_TYPE), int))\n"
+            "    out.append(uia._ready().make(uia._SHELL_WINDOWS, uia._IDISPATCH, 4) is not None)\n"
+            "for _ in range(3):\n"
+            "    t = threading.Thread(target=work); t.start(); t.join(); time.sleep(0.3)\n"
+            "assert out == [True] * 6, out\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_desk_test_acts_only_in_its_own_windows(monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    try:
+        import screen_desk_test as desk
+    finally:
+        sys.path.pop(0)
+    sent = []
+    for name in ("click", "drag", "scroll", "type_text", "press", "hold"):
+        monkeypatch.setattr(winscreen.WinScreen, name, lambda self, *a, _n=name, **k: sent.append(_n))
+    ws = desk.DeskScreen()
+    ws.mine = {7}
+    monkeypatch.setattr(desk.DeskScreen, "window_at", lambda self, x, y: screen.WindowInfo(7 if x < 100 else 8))
+    monkeypatch.setattr(desk.DeskScreen, "foreground", lambda self: screen.WindowInfo(8))
+    ws.click(5, 5, "left", 1)
+    for wrong in (lambda: ws.click(200, 5, "left", 1), lambda: ws.drag(5, 5, 200, 5), lambda: ws.scroll(200, 5, 1),
+                  lambda: ws.type_text("a", None), lambda: ws.press([13]), lambda: ws.hold([13], 1.0, None)):
+        with pytest.raises(desk.Refused):
+            wrong()
+    assert sent == ["click"]
+    if sys.platform != "win32":
+        assert desk.main([]) == 0
