@@ -21,6 +21,7 @@ from oracle import sync as sync_mod
 from oracle.chats import ChatStore
 from oracle.gateway import create_app, get_auth
 from oracle.gateway import linked as linked_mod
+from oracle.gateway import server as server_mod
 from oracle.gateway.homegate import GATE_HOST, HomeGate, allowed
 from oracle.schema import UserError
 from tests.fakes import FakeBackend
@@ -262,6 +263,35 @@ async def test_a_home_that_stops_answering_says_so_and_is_looked_at_again(two: P
     r = await client.get("/api/chats", headers=two.local())
     assert r.status == 503 and "Mac mini can't be reached" in (await r.json())["error"]
     assert downs == [1]
+
+
+async def test_readers_that_left_dont_fill_the_gate(two: Pair, monkeypatch) -> None:
+    """Another machine that gave up on the live status is noticed, also while that status keeps coming
+    without a change: otherwise its connections stay until no request passes the gate any more."""
+    monkeypatch.setattr(server_mod, "SSE_PING_SECONDS", 0.2)
+    await two.start()
+    assert two.link is not None
+
+    async def again() -> None:
+        while True:
+            for sub in list(two.home.subscriptions):
+                sub.push(two.home.status())
+            await asyncio.sleep(0.02)
+
+    noise = asyncio.ensure_future(again())
+    try:
+        async with aiohttp.ClientSession() as session:
+            for _ in range(5):
+                resp = await session.get(f"{two.link.url}/api/events", headers=two.link.headers())
+                assert resp.status == 200 and await resp.content.readline()
+                resp.close()
+        for _ in range(100):
+            if not two.home.subscriptions:
+                break
+            await asyncio.sleep(0.05)
+        assert not two.home.subscriptions
+    finally:
+        noise.cancel()
 
 
 async def test_requests_that_go_round_in_a_circle_end(two: Pair) -> None:

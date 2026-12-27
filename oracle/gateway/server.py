@@ -529,22 +529,28 @@ async def _next(it: AsyncIterator[Any]) -> Any:
 async def _pump(request: web.Request, resp: web.StreamResponse, items: Any,
                 encode: Callable[[Any], bytes], on_error: Optional[Callable[[str], bytes]] = None) -> None:
     """Copy ``items`` to an SSE response. Sends a ``: ping`` comment whenever
-    nothing happened for SSE_PING_SECONDS, ends when the source ends, the
+    nothing was sent for SSE_PING_SECONDS (a source may keep giving items that ``encode`` leaves
+    out: the reader must hear something all the same, and a reader that is gone is only noticed
+    by writing to it), ends when the source ends, the
     client goes away or the client's device is revoked. Only asks the source
     for the next item after the previous one was written (backpressure)."""
     auth = request.app[STATE_KEY].auth
     result: AuthResult = request[AUTH_RESULT]
     it = items.__aiter__()
     pending: Optional[asyncio.Task] = None
+    clock = asyncio.get_running_loop().time
+    sent = clock()  # when something was last written
     try:
         while True:
             if pending is None:
                 pending = asyncio.ensure_future(_next(it))
-            done, _ = await asyncio.wait({pending}, timeout=SSE_PING_SECONDS)
+            done, _ = await asyncio.wait({pending}, timeout=max(0.0, sent + SSE_PING_SECONDS - clock()))
             if not auth.still_valid(result):
                 break
-            if not done:
+            if clock() - sent >= SSE_PING_SECONDS:
                 await resp.write(b": ping\n\n")
+                sent = clock()
+            if not done:
                 continue
             task, pending = pending, None
             if task.cancelled():
@@ -564,6 +570,7 @@ async def _pump(request: web.Request, resp: web.StreamResponse, items: Any,
                 break
             if data:
                 await resp.write(data)
+                sent = clock()
     except ConnectionError:
         pass  # the client went away
     finally:

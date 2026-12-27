@@ -1939,6 +1939,28 @@ async def test_the_pcs_app_window_is_counted_while_it_listens(client):
     phone.close()
 
 
+async def test_events_ping_while_the_same_status_comes_again_and_again(client, backend, monkeypatch):
+    """A status that says nothing new isn't sent, but the reader still hears that the PC is there."""
+    monkeypatch.setattr(server_mod, "SSE_PING_SECONDS", 0.3)
+    r = await client.get("/api/events")
+    sse = SSE(r)
+    assert (await sse.block()).startswith("event: status")
+
+    async def again() -> None:
+        while True:
+            for sub in list(backend.subscriptions):
+                sub.push(backend.status())
+            await asyncio.sleep(0.02)
+
+    noise = asyncio.ensure_future(again())
+    try:
+        for _ in range(2):
+            assert await asyncio.wait_for(sse.block(), 5) == ": ping"
+    finally:
+        noise.cancel()
+    r.close()
+
+
 async def test_events_requires_auth(client):
     assert (await client.get("/api/events", headers=remote())).status == 401
 
