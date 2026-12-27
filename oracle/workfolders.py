@@ -916,6 +916,10 @@ class Asks:
         at = self._all.get(run_id)
         return at is not None and time.monotonic() - at < ALLOW_ALL_SECONDS
 
+    def forget_all(self, run_id: str) -> None:
+        """"Allow all in this reply" ends (the person wrote "ask me first" meanwhile)."""
+        self._all.pop(run_id, None)
+
     def waiting(self, chat_id: str) -> list[str]:
         return [step for (cid, step) in self._waiting if cid == chat_id]
 

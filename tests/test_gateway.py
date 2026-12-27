@@ -1939,6 +1939,28 @@ async def test_the_pcs_app_window_is_counted_while_it_listens(client):
     phone.close()
 
 
+async def test_events_ping_while_the_same_status_comes_again_and_again(client, backend, monkeypatch):
+    """A status that says nothing new isn't sent, but the reader still hears that the PC is there."""
+    monkeypatch.setattr(server_mod, "SSE_PING_SECONDS", 0.3)
+    r = await client.get("/api/events")
+    sse = SSE(r)
+    assert (await sse.block()).startswith("event: status")
+
+    async def again() -> None:
+        while True:
+            for sub in list(backend.subscriptions):
+                sub.push(backend.status())
+            await asyncio.sleep(0.02)
+
+    noise = asyncio.ensure_future(again())
+    try:
+        for _ in range(2):
+            assert await asyncio.wait_for(sse.block(), 5) == ": ping"
+    finally:
+        noise.cancel()
+    r.close()
+
+
 async def test_events_requires_auth(client):
     assert (await client.get("/api/events", headers=remote())).status == 401
 
@@ -2700,7 +2722,8 @@ OWN_READER_UA = "Mozilla/5.0 (compatible; OracleLocalAI/2.0; a local AI assistan
 NEW_PC_ONLY = (("webSearch", False), ("webSearchDefault", True), ("searxngUrl", "http://192.168.1.5:8080"),
                ("searchServices", False), ("screenControl", True), ("screenConfirm", "auto"), ("screenMaxActions", 20),
                ("screenMaxMinutes", 5), ("screenKeepDays", 7), ("engineAutoUpdate", False),
-               ("shareFolders", True), ("shareScreen", True), ("shareCommands", True))  # (Oracle 3.3: what other machines may use of this one)
+               ("shareFolders", True), ("shareScreen", True), ("shareCommands", True),
+               ("shareCommandsWith", ["a" * 32 + "@"]))  # (Oracle 3.3: what other machines may use of this one)
 # Every route that Oracle 2.0 adds: (method, path with {p}, {f} and {c} for a project, file and chat id).
 NEW_ROUTES = (
     ("GET", "/api/projects"), ("POST", "/api/projects"), ("GET", "/api/projects/{p}"), ("PATCH", "/api/projects/{p}"),
@@ -3164,6 +3187,19 @@ async def test_the_question_on_the_bar_reaches_other_devices_without_typed_text(
 
 
 # -- 423 while Oracle controls the screen --------------------------------------------
+
+
+async def test_a_question_is_answered_from_elsewhere_while_oracle_controls_the_screen(client, backend):
+    """Oracle 3.12: from another device it is, from a page on that very screen it isn't (it might be the model's
+    own click)."""
+    token, _dev = await paired(client)
+    chat = await new_chat(client)
+    backend.locked = True
+    path, body = f"/api/chats/{chat['id']}/steps/s1/answer", {"answer": "allow", "askId": "0123456789abcdef"}
+    assert (await client.post(path, json=body, headers=pc(client))).status == 423
+    assert not backend.called("answer_step")
+    assert (await client.post(path, json=body, headers=bearer(token))).status == 409  # (it got there: no such question)
+    assert backend.called("answer_step")[-1] == (chat["id"], "s1", "allow", "0123456789abcdef")
 
 
 async def test_nothing_changes_while_oracle_controls_the_screen(client, classic, backend, echo):

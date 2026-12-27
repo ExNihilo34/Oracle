@@ -71,8 +71,10 @@ async def test_nothing_is_shared_until_the_machine_itself_switches_it_on(pair) -
     assert not link.reaches() and await mac.work_folders() == []
     status = mac.status()
     assert "reach" in status["features"]
+    assert "“Run programs and commands” is off on " in status["reach"].pop("noCommands")
     assert status["reach"] == {"machines": [{"id": PC_ID, "name": "Gaming PC", "online": True, "shares": False,
-                                             "folders": 0, "screen": False, "screenWhy": "", "commands": False}],
+                                             "folders": 0, "screen": False, "screenWhy": "", "commands": False,
+                                             "commandsAway": False}],
                                "screens": {}, "running": {}}
     view = await pc.reach_view()
     assert view["shareFolders"] is False and [f["name"] for f in view["folders"]] == ["Notes"]

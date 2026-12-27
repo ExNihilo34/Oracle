@@ -163,7 +163,7 @@ private struct DrawerShell: View {
                 edgeHandle(width: width)
 
                 NavigationStack {
-                    SidebarView(onNavigate: closeDrawer, endsSearchOnNavigate: true)
+                    SidebarView(onNavigate: closeDrawer, endsSearchOnNavigate: true, isVisible: isOpen)
                 }
                 .frame(width: width)
                 .offset(x: shown - width)

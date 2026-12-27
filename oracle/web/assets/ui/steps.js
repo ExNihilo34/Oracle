@@ -88,6 +88,22 @@ export function mergeStep(steps, step) {
   return list;
 }
 
+const KEPT_ON_PC = 300; // the PC keeps this many steps of a reply (oracle/schema.py, MAX_STEPS)
+
+/**
+ * The PC's copy of a message, with the earlier steps this page still has. The PC keeps only the newest
+ * steps of a very long reply; what is being read must not go when that copy arrives.
+ */
+export function keepEarlier(have, fresh) {
+  const old = stepsOf(have);
+  const steps = stepsOf(fresh);
+  if (steps.length < KEPT_ON_PC || !have || have.id !== fresh.id) return fresh;
+  const news = new Map(steps.map((s) => [s.id, s]));
+  if (old.every((s) => news.has(s.id))) return fresh;
+  const known = new Set(old.map((s) => s.id));
+  return { ...fresh, steps: [...old.map((s) => news.get(s.id) || s), ...steps.filter((s) => !known.has(s.id))] };
+}
+
 /** A `step` event's sources put into a reply's: one whose number is there replaces it, others are added. */
 export function mergeSources(have, incoming) {
   const list = Array.isArray(have) ? have.slice() : [];
@@ -263,6 +279,7 @@ export function activeLabel(step) {
     if (asksOnStep(step)) return FOLDER_WAITING;
     // (A run on another machine's screen, Oracle 3.3: the answer is given in the chat.)
     if (isRemoteStep(step)) return remoteAnswers(step) ? FOLDER_WAITING : REACH.waiting(step.remote);
+    if (remoteAnswers(step)) return FOLDER_WAITING;
     return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
   }
   const title = str(step.title).trim() || 'Using a tool';
@@ -642,7 +659,7 @@ export function stepLine(step) {
     // On another machine's screen (Oracle 3.3) the person answers here, in the chat; the bar on
     // that machine's own screen works too.
     const answers = remoteAnswers(step);
-    kids.push(el('div', { class: 'step-ask step-wait' }, isRemoteStep(step) ? REACH.waiting(step.remote) : SCREEN_WAITING));
+    kids.push(el('div', { class: 'step-ask step-wait' }, isRemoteStep(step) ? REACH.waiting(step.remote) : answers ? REACH.waitingHere : SCREEN_WAITING));
     if (answers) kids.push(folderAsk(step, answers));
   }
   if (step.kind === 'folder') {
@@ -658,6 +675,10 @@ export function stepLine(step) {
     kids.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'What you allowed'), diffView(step.diff, true)));
   }
   if (step.kind === 'code') kids.push(...codeParts(step, status));
+  // (Oracle 3.12: what a long reply wrote down before its older steps made room.)
+  if (status === 'done' && str(step.note).trim()) {
+    kids.push(el('details', { class: 'step-diff-box' }, el('summary', {}, 'The notes'), codeBlock(step.note, 'The notes')));
+  }
   return el('div', { class: `step is-${status}`, 'data-step': step.id }, kids);
 }
 

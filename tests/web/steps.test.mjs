@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, summaryText, summaryParts, activeLabel, workLabel,
+  stepsOf, sourcesOf, noticesOf, mergeStep, keepEarlier, mergeSources, timeline, summaryText, summaryParts, activeLabel, workLabel,
   sourceName, sourceHref, chipPlan, citeParts, canonicalAddress, findAddresses, allowedAddresses, guardsLinks, linkAllowed,
   stepIcon, FAILED_PHRASE,
 } from '../../oracle/web/assets/ui/steps.js';
@@ -168,6 +168,21 @@ test('folder steps get the folder icon and their own summary phrases', async () 
   assert.equal(summaryText(steps), 'Looked in your folders · Changed 2 files · Deleted a file');
   assert.deepEqual(folderPhrases([{ id: 's1', kind: 'folder', tool: 'move_file', status: 'done', change: 'd1b2c3d4e5f6' }]), ['Moved a file']);
   assert.deepEqual(folderPhrases([]), []);
+});
+
+test('a very long reply keeps the steps on screen when the PC sends its newest 300', () => {
+  const list = (from, to, over = {}) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: `s${from + i}`, kind: 'code', status: 'done', ...over }));
+  const have = { id: 'm1', steps: list(1, 1000, { status: 'running' }), pending: true };
+  const kept = keepEarlier(have, { id: 'm1', content: 'Done.', steps: list(702, 1001) });
+  assert.deepEqual(kept.steps.map((s) => s.id), list(1, 1001).map((s) => s.id));
+  assert.equal(kept.steps[999].status, 'done');
+  assert.equal(kept.content, 'Done.');
+  assert.equal(kept.pending, undefined);
+  const other = { id: 'm2', steps: list(702, 1001) };
+  assert.equal(keepEarlier(have, other), other);
+  assert.equal(keepEarlier(undefined, other), other);
+  const short = { id: 'm1', steps: list(2, 3) };
+  assert.equal(keepEarlier({ id: 'm1', steps: list(1, 3) }, short), short);
 });
 
 test('what nobody was asked about is counted in the summary (Oracle 3.7)', async () => {

@@ -43,13 +43,14 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from oracle import artifacts as artifacts_mod
 from oracle import claims
+from oracle.autopilot import sets_limit
 from oracle import council as council_mod
 from oracle.config import write_bytes_atomic
 from oracle.engines import is_remote
@@ -157,6 +158,11 @@ MODEL_LOADED_AGAIN = ("The model stopped with an error while this reply was bein
                       "memory ran out. Oracle loaded it again and went on by itself.")
 MAX_LOSSES = 3
 AWAY_SECONDS = 300.0
+# In a long job (Oracle 3.12, RunPlan.total_seconds) it is waited for longer, and a loss this long after the last
+# one is a new story.
+LONG_AWAY_SECONDS = 1_800.0
+LOSS_FORGOTTEN_SECONDS = 600.0
+STEPS_DROPPED = f"This reply took more than {MAX_STEPS} steps. Only the newest are kept here."
 AWAY_POLL = (1.0, 5.0)  # seconds between two looks: the first, and the most
 CALL_UNREADABLE = ("The model tried to use a tool but wrote the request in a way Oracle couldn't read. "
                    "Try again.")
@@ -828,6 +834,13 @@ def _clean_queue(raw: Any) -> list[QueuedMessage]:
     return out
 
 
+def _waiting_words(chat: Chat) -> list[str]:
+    """What the person wrote while the reply was being written. It is sent when the reply ends, but a limit
+    in it ("stop changing files, ask me first") holds from the next step on (Oracle 3.12)."""
+    return [q["content"] for q in chat.get("queue") or [] if isinstance(q.get("content"), str)
+            and not str(q.get("via") or "").startswith("oracle")]
+
+
 def chat_queue(chat: Chat) -> list[QueuedMessage]:
     """A copy of the chat's waiting messages (oldest first)."""
     return copy.deepcopy(list(chat.get("queue") or []))
@@ -1134,6 +1147,7 @@ EARLIER_CALLS = 6  # at most this many calls of an earlier reply are sent again,
 EARLIER_CALLS_CHARS = 3_000  # ... and this much text of theirs
 EARLIER_CODE_CHARS = 700
 EARLIER_OUTPUT_CHARS = 500
+WORK_NOTES_CHARS = 6_000  # ... and of the notes a long reply took (Oracle 3.12)
 _EARLIER_CODE = {"run_command": "command", "run_python": "code"}  # (a search is told by the sources line)
 
 
@@ -1197,6 +1211,15 @@ def _untrue_note(msg: Message, asked: str) -> str:
     if not lines and not claims.any_steps(msg) and claims.unchecked(msg.get("content"), asked):
         lines = [claims.UNCHECKED]  # (a reply from before Oracle looked for this)
     return f"(Oracle's note on your reply above: {' '.join(lines)})" if lines else ""
+
+
+def _work_notes(msg: Message, tags: Collection[str]) -> str:
+    """The newest notes a long reply took on its work (Oracle 3.12), told with the person's next message:
+    the steps themselves are not sent again, so "go on" would have nothing to go by."""
+    steps = msg.get("steps") if isinstance(msg.get("steps"), list) else []
+    notes = next((s["note"] for s in reversed(steps) if isinstance(s, dict) and s.get("tool") == texts.NOTE_TOOL
+                  and isinstance(s.get("note"), str) and s["note"].strip()), "")
+    return texts.EARLIER_NOTES.format(notes=defang(_short(notes, WORK_NOTES_CHARS), tags)) if notes else ""
 
 
 def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[int] = None, *,
@@ -1292,6 +1315,9 @@ def build_history(chat: Chat, upto: Optional[int] = None, max_chars: Optional[in
         elif role == "assistant":
             said = reaction_text(msg.get("reaction"))
             feedback = f"(About your reply above, I gave {said}.)" if said else ""
+            notes = _work_notes(msg, tags)
+            if notes:
+                feedback = f"{notes}\n{feedback}" if feedback else notes
             note = _untrue_note(msg, asked)
             if note:
                 feedback = f"{note}\n{feedback}" if feedback else note
@@ -2240,6 +2266,15 @@ class ChatStore:
 # ---------------------------------------------------------------------------
 
 
+def _droppable(steps: Sequence[Mapping[str, Any]]) -> int:
+    """The step that goes when there are too many: the oldest that is finished. Of the older half, one that
+    changed a file (it can be undone) or went ahead without asking stays longer than one that only looked."""
+    over = [i for i, old in enumerate(steps) if old.get("status") not in ("running", "waiting")
+            and old.get("tool") != texts.TIME_TOOL]
+    plain = next((i for i in over if i < len(steps) // 2 and not steps[i].get("change") and not steps[i].get("auto")), None)
+    return plain if plain is not None else over[0] if over else 0
+
+
 _RESYNC: Any = object()  # queue marker: "your deltas were dropped, send a fresh snapshot"
 
 
@@ -2370,8 +2405,11 @@ class _Generation:
                 steps[i] = item
                 break
         else:
-            if len(steps) >= MAX_STEPS:
-                return
+            while len(steps) >= MAX_STEPS:
+                # The newest steps are kept: one that isn't shown could ask the person something and wait for ever.
+                oldest = _droppable(steps)
+                del steps[oldest]
+                self.notice(STEPS_DROPPED)
             item["at"] = len(msg.get("reasoning") or "")
             steps.append(item)
         changed = self.add_sources(sources)
@@ -2580,7 +2618,8 @@ class ChatManager:
                  route: Optional[Callable[[str, bool], Awaitable[Optional[tuple[str, str, str]]]]] = None,
                  bring_up: Optional[Callable[[str], Awaitable[None]]] = None,
                  unloads: Optional[Callable[[], int]] = None,
-                 borrows: Optional[Callable[[str], str]] = None):
+                 borrows: Optional[Callable[[str], str]] = None,
+                 on_limit: Optional[Callable[[str], None]] = None):
         """``sees_pictures(model_id)``: whether that model can read pictures (None: every model
         can). A model that can't is sent the pictures of the newest message only (so the user
         hears that it can't read them); pictures from earlier in the chat are left out.
@@ -2625,7 +2664,8 @@ class ChatManager:
         reply another machine writes). ``unloads()``: a number that changes whenever the person
         unloads the model themselves: then a reply doesn't load it again to go on.
 
-        ``borrows(model_id)``: the names of the other machines whose memory that model uses ("": none)."""
+        ``borrows(model_id)``: the names of the other machines whose memory that model uses ("": none).
+        ``on_limit(run_id)``: a message that waits for this reply's end sets a limit ("ask me first")."""
         self._bring_up = bring_up
         self._unloads = unloads
         self._borrows = borrows
@@ -2646,6 +2686,7 @@ class ChatManager:
         self._on_done = on_done
         self._on_asking = on_asking  # (chat id, waits for an answer, somebody follows the reply)
         self._council = council
+        self._on_limit = on_limit
         self._on_feedback = on_feedback  # (chat_id, "a thumbs down (Too long)"): the person rated a reply
         self._gens: dict[str, _Generation] = {}
         self._speeds: dict[str, float] = {}  # model id -> tokens a second of its latest reply (Oracle 2.7.1)
@@ -3221,6 +3262,7 @@ class ChatManager:
         """Store a chat's new queue (the chat is attached) and tell its readers; on a disk error
         the old queue stays and UserError is raised."""
         old = chat.get("queue")
+        before = _waiting_words(chat)
         if queue:
             chat["queue"] = queue
         else:
@@ -3234,6 +3276,10 @@ class ChatManager:
                 chat["queue"] = old
             raise _disk_error("save this chat", exc) from exc
         self._tell_queue(chat)
+        gen = self._gens.get(chat["id"])
+        if gen is not None and self._on_limit is not None \
+                and sets_limit(words for words in _waiting_words(chat) if words not in before):
+            self._on_limit(gen.run_id)
 
     def _tell_queue(self, chat: Chat) -> None:
         gen = self._gens.get(chat["id"])
@@ -3588,7 +3634,7 @@ class ChatManager:
         the person's newest message (after any project passages), and the role of the seat that
         answers (Review, Route) in the system message. A screen run gets none of it."""
         delib = gen.delib
-        if delib is None or plan.session is not None:
+        if delib is None or plan.max_actions is not None:
             return
         notes = delib.notes(plan.n_ctx)
         if notes:
@@ -3735,16 +3781,19 @@ class ChatManager:
                     raise
                 gen.take_back(*wrote)
 
-    def _come_back(self, gen: _Generation, model_id: str) -> Callable[[ModelLost, bool], Awaitable[bool]]:
+    def _come_back(self, gen: _Generation, model_id: str, long: bool = False) -> Callable[[ModelLost, bool], Awaitable[bool]]:
         """For one reply: ``come_back(error, wrote)`` waits until the model that went away is there
         again (``oracle.tools.loop.ComeBack``). False when the reply should end with the error: it
         happened too often or took too long, or the person unloaded the model."""
-        losses, since, pause = 0, 0.0, AWAY_POLL[0]
+        losses, since, pause, back_at = 0, 0.0, AWAY_POLL[0], 0.0
+        patience = LONG_AWAY_SECONDS if long else AWAY_SECONDS
         unloads = self._unloads() if self._unloads is not None else 0
 
         async def come_back(lost: ModelLost, wrote: bool) -> bool:
-            nonlocal losses, since, pause
+            nonlocal losses, since, pause, back_at
             now = time.monotonic()
+            if long and losses and back_at and now - back_at >= LOSS_FORGOTTEN_SECONDS:
+                losses = 0
             if wrote or not losses:  # (it had answered: a new loss, not the same one still going on)
                 losses, since, pause = losses + 1, now, AWAY_POLL[0]
             if losses > MAX_LOSSES:
@@ -3754,7 +3803,7 @@ class ChatManager:
             gen.show()
             back = False
             try:
-                while time.monotonic() - since < AWAY_SECONDS:
+                while time.monotonic() - since < patience:
                     await asyncio.sleep(pause)
                     pause = min(pause * 1.5, AWAY_POLL[1])
                     if self._unloads is not None and self._unloads() != unloads:
@@ -3763,7 +3812,7 @@ class ChatManager:
                         await self._ready(gen, model_id)
                     except ModelLost:  # (its machine isn't back yet)
                         continue
-                    back = True
+                    back, back_at = True, time.monotonic()
                     break
             finally:
                 came_back = MODEL_LOADED_AGAIN if isinstance(lost, ModelBroken) else MODEL_CAME_BACK
@@ -3791,7 +3840,7 @@ class ChatManager:
         earlier = gen.chat["messages"][:upto]
         epoch = self._epoch()
         first = True
-        come_back = self._come_back(gen, model_id)
+        come_back = self._come_back(gen, model_id, plan.total_seconds > 0)
 
         async def before_step() -> bool:
             """Wait for the model if it is being loaded again; True when it was. Another model
@@ -3825,7 +3874,7 @@ class ChatManager:
                 chat_id=gen.chat_id, message_id=msg["id"], run_id=gen.run_id, from_pc=gen.from_pc,
                 model_id=model_id, n_ctx=plan.n_ctx, budget_chars=budget_chars, more_room=more_room,
                 user_texts=[m["content"] for m in earlier
-                            if m.get("role") == "user" and isinstance(m.get("content"), str)],
+                            if m.get("role") == "user" and isinstance(m.get("content"), str)] + _waiting_words(gen.chat),
                 reply_sources=copy.deepcopy(msg.get("sources") or []),
                 earlier_sources=[copy.deepcopy(m["sources"]) for m in reversed(earlier)
                                  if m.get("role") == "assistant" and m.get("sources")],
@@ -3979,14 +4028,18 @@ class ChatManager:
             return False
 
     async def _autosave(self, gen: _Generation) -> None:
-        """Save the reply in progress every SAVE_INTERVAL seconds."""
+        """Save the reply in progress every SAVE_INTERVAL seconds (less often when saving takes long: a
+        reply that worked for hours is a large file)."""
+        took = 0.0
         while not gen.finishing:
-            await asyncio.sleep(SAVE_INTERVAL)
+            await asyncio.sleep(max(SAVE_INTERVAL, min(30.0, 20 * took)))
             if gen.finishing or not gen.dirty:
                 continue
             gen.dirty = False
+            began = time.monotonic()
             try:
                 await self._store._save_async(gen.chat)
+                took = time.monotonic() - began
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001

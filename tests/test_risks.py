@@ -361,6 +361,29 @@ def test_the_screen():
     assert screen(sensitive=True) == "sensitive" and screen(command_like=True) == "types"
     assert screen(deletes=True) == "delete" and screen(submits=True) == "sends"
     assert screen("Ledger", listed=("ledger",)) == "listed"
+    for title in ("TradingView", "Fidelity Investments", "Apple Inc. (AAPL)", "Review order", "Confirm your order", "Buy AAPL",
+                  "BTC/USD", "Order ticket", "NinjaTrader 8", "Chase Online", "MetaMask"):
+        assert screen(title) == "money", title
+    for title in ("Best pocket knives", "Report (PDF)", "How to buy a car", "Phantom of the Opera", "Wise words", "Jupiter - Wikipedia", "echo $PATH - Notepad",
+                  "ACME Holdings (USA)", "Group (A) - Excel", "Portfolio website design"):
+        assert screen(title) == "", title
+    assert screen(program="pythonw Pythonw") == "hidden"  # (whose window that is, nobody can see)
+
+
+@pytest.mark.parametrize(("text", "risk"), [
+    (None, "hidden"), ("", ""), ("about:blank", "hidden"), ("blob:https://example.org/1", "hidden"), ("chrome://downloads/", "hidden"), ("about:home", ""), ("http://home/", "hidden"), ("https://version/", "hidden"), ("http://settings/x", "hidden"), ("edge://settings/", ""),
+    ("fidelity.com.", "money"), ("localhost:3000/a%20b", "hidden"), ("https://example.org/a%20b", ""), ("fidelity.com/a%20b", "money"), ("a.shop/%63heckout", "money"), ("a.site/?view=trade", "money"), ("a.site/#/trade", "money"),
+    ("robinhood-com.translate.goog/stocks", "money"), ("example-org.translate.goog/x", ""), ("web.archive.org/web/2026/https://www.fidelity.com/", "money"),
+    ("example.org\nweather", ""), ("weather\nhttps://robinhood.com/", "money"), ("example.org\nlocalhost:3000", "hidden"), ("chrome://newtab/", ""), ("weather berlin", ""), ("robinhood", "money"),
+    ("github.com/a/b", ""), ("en.wikipedia.org/wiki/Trade", ""), ("news.site.com/trade-war", ""), ("google.com/search?q=trading+cards", ""),
+    ("https://www.fidelity.com", "money"), ("invest.schwab.com/x", "money"), ("app.uniswap.org/swap", "money"), ("a.shop/checkout", "money"),
+    ("a.shop/gp/cart?x=1", "money"), ("gemini.com", "money"), ("gemini.google.com/app", ""), ("example.com:8080/x", ""),
+    ("127.0.0.1:8123", "hidden"), ("localhost:3000", "hidden"), ("[::1]:80", "hidden"), ("box.tail1.ts.net", "hidden"), ("mini/bot", "hidden"),
+    ("file:///C:/x.html", "hidden"), ("chrome-extension://abc/home.html", "hidden"), ("data:text/html,hi", "hidden"),
+    ("https://robinhood.com@example.com/", ""), ("https://example.com@robinhood.com/", "money")])
+def test_the_address_of_a_page(text, risk):
+    assert r.address(text) == risk
+    assert text is None or r.address(f"{text} my-ledger".strip(), ("my-ledger",)) == "listed"
 
 
 @pytest.mark.parametrize("code", [
@@ -1150,3 +1173,78 @@ def test_a_limit_in_the_chat_is_not_about_looking():
     pilot = Autopilot(lambda: "auto")
     assert pilot.judge("", ["don't change anything"], looks=r.only_looks("ssh mini 'ls -la'")).allow
     assert not pilot.judge("", ["don't change anything"], looks=r.only_looks("python x.py")).allow
+
+
+def test_what_a_file_under_the_pointer_opens(tmp_path, monkeypatch):
+    """A document, a folder or an installed program is harmless; what isn't followed the whole way is asked about."""
+    def opens(name: str, *installed: str) -> str:
+        return r.under_pointer("Thing", (str(tmp_path / name),), installed=[str(tmp_path / p) for p in installed])
+
+    for ending in ("ahk", "reg", "jnlp", "tcl", "terminal", "settingcontent-ms", "jse", "inf", "appref-ms", "pyw", "vbs", "js", "hta", "wsf",
+                   "rb", "pl", "lua", "applescript", "url", "exe", "lnk", "unknown"):
+        (tmp_path / f"a.{ending}").write_text("hello")
+        assert opens(f"a.{ending}") == "hidden", ending
+    (tmp_path / "notes.txt").write_text("hello")
+    (tmp_path / "count.py").write_text("print(1 + 1)")
+    assert opens("notes.txt") == opens("count.py") == "" and opens("a.exe", "a.exe") == ""
+    assert opens("a.exe", "other.exe") == "hidden"
+    # macOS: folders that are programs, and links
+    apps = tmp_path / "Apps"
+    for place in (apps / "Good.app", tmp_path / "Loose.app", tmp_path / "x.workflow", tmp_path / "y.mpkg", tmp_path / "plain", tmp_path / "odd" / "Contents"):
+        place.mkdir(parents=True)
+    monkeypatch.setattr(r, "_app_folders", lambda: (f"{apps}{os.sep}",))
+    assert opens("plain") == "" and opens("Apps/Good.app") == ""
+    for name in ("Loose.app", "x.workflow", "y.mpkg", "odd"):
+        assert opens(name) == "hidden", name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a right there")
+def test_a_link_is_what_it_leads_to(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "_app_folders", lambda: (f"{tmp_path}/Apps/",))
+    (tmp_path / "Apps").mkdir()
+    (tmp_path / "Loose.app").mkdir()
+    (tmp_path / "go.command").write_text("python -m ccxt.base")
+    for link, target in (("folder", "Loose.app"), ("Apps/Good.app", "../Loose.app")):
+        (tmp_path / link).symlink_to(target)
+        assert r.under_pointer("Thing", (str(tmp_path / link),)) == "hidden", link
+    (tmp_path / "notes.txt").symlink_to("go.command")
+    assert r.under_pointer("Thing", (str(tmp_path / "notes.txt"),)) in ("money", "hidden")
+
+
+def test_a_shortcut_is_judged_by_its_target(tmp_path, monkeypatch):
+    from oracle.shortcuts import Shortcut
+
+    (tmp_path / "n.exe").write_bytes(b"MZ")
+    (tmp_path / "Notepad.lnk").write_bytes(b"x")
+    monkeypatch.setattr(r, "_scripts", lambda *a, **k: "")
+    target, link = str(tmp_path / "n.exe"), str(tmp_path / "Notepad.lnk")
+    for shortcut, installed, risk in ((Shortcut(target, ""), [target], ""), (Shortcut(target, ""), [], "hidden"),
+                                      (Shortcut(target, "--run x"), [target], "hidden"), (None, [target], "hidden")):
+        monkeypatch.setattr(r, "read_shortcut", lambda _data, shortcut=shortcut: shortcut)
+        assert r.under_pointer("Notepad", (link,), installed=installed) == risk
+
+
+def test_a_person_s_own_folder_is_not_the_systems():
+    assert not "/System/Volumes/Data/Users/x/Desktop/Loose.app".startswith(r._app_folders())
+    assert "/System/Cryptexes/App/System/Applications/Safari.app".startswith(r._app_folders())
+
+
+@pytest.mark.parametrize("name, text", [
+    ("go.bat", "start larkbot"), ("go.cmd", '@echo off\r\nstart "" LarkBot'), ("go.ps1", "Start-Process larkbot"),
+    ("go.command", "open -a LarkBot"), ("go.py", "import os\nos.system('start larkbot')"), ("wide.ps1", "Start-Process larkbot")])
+def test_a_script_that_starts_a_listed_program_by_its_bare_name_asks(tmp_path, name, text):
+    file = tmp_path / name
+    file.write_bytes(text.encode("utf-16") if name == "wide.ps1" else text.encode())
+    assert r.under_pointer(name, [str(file)], listed=("larkbot",)) == "listed"
+    assert r.under_pointer(name, [str(file)]) == ""
+
+
+@pytest.mark.parametrize("first, second, text", [
+    ("a.bat", "b.bat", "call b.bat"), ("a.sh", "b.sh", "sh ./b.sh"), ("a.py", "b.py", "import b"),
+    ("a.py", "b.py", "import subprocess\nsubprocess.run(['python', 'b.py'])")])
+def test_a_script_that_starts_another_that_names_a_listed_program_asks(tmp_path, first, second, text):
+    (tmp_path / first).write_text(text)
+    (tmp_path / second).write_text("import os\nos.system('start larkbot')" if second.endswith("py") else "start larkbot")
+    assert r.under_pointer(first, [str(tmp_path / first)], listed=("larkbot",)) == "listed"
+    (tmp_path / second).write_text("print(1)" if second.endswith("py") else "echo hello")
+    assert r.under_pointer(first, [str(tmp_path / first)], listed=("larkbot",)) == ""

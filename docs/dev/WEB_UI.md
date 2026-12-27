@@ -152,7 +152,7 @@ Desktop (≥ 900 px):
   radius 8, 14 px title in `--text-secondary` (current chat: `--active` fill and `--text`),
   ellipsis, a small pulsing accent dot when that chat is generating, and a "…" button revealed on
   hover/focus opening a menu (Star/Unstar, Rename, Delete with a confirm dialog). Bottom: a quiet
-  status row (model name, a 6 px state dot, hardware summary in 12 px tertiary; click = model
+  status row (Oracle's logo as the state, 16 px, see below; model name, hardware summary in 12 px tertiary; click = model
   picker) and an account/settings row (circle with the user's initial, name, gear icon).
 * **Main column** (content max width `--content-w`: 768 px, or 960 px with Settings → Appearance →
   Chat width → Wide; centered):
@@ -372,8 +372,15 @@ Desktop (≥ 900 px):
   of the page: Done, the X, Esc, a click outside, another tab, Ctrl+Shift+O, and the browser's
   Back (the address is put back first, see `holdSettingsRoute` in `app.js`).
 * **Connection lost**: a slim banner at the top of the main column ("Reconnecting…" with a small
-  spinner) when `/api/events` drops; auto-reconnect with backoff; the sidebar status dot turns
-  warning/danger.
+  spinner) when `/api/events` drops; auto-reconnect with backoff; the logo in the
+  sidebar's status row falls to pieces (amber while it tries again, red and crossed out when it can't).
+* **The logo in the status row** (3.12; the owner asked for it: turning clockwise, glowing, blinking;
+  green only while connected or writing, no other colours): `ui/statusmarkstate.js` decides the state from the status, `ui/statusmark.js` draws
+  it. Every state has its own shape, not only its colour, except
+  "writing a reply": that is the whole logo, faster and brighter (the owner wanted no dot in it), and with a thicker ring under reduced motion. A model that isn't in memory is still "Connected":
+  it loads with the next message. A timer draws 12 pictures a second while Oracle rests and 24 while it
+  works, none while the page or sidebar is hidden, and `prefers-reduced-motion` keeps it still. Don't turn
+  it into a CSS animation: that runs at the screen's full rate, on the graphics card the model needs.
 * **Loading** (first paint before status arrives): the sidebar and composer skeletons in final
   position (subtle `--surface` shimmer), never a blank page or spinner-only screen.
 
@@ -628,6 +635,10 @@ docs/API.md, "Screen control"; words: design 1.4 and 1.5. What the page knows is
   control is on`) and the pill `Screen control` (a round monitor icon on a phone) turns it off.
   Whether a chat is on comes from `Status.screen.armed`, so the 30 minutes and a restart show at
   once. On the new-chat screen it waits in `state.draftTools.screen`.
+* **Where `Status.features` lists `"screenAnywhere"`** (Oracle 3.12) no chat has the switch: the row is a line of
+  text (`toolInfo`) on every device, `Just ask, in any chat: “open Notepad and …”` or the reason it can't be
+  used (without the app window and the web pages, which don't matter any more). The rows of other machines'
+  screens are the same. In Settings `Stop after` is gone and the note is `HONEST_ANYWHERE`.
 * **During a run, on the PC's own page**: a cover over the whole page (`--bg`, the mark,
   `Oracle is controlling the PC.`, a secondary `Stop`), the page behind it inert and the window
   title `Oracle`. Nothing on the page can be used, so a model that clicks into it can't change
@@ -635,7 +646,8 @@ docs/API.md, "Screen control"; words: design 1.4 and 1.5. What the page knows is
 * **During a run, on another device**: a 44 px banner under the top bar (warning-coloured monitor
   icon, `Oracle is controlling the PC.`, `Stop`), Send waits with the line `Oracle is controlling
   the PC. You can send again when it has finished.` A waiting screen step says `Waiting for your
-  answer on the bar at the bottom of the screen.`; typed text arrives only as a count.
+  answer on the bar at the bottom of the screen.`, or has the buttons itself when it names its question
+  (`askId`: the person wrote from here, not from the PC); typed text arrives only as a count.
 * **Screenshots** (the PC only): a 96 x 54 thumbnail at the end of each screen step's line, opening
   the picture viewer; a picture that is gone (its days are up) removes its thumbnail. Other devices
   get no screenshots at all.

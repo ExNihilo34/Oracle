@@ -1260,6 +1260,7 @@ class FakeBackend:
                 "shareScreen": self._settings.get("shareScreen") is True, "lending": False,
                 "shareCommands": self._settings.get("shareCommands") is True, "codeRun": self._settings.get("codeRun") is True,
                 "folders": [dict(f) for f in self.work_folder_list], "users": [], "usedBy": [],
+                "commandMachines": [],
                 "screen": {"has": False, "enabled": False, "checked": False, "available": "", "checkMessage": ""}}
 
     async def programs(self) -> dict[str, Any]:
@@ -1434,6 +1435,9 @@ class FakeBackend:
             return ""
         self._call("locked_reason", from_pc=from_pc)
         return MSG_LOCKED_PC if from_pc else MSG_LOCKED_DEVICE
+
+    def answer_locked_reason(self, *, from_pc: bool) -> str:
+        return MSG_LOCKED_PC if self.locked and from_pc else ""
 
     async def confirm_native(self, what: str) -> bool:
         """Like oracle.app: True at once while screen control is switched off; otherwise the

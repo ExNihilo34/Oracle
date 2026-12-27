@@ -20,6 +20,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from oracle import procutil, risks, starts
 
 log = logging.getLogger(__name__)
 
-__all__ = ["CHECK_SECONDS", "FLAG", "SHORT_CHARS", "SHORT_LINES", "main", "program"]
+__all__ = ["CHECK_SECONDS", "FLAG", "SHORT_CHARS", "SHORT_LINES", "main", "program", "sweep"]
 
 FLAG = "--check-program"  # keep in step with oracle.main.CHECK_FLAG
 SHORT_CHARS = 4_000  # up to here a program is looked at in Oracle itself: that takes no time
@@ -36,6 +37,8 @@ CHECK_SECONDS = 30.0  # then the look is stopped, and the person is asked
 STARTS_SECONDS = 15.0  # of them for the files a long program leads to (``starts.SECONDS`` for a short one)
 CHECK_MEMORY = 1024 * 1024 * 1024  # bytes (Windows)
 UNSEEN = "hidden"
+PLACE = "oracle-check-"  # how the folder of one look begins, in the computer's temporary folder
+LEFT_SECONDS = 600.0  # older than this, no look is still using it
 
 
 async def program(code: str, folder: str = "", *, listed: Sequence[str] = (), timeout: float = CHECK_SECONDS,
@@ -45,7 +48,7 @@ async def program(code: str, folder: str = "", *, listed: Sequence[str] = (), ti
     if len(code) <= SHORT_CHARS and code.count("\n") < SHORT_LINES:
         return await asyncio.to_thread(risks.program, code, folder, listed=listed)
     try:
-        place = Path(await asyncio.to_thread(tempfile.mkdtemp, "", "oracle-check-"))
+        place = Path(await asyncio.to_thread(tempfile.mkdtemp, "", PLACE))
     except OSError:
         return UNSEEN
     try:
@@ -55,6 +58,25 @@ async def program(code: str, folder: str = "", *, listed: Sequence[str] = (), ti
         return UNSEEN
     finally:
         await asyncio.shield(asyncio.to_thread(shutil.rmtree, place, True))
+
+
+def sweep(root: Path | None = None) -> int:
+    """Remove the folders of looks that ended when Oracle was killed (the program's text is in them).
+    Only this user's own, and none a look may still be using. The number removed. Blocking."""
+    root = Path(tempfile.gettempdir()) if root is None else root
+    removed = 0
+    try:
+        entries = [e for e in os.scandir(root) if e.name.startswith(PLACE)]
+    except OSError:
+        return 0
+    for entry in entries:
+        with contextlib.suppress(OSError):
+            info = entry.stat(follow_symlinks=False)
+            mine = not hasattr(os, "getuid") or info.st_uid == os.getuid()
+            if entry.is_dir(follow_symlinks=False) and mine and time.time() - info.st_mtime > LEFT_SECONDS:
+                shutil.rmtree(entry.path)
+                removed += 1
+    return removed
 
 
 async def _in_child(place: Path, code: str, folder: str, listed: Sequence[str], timeout: float,

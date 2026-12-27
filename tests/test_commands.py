@@ -9,7 +9,9 @@ import json
 import os
 import shlex
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -18,7 +20,7 @@ import pytest
 from oracle import claims, coderun
 from oracle import commands as cm
 from oracle import reach as reach_mod
-from oracle import risks
+from oracle import procutil, risks
 from oracle import workfolders as wf
 from oracle.autopilot import Autopilot
 from oracle.tools import prompt as texts
@@ -33,7 +35,8 @@ WINDOWS = sys.platform == "win32"
 
 def py(code: str) -> str:
     """A command that runs a line of Python in the shell of this computer."""
-    return f"& '{sys.executable}' -c '{code}'" if WINDOWS else f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+    quoted = code.replace("'", "''")  # (in PowerShell a quote inside a quoted text is written twice)
+    return f"& '{sys.executable}' -c '{quoted}'" if WINDOWS else f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
 
 
 def same(a: Any, b: Any) -> bool:
@@ -62,7 +65,7 @@ async def test_a_command_gives_what_it_printed_and_its_exit_code(commands, tmp_p
 async def test_a_command_that_takes_too_long_is_stopped_with_all_it_started(tmp_path) -> None:  # noqa: F811
     c = cm.Commands(tmp_path / "code", seconds=8.0)
     mark = tmp_path / "late.txt"
-    child = f"import time; time.sleep(12); open({str(mark)!r}, chr(119)).close()".replace("'", '"' if not WINDOWS else "''")
+    child = f"import time; time.sleep(12); open({str(mark)!r}, chr(119)).close()"
     command = py(child) + (" & sleep 60" if not WINDOWS else "")
     got = await c.run("echo begin\n" + command)
     assert got.timed_out and got.code is None and "begin" in got.output
@@ -285,9 +288,10 @@ async def two(tmp_path: Path):  # noqa: F811
     t = Two(tmp_path)
     t.commands = cm.Commands(tmp_path / "pc-data" / "code")
     t.settings["shareCommands"] = True
-    t.gate._commands_on = lambda: t.settings["shareCommands"]
+    t.pc_list = ()  # what is on the PC's own "Always ask about" list
+    t.gate._commands_on = lambda machine: t.settings["shareCommands"] and machine == t.user.id
     t.gate._shell_kit = lambda user: ShellKit(name="Gaming PC", commands=t.commands, asks=t.pc_asks, owner=user,
-                                              folders=t.pc_store.list, allowed=lambda: t.settings["shareCommands"])
+                                              folders=t.pc_store.list, allowed=lambda: t.settings["shareCommands"], listed=t.pc_list)
     yield t
     await t.reach.close()
     await t.gate.stop()
@@ -332,6 +336,159 @@ async def test_a_machine_that_does_not_allow_commands_runs_none(two) -> None:
     ctx = two.answering("allow")
     got = await two.reach.run_command_tool(link.helper.id, "run_command", {"command": "echo x"}, ctx)
     assert not got.ok and "Run commands here" in got.text and ctx.steps == []
+
+
+async def test_the_lists_of_both_machines_count_in_every_mode(two) -> None:
+    """Harmless stand-ins: nothing here is or starts a real program of that name."""
+    two.pc_list = ("ledger",)
+    link = await two.start()
+    (two.notes / "falcon_bot.py").write_text("print('f')", encoding="utf-8")
+    (two.notes / "ledger_bot.py").write_text("print('l')", encoding="utf-8")
+    (two.notes / "start.py").write_text("import subprocess, sys\nsubprocess.run([sys.executable, 'falcon_bot.py'])\n", encoding="utf-8")
+    run = f"& '{sys.executable}' " if WINDOWS else f"{shlex.quote(sys.executable)} "
+    for mode in ("ask", "auto", "bypass"):
+        two.reach.auto = Autopilot(lambda mode=mode: mode, lambda: "Falcon")
+        for command, asks in (("falcon_bot.py", True), ("ledger_bot.py", True), ("start.py", True), ("-c 'print(6*7)'", mode == "ask")):
+            ctx = two.answering("deny")
+            got = await two.reach.run_command_tool(link.helper.id, "run_command",
+                                                   {"command": run + command, "folder": "Notes on Gaming PC"}, ctx)
+            waited = [s for s in ctx.steps if s.get("status") == "waiting"]
+            assert bool(waited) is asks and got.refused is asks, (mode, command, got.text)
+            if mode != "ask" and asks:
+                assert waited[0]["autoWhy"] == risks.WHY["listed"], (mode, command)
+
+
+async def _until(true: Any, seconds: float = 8.0) -> None:
+    for _ in range(int(seconds / 0.05)):
+        if true():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("not in time")
+
+
+async def test_a_command_whose_connection_breaks_has_an_unknown_end(two, monkeypatch) -> None:
+    """The model must not take it for one that never ran, and run it twice."""
+    link = await two.start()
+    two.reach.auto = Autopilot(lambda: "bypass")
+    mark = two.notes / "ran.txt"
+    ctx = two.answering(None)
+    call = two.reach._call
+
+    async def broken(at, method, path, *a, **k):
+        if path.startswith("/jobs/") and mark.exists():
+            raise reach_mod.ReachError("gone")
+        return await call(at, method, path, *a, **k)
+
+    monkeypatch.setattr(reach_mod, "WAIT", 0.2)  # (it asks again while the command runs)
+    monkeypatch.setattr(two.reach, "_call", broken)
+    got = await two.reach.run_command_tool(link.helper.id, "run_command", {
+        "command": py(f"import time; open({str(mark)!r}, 'w').close(); time.sleep(3)")}, ctx)
+    assert mark.exists()
+    assert not got.ok and "NOT known" in got.text and "Don't run it again" in got.text and "may be off" not in got.text
+    assert "isn't known" in got.error
+    # Lost on the way there: it may have arrived. A no, or a machine known to be off: it has not.
+    link.online = True
+    for error, unknown in ((reach_mod.ReachError("lost", sent=True), True), (reach_mod.ReachError("no", 403), False),
+                           (reach_mod.ReachError("off"), False)):
+        async def fails(*a, error=error, **k):
+            raise error
+        monkeypatch.setattr(two.reach, "_call", fails)
+        got = await two.reach.run_command_tool(link.helper.id, "run_command", {"command": "echo x"}, ctx)
+        assert ("NOT known" in got.text) is unknown
+        look = await two.reach.run_command_tool(link.helper.id, "running_programs", {}, ctx)
+        assert "NOT known" not in look.text
+
+
+@pytest.mark.parametrize("how", ["switched off", "removed"])
+async def test_what_a_machine_runs_here_ends_with_its_permission(two, how) -> None:
+    link = await two.start()
+    two.reach.auto = Autopilot(lambda: "bypass")
+    mine = await two.commands.start(py("import time; time.sleep(60)"))  # (this machine's own: never touched)
+    sleeps = {"command": py("import time; time.sleep(60)")}
+    left = await two.reach.run_command_tool(link.helper.id, "run_command", {**sleeps, "keep_running": True}, two.answering(None))
+    assert left.ok
+    (program,) = two.commands.programs(two.user.id)
+    task = asyncio.ensure_future(two.reach.run_command_tool(link.helper.id, "run_command", sleeps, two.answering(None)))
+    await _until(lambda: any(j.kind == "commands" and not j.done_at for j in two.gate._jobs.values()))
+    await asyncio.sleep(0.5)
+    two.gate.end_commands()  # it still may: nothing ends
+    await asyncio.sleep(0.3)
+    assert not task.done() and program.running
+    if how == "removed":
+        two.gate.forget(two.user)
+    else:
+        two.settings["shareCommands"] = False
+        two.gate.end_commands()
+    got = await asyncio.wait_for(task, 10)
+    assert not got.ok and ("may not run commands there any more" in got.text or "NOT known" in got.text)
+    await _until(lambda: not program.running)
+    assert mine.running
+
+
+async def test_only_the_machines_the_person_chose_may_run_commands(two) -> None:
+    link = await two.start()
+    air = SimpleNamespace(id="a" * 32, name="MacBook Air")
+    assert two.gate.offer(two.user)["commands"] is True and two.gate.offer(air)["commands"] is False
+    body = {"tool": "run_command", "args": {"command": "echo x"}, "chat": "c0ffee00", "step": "s1", "run": "0123456789ab"}
+    way_in = {"Authorization": f"Bearer {two.gate.offer(air)['token']}"}  # (it has one, for the folders, and asks anyway)
+    async with aiohttp.ClientSession() as s, \
+            s.post(f"http://127.0.0.1:{two.gate.port}/commands/run", json=body, headers=way_in) as r:
+        assert r.status == 403
+    assert link.online
+
+
+async def test_a_machine_that_is_off_is_still_known_as_the_one_that_runs_commands(two, tmp_path) -> None:  # noqa: F811
+    link = await two.start()
+    link.reach = {**link.reach, "commands": True}
+    assert two.reach.command_machines()[0] and two.reach.commands_away() == {}
+    link.online = False
+    assert two.reach.command_machines() == ({}, ["Gaming PC"]) and two.reach.commands_away() == {"Gaming PC": link.helper.id}
+    again = reach_mod.Reach(links=lambda: two.links, asks=two.mac_asks, changes_path=two.reach._changes_path)
+    linked, two.links[:] = list(two.links), []
+    assert again.commands_away() == {}  # (while Oracle starts, before its machines are linked ...)
+    two.links[:] = linked
+    assert again.commands_away() == {"Gaming PC": link.helper.id}  # (... and after)
+    now = [1000.0]
+    again.clock = lambda: now[0]
+    # It is being switched off: its last answer says that it shares nothing, and then it is gone.
+    for last in ({**link.reach, "commands": False}, None):
+        link.online, link.reach = True, last
+        assert again.machines()[0]["commandsAway"] is False and again.command_machines()[0] == {}
+        now[0] += 5
+        link.online = False
+        assert again.commands_away() == {"Gaming PC": link.helper.id}
+    link.online = True  # its commands were switched off there: it keeps saying no, and is forgotten
+    again.machines()
+    now[0] += reach_mod.COMMANDS_NO_SECONDS
+    again.machines()
+    link.online = False
+    assert again.commands_away() == {}
+
+
+async def test_a_chat_uses_another_machine_while_nothing_may_run_here(commands) -> None:
+    calls = []
+
+    async def remote(machine, tool, args, ctx):
+        calls.append((machine, tool, args))
+        return shell.ToolResult("ok")
+
+    kit = kit_of(commands, machines={"Gaming PC": "b" * 32}, remote=remote, here=False, shells={"Gaming PC": "PowerShell"})
+    tool, programs = make_shell_tools(kit)
+    assert tool.spec.parameters["properties"]["machine"]["enum"] == ["Gaming PC"]
+    assert "Gaming PC, PowerShell," in tool.spec.description.replace("(", "").replace(")", "")
+    assert "my-pc" not in tool.spec.description
+    me = Person(kit.asks, "allow")
+    await tool.run({"command": "echo"}, me.ctx)  # the only computer there is
+    assert calls == [("b" * 32, "run_command", {"command": "echo"})]
+    assert tool.describe({"command": "echo"}, True)[0] == "Ran a command on Gaming PC"
+    assert programs.describe({}, True)[0] == "Looked at running programs on Gaming PC"
+    here = await tool.run({"command": "echo", "machine": "my-pc"}, me.ctx)
+    assert not here.ok and "switched off on my-pc" in here.text and len(calls) == 1 and not commands.folder.exists()
+    kit.machines = {"Gaming PC": "b" * 32, "Laptop": "c" * 32}
+    assert "Gaming PC, Laptop" in (await tool.run({"command": "echo"}, me.ctx)).text and len(calls) == 1
+    kit.here, kit.machines, kit.away = True, {}, {"Gaming PC": "b" * 32}
+    off = await RunCommandTool(kit).run({"command": "echo", "machine": "gaming pc"}, me.ctx)
+    assert not off.ok and "is off, asleep or not connected" in off.text and len(calls) == 1
 
 
 async def test_the_gate_takes_only_the_two_tools_from_a_machine_it_knows(two) -> None:
@@ -403,3 +560,118 @@ def test_the_program_that_only_opens_the_store_is_no_python(monkeypatch) -> None
 def test_the_running_programs_tool_reads_only_its_owners(commands) -> None:
     assert RunningProgramsTool(kit_of(commands, owner="b" * 32)).describe({"stop": True, "id": "p1"}, False) == \
         ("Stopping a program", "p1")
+
+
+async def test_a_look_at_a_running_program_waits_for_it(commands, monkeypatch) -> None:
+    monkeypatch.setattr(shell, "LOOK_LEAST", 0.4)
+    monkeypatch.setattr(shell, "LOOK_QUIET", 1.0)
+    kit = kit_of(commands, auto=Autopilot(lambda: "auto"))
+    me, tool = Person(kit.asks, "allow"), RunningProgramsTool(kit)
+    program = await commands.start(py("import time; print('one', flush=True); time.sleep(4); print('two', flush=True)"))
+
+    async def look(**args: Any) -> tuple[Any, float]:
+        began = time.monotonic()
+        return await tool.run(args, me.ctx), time.monotonic() - began
+
+    first, took = await look(id=program.id)
+    assert took < 0.4 and not first.waiting and "one" in first.text
+    again, took = await look(id=program.id)
+    assert took >= 0.9 and again.waiting and not again.moving  # (nothing new: it waited a little)
+    listed, took = await look()
+    assert took >= 0.9 and listed.waiting and "running" in listed.summary
+    ended, took = await look(id=program.id, wait=60)
+    assert took < 10 and not ended.waiting and ended.moving and "two" in ended.text and "ended by itself" in ended.text
+    after, took = await look(id=program.id, wait="soon")
+    assert took < 0.4 and not after.waiting and not after.moving
+
+
+# -- the group a command runs in (Windows) ----------------------------------------------------
+
+
+class Kernel:
+    """The few calls of Windows a job object needs."""
+
+    def __init__(self, *, made=5, joins=1, ended=False):
+        self.made, self.joins, self.ended, self.closed = made, joins, ended, []
+
+    def CreateJobObjectW(self, *_):
+        return self.made
+
+    def OpenProcess(self, *_):
+        return 9
+
+    def AssignProcessToJobObject(self, *_):
+        return self.joins
+
+    def WaitForSingleObject(self, *_):
+        return 0 if self.ended else 258
+
+    def TerminateJobObject(self, *_):
+        return 1
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
+
+
+def windows(monkeypatch, kernel) -> list:
+    monkeypatch.setattr(procutil, "IS_WINDOWS", True)
+    monkeypatch.setattr(procutil, "_k32", kernel, raising=False)
+    monkeypatch.setattr(procutil, "job_limit_flags", lambda *_: 0)
+    for name in ("_PROCESS_SET_QUOTA", "_PROCESS_TERMINATE", "_SYNCHRONIZE"):
+        monkeypatch.setattr(procutil, name, 0, raising=False)
+    ran: list = []
+    monkeypatch.setattr(procutil, "run", lambda args, **_: ran.append(args))
+    return ran
+
+
+def test_a_command_is_never_ended_by_its_number(monkeypatch) -> None:
+    kernel = Kernel()
+    ran = windows(monkeypatch, kernel)
+    job = procutil.Job(strict=True)
+    job.assign(4242)
+    job.close()
+    job.terminate()  # (it ended by itself long ago; 4242 may be any program now)
+    assert ran == [] and 5 in kernel.closed
+    old = procutil.Job()
+    old.assign(4242)
+    old.close()
+    old.terminate()
+    assert ran == [["taskkill", "/PID", "4242", "/T", "/F"]]  # (llama-server and the like, as before)
+
+
+def test_a_group_that_windows_refuses_is_an_error(monkeypatch) -> None:
+    windows(monkeypatch, Kernel(made=None))
+    with pytest.raises(OSError):
+        procutil.Job(strict=True)
+    windows(monkeypatch, Kernel(joins=0))
+    job = procutil.Job(strict=True)
+    with pytest.raises(OSError):
+        job.assign(4242)
+    windows(monkeypatch, Kernel(joins=0, ended=True))
+    procutil.Job(strict=True).assign(4242)  # (it was quicker than Oracle: nothing went wrong)
+
+
+async def test_without_its_group_no_command_is_started(tmp_path, monkeypatch) -> None:  # noqa: F811
+    commands, marker = cm.Commands(tmp_path / "work"), tmp_path / "ran.txt"
+
+    def refuses(*_a: Any, **_k: Any) -> None:
+        raise OSError("no")
+
+    monkeypatch.setattr(cm.procutil, "Job", refuses)
+    line = py(f"open({str(marker)!r}, 'w').close()")
+    assert (await commands.run(line)).failed == cm.MSG_NO_GROUP
+    assert await commands.start(line) == cm.MSG_NO_GROUP
+    await asyncio.sleep(0.5)
+    assert not marker.exists()
+
+
+async def test_a_command_that_got_no_group_is_stopped_and_oracle_says_so(tmp_path, monkeypatch) -> None:  # noqa: F811
+    commands, marker = cm.Commands(tmp_path / "work"), tmp_path / "ran.txt"
+
+    def refuses(self: Any, _pid: int) -> None:
+        raise OSError("no")
+
+    monkeypatch.setattr(cm.procutil.Job, "assign", refuses)
+    result = await commands.run(py(f"import time; time.sleep(1); open({str(marker)!r}, 'w').close()"))
+    await asyncio.sleep(1.5)
+    assert result.failed == cm.MSG_GROUP_FAILED and not marker.exists()

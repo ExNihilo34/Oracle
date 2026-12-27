@@ -13,6 +13,7 @@ import { onPC } from './access.js';
 export const T = Object.freeze({
   row: 'Screen control',
   help: 'Let the model use the mouse and keyboard',
+  just: 'Just ask, in any chat: “open Notepad and …”',
   off: 'Off. Turn it on in Settings → Tools.',
   unchecked: 'Check this PC first: Settings → Tools.',
   notApp: 'Screen control works from the Oracle app window. Open it from the tray icon.',
@@ -39,6 +40,11 @@ const SHOT_RE = /^([a-f0-9]{12})\/([0-9]{1,3})$/;
 export function hasScreen(status = state.status) {
   const f = status?.features;
   return Array.isArray(f) && f.includes('screen');
+}
+
+/** Can a reply in any chat use the screen when it is asked to (Oracle 3.12)? Then no chat has a switch. */
+export function screenAnywhere(status = state.status) {
+  return hasScreen(status) && status.features.includes('screenAnywhere');
 }
 
 /** Status.screen, or null on a PC without it. */
@@ -119,14 +125,15 @@ export function screenReason(chat = state.chat, { status = state.status, appWind
   if (!s) return null;
   if (s.enabled !== true) return { text: T.off };
   if (s.checked !== true) return { text: T.unchecked };
-  if (!appWindow) return { text: T.notApp };
+  const anywhere = screenAnywhere(status);
+  if (!appWindow && !anywhere) return { text: T.notApp };
   const m = status?.model || {};
   if (m.vision === false || (!m.id && !m.vision)) return { text: T.see, link: 'model' };
   if (m.tools === false) return { text: T.tools, link: 'model' };
   if (s.model === 'fail') return { text: T.failed, link: 'model' };
   if (s.model !== 'pass') return { text: T.untested };
   if (Number.isInteger(m.contextSize) && m.contextSize > 0 && m.contextSize < MIN_CONTEXT) return { text: contextLine(m.name) };
-  if (!isDraft(chat) && hasWebSources(chat)) return { text: T.web };
+  if (!anywhere && !isDraft(chat) && hasWebSources(chat)) return { text: T.web };
   if (typeof s.available === 'string' && s.available.trim()) {
     const why = s.available.trim();
     return { text: `${why[0].toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? '' : '.'}` };
@@ -169,6 +176,12 @@ export function secondsLine(status = state.status) {
   if (!Number.isInteger(n) || n <= 0 || !name) return '';
   return `About ${n} ${n === 1 ? 'second' : 'seconds'} per step with ${name}.`;
 }
+
+/** The same where a reply in any chat can use the screen. */
+export const HONEST_ANYWHERE = 'Ask in any chat, and the model looks at the screen, clicks and types. Unless you chose Auto or Bypass, Oracle asks once for each program in a chat; '
+  + 'before anything with trading, money or what is on your own list it asks every time, in every mode. '
+  + 'It is slower than you are (often 5 to 30 seconds per step), and it sometimes clicks the wrong thing or gives up. Press Esc to stop it, or move the mouse into a corner of the screen. '
+  + 'The larger models do best. Text on a web page could try to mislead the model, so watch it with anything you could not easily undo.';
 
 /** The "said honestly" paragraph of Settings, with the action limit as set. */
 export function honestNote(maxActions = state.settings?.screenMaxActions) {

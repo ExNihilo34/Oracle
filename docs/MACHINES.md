@@ -133,7 +133,8 @@ it can use.
 * On the home, "Let my other machines use this one" must be on, and "Share this machine's
   chats" (on by default). Every machine needs Oracle 3.0 or newer.
 * Settings stay per machine: the ones used for a reply (personality, web search…) are the
-  home's. Screen control isn't offered on a machine that shows another one's chats.
+  home's. Screen control uses the screen of the machine you write from, once that machine allows it
+  ("Use this screen" under "Let my other machines work on this one").
 
 How it works inside: [dev/SYNC.md](dev/SYNC.md).
 
@@ -165,6 +166,12 @@ home), and it decides for itself what it shares:
 * **Different from a machine's own screen:** there, only a key on the computer itself allows an
   action. For another machine's screen, any of your paired devices can allow it from the chat,
   and the screenshots are kept with the chat on the home machine.
+* **Commands (Oracle 3.12).** "Run commands here" lists your paired machines, and only those you switch on
+  may run commands on this one: none until you choose. "Run programs and commands" (Settings → Tools) must be on
+  here too, but not on the machine that keeps the chats. The chat's Permissions (Ask, Auto or Bypass) decide
+  whether it asks. Trading, money and what is on either machine's "Always ask about" list are always asked about.
+  Every step names the computer it ran on. When that computer is off, the chat and its **+** menu say so. Any of
+  your devices that can write in a chat on the machine you chose can have commands run this way.
 * The phone apps don't have these switches or the Allow button for screens yet; use the browser.
 
 How it works inside: [dev/REACH.md](dev/REACH.md).
@@ -191,7 +198,9 @@ folder (**Change…** to put it elsewhere), kept in step with the home's copy ev
 both ways. On the home the folder is also a work folder, "Shared", that a chat can switch on
 in the **+** menu. A file changed on two machines at once is kept twice ("… (conflict,
 Gaming PC …)"); anything a sync deletes or replaces goes to Oracle's own trash for 30 days.
-Hidden and temporary files, links and files over 4 GB aren't copied.
+Hidden and temporary files, links and files over 4 GB aren't copied. A file that another program has
+open is left alone everywhere until it is closed. If you delete the whole folder on one machine, it
+comes back; switch **Shared folder** off there instead.
 
 **Monitor.** The Monitor's **Jobs** part lists every reply being written on any machine, and
 **Shared folder** says whether this machine's copy is in step.
@@ -224,7 +233,7 @@ How it works inside: [dev/CLUSTER.md](dev/CLUSTER.md).
 * A paired machine can use this one's memory and models, nothing else, until you switch on
   "Work in these folders" or "Use this screen" on this machine. Then it can do exactly that:
   work in the listed folders (the machine checks every path itself), and run screen control
-  here under this machine's own rules (its blocked programs, its limits, its bar and Esc).
+  here under this machine's own rules (its blocked programs, its bar and Esc).
 
 ## When something doesn't work
 

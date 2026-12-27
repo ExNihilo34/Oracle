@@ -82,7 +82,56 @@ final class StepMergeTests: XCTestCase {
     func testTimelineCutsTheThinkingWhereEachStepBegan() {
         let items = StepMerge.timeline(reasoning: "abc def", steps: [step("s1", at: 3), step("s2", at: 3), step("s3")])
         XCTAssertEqual(describe(items), ["t:abc", "s:s1", "s:s2", "s:s3", "t: def"])
-        XCTAssertEqual(items.map(\.id), ["t0", "s0-s1", "s1-s2", "s2-s3", "t3"])
+        XCTAssertEqual(items.map(\.id), ["t0", "s-s1", "s-s2", "s-s3", "t3"])
+        // Two steps with one id (never from the PC) are still two rows.
+        XCTAssertEqual(StepMerge.timeline(reasoning: "", steps: [step("a"), step("a")]).map(\.id), ["s-a", "s1-a"])
+        // A step that says an earlier place than the one before it changes nothing.
+        let back = StepMerge.timeline(reasoning: "abc def", steps: [step("s1", at: 5), step("s2", at: 2), step("s3", at: 6)])
+        XCTAssertEqual(describe(back), ["t:abc d", "s:s1", "s:s2", "t:e", "s:s3", "t:f"])
+        XCTAssertEqual(back.map(\.id), ["t0", "s-s1", "s-s2", "t5", "s-s3", "t6"])
+    }
+
+    /// The opened work row is drawn in groups; an entry stays in its group while the reply grows.
+    func testTheWorkRowIsDrawnInGroupsThatDoNotShift() {
+        func groups(_ count: Int) -> [[String]] {
+            let steps = (0..<count).map { (n: Int) in step("s\(n)") }
+            return StepMerge.groups(StepMerge.timeline(reasoning: "", steps: steps)).map { $0.items.map(\.id) }
+        }
+        XCTAssertEqual(groups(0), [])
+        XCTAssertEqual(groups(1), [["s-s0"]])
+        XCTAssertEqual(groups(20).map(\.count), [20])
+        XCTAssertEqual(groups(45).map(\.count), [20, 20, 5])
+        XCTAssertEqual(groups(45).flatMap { $0 }, (0..<45).map { "s-s\($0)" })
+        XCTAssertEqual(Array(groups(300).prefix(2)), Array(groups(45).prefix(2)))
+    }
+
+    /// The PC keeps the newest 300 steps of a reply; the phone keeps those it has shown (Oracle 3.12).
+    func testAFinishedLongReplyKeepsTheStepsOnScreen() {
+        let have = (1...1_000).map { (n: Int) in step("s\(n)", status: n == 1_000 ? "running" : "done", at: n) }
+        let fresh = (702...1_001).map { (n: Int) in step("s\(n)", at: n) }
+        let kept = StepMerge.keepingEarlier(have, with: fresh)
+        XCTAssertEqual(kept.map(\.id), (1...1_001).map { "s\($0)" })
+        XCTAssertEqual(kept[999].status, "done")
+        // A step the PC kept although it is old (the time asked for) stays in its place, once.
+        let clock = [step("w0")] + (1...400).map { step("s\($0)") }
+        let newest = [step("w0")] + (102...400).map { step("s\($0)") }
+        XCTAssertEqual(StepMerge.keepingEarlier(clock, with: newest).map(\.id), clock.map(\.id))
+        // A short list is all there is: the PC's copy counts.
+        XCTAssertEqual(StepMerge.keepingEarlier([step("a"), step("b")], with: [step("b")]).map(\.id), ["b"])
+        XCTAssertEqual(StepMerge.keepingEarlier([], with: fresh).count, 300)
+
+        var shown = ChatMessage()
+        shown.id = "m1"
+        shown.steps = have
+        var saved = ChatMessage()
+        saved.id = "m1"
+        saved.content = "Done."
+        saved.steps = fresh
+        XCTAssertEqual(StepMerge.keepingEarlier(shown, with: saved).steps.count, 1_001)
+        XCTAssertEqual(StepMerge.keepingEarlier(shown, with: saved).content, "Done.")
+        saved.id = "m2"
+        XCTAssertEqual(StepMerge.keepingEarlier(shown, with: saved).steps.count, 300)
+        XCTAssertEqual(StepMerge.keepingEarlier(nil, with: saved).steps.count, 300)
     }
 
     func testTimelineLeavesOutWhiteSpaceAndClampsPositions() {
@@ -305,6 +354,19 @@ final class StepMergeTests: XCTestCase {
          "askId": "0123456789abcdef", "diff": " To: ann@example.org\n \n Hi Ann"}
         """#.utf8))
         XCTAssertEqual(StepMerge.answers(for: mail).map(\.label), ["Allow", "Don’t allow"])
+        // A computer's screen (Oracle 3.12): buttons only when the step names its question.
+        let click = try JSONDecoder().decode(ToolStep.self, from: Data(#"""
+        {"id": "s4", "kind": "screen", "status": "waiting", "ask": "Let Oracle use Notepad in this chat?",
+         "askId": "0123456789abcdef", "askKind": "screen"}
+        """#.utf8))
+        XCTAssertTrue(click.asksOnStep)
+        XCTAssertEqual(StepMerge.activeLabel(click), StepMerge.folderWaiting)
+        XCTAssertEqual(StepMerge.answers(for: click).map(\.label), ["Allow", "Skip"])
+        var pause = click
+        pause.askKind = "pause"
+        XCTAssertEqual(StepMerge.answers(for: pause).map(\.label), ["Continue", "Stop"])
+        pause.askId = ""
+        XCTAssertFalse(pause.asksOnStep)
         XCTAssertEqual(StepMerge.askText(mail.diff), "To: ann@example.org\n\nHi Ann")
 
         let done = try JSONDecoder().decode(ToolStep.self, from: Data(#"""

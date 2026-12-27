@@ -283,6 +283,8 @@ def default_settings() -> dict[str, Any]:
         "shareScreen": False,
         # Oracle 3.7: whether they may run commands here (codeRun must be on too; each is asked about).
         "shareCommands": False,
+        # Oracle 3.12: ... and which of them may: their ids (oracle.cluster.User). None until the person chooses.
+        "shareCommandsWith": [],
         # Oracle 3.5 (oracle.dispatch): when the machine of a chat's model is busy, a free machine
         # writes the reply: "off", "same" (only its copy of the same model) or "any" (any model
         # loaded there). And one shared folder on every machine (oracle.sharedfolder): on or off,
@@ -348,6 +350,15 @@ def clean_always_ask(value: object) -> str | None:
     if not isinstance(value, str) or len(value) > MAX_LIST_CHARS:
         return None
     return ", ".join(part for part in (" ".join(p.split()) for p in re.split(r"[,;\n]", value)) if part)
+
+
+def clean_machine_ids(value: object) -> list[str] | None:
+    """The setting shareCommandsWith as it is stored (each once), or None when it can't be one: "<machine id>@<when
+    it was paired>", so that a machine that is paired again starts without the permission it had."""
+    if not isinstance(value, list) or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{32}@[0-9TZ:-]{0,20}", v)
+                                              for v in value):
+        return None
+    return list(dict.fromkeys(value))
 
 
 def clean_location_place(value: object) -> str | None:
@@ -417,6 +428,7 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     s["searxngUrl"] = clean_searxng_url(s["searxngUrl"]) or ""
     s["locationPlace"] = clean_location_place(s["locationPlace"]) or ""
     s["alwaysAsk"] = clean_always_ask(s["alwaysAsk"]) or ""
+    s["shareCommandsWith"] = clean_machine_ids(s["shareCommandsWith"]) or []
     s["councilLineups"] = council_mod.clean_lineups(s["councilLineups"])
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
     # Per-model settings: an object of objects (an entry of any other kind is dropped).

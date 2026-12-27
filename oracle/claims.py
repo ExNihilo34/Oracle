@@ -308,10 +308,27 @@ def unchecked(text: Any, asked: Any = "", *, recent: bool = False) -> str:
     return ""
 
 
+# A reply that can run nothing speaks of running something: it tried, it will, or it can't (Oracle 3.12).
+_RUNS = re.compile(
+    r"\b(?:i|we|let\s+me)\b[^.?!\n]{0,40}?\b(?:tried|try|trying|attempted|run|ran|running|execute[ds]?|executing)\b|"
+    r"\b(?:can['’]t|cannot|can\s+not|unable\s+to|not\s+able\s+to|don['’]t\s+have|do\s+not\s+have|have\s+no)\b[^.?!\n]{0,60}?"
+    r"\b(?:run|running|execute|executing|commands?|terminal|shell)\b", re.IGNORECASE)
+_RUN_WHAT = re.compile(_THING + r"|\b(?:commands?|scripts?|code|python|tools?|checks?|tests?)\b|"
+                       r"\b(?:tried|try|run|ran|running|execute|executed)\s+(?:it|this|that|them)\b", re.IGNORECASE)
+
+
+def speaks_of_running(text: Any, asked: Any = "") -> bool:
+    """Does a reply say that it runs, ran or can't run something? (For the line with the reason.)"""
+    if isinstance(asked, str) and asked.strip() and (_WRITING.search(asked) or not _ASKS.search(asked)):
+        return False
+    return any(_RUNS.search(s) and _RUN_WHAT.search(s) for s in _spoken(text))
+
+
 def any_steps(message: Any) -> bool:
     """Did this reply use a tool at all, however it went?"""
     steps = message.get("steps") if isinstance(message, dict) else message
-    return any(isinstance(s, dict) and s.get("status") in ("done", "error", "refused", "running", "waiting", "stopped")
+    return any(isinstance(s, dict) and s.get("tool") not in ("work_time", "progress_note")
+               and s.get("status") in ("done", "error", "refused", "running", "waiting", "stopped")
                for s in steps or ()) if isinstance(steps, (list, tuple)) else False
 
 

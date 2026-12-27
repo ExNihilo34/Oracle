@@ -44,13 +44,17 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 
 from oracle.screen import (
+    MENU_CLASS,
+    Thing,
     PROBLEM_BAR,
     PROBLEM_CAPTURE,
     PROBLEM_HOOK,
@@ -176,6 +180,87 @@ def bundle_executable_name(app: Path) -> str:
     return str(info.get("CFBundleExecutable") or app.stem)
 
 
+def find_mac_thing(element: Any, get: Callable[[Any, str], Any]) -> Thing | None:
+    """An entry of a menu by its title, else a file or a program in the Finder or the Dock by its own address."""
+    for _ in range(6):
+        if element is None:
+            return None
+        title = str(get(element, "AXTitle") or get(element, "AXFilename") or "")
+        if str(get(element, "AXRole") or "") == "AXMenuItem":
+            return Thing(title, menu=True) if title else None
+        url = str(get(element, "AXURL") or "")
+        if url.startswith("file://"):
+            path = unquote(urlsplit(url).path)
+            return Thing(title or Path(path).name, (path.rstrip("/") or "/",))
+        element = get(element, "AXParent")
+    return None
+
+
+def find_mac_address(window: Any, get: Callable[[Any, str], Any], clock: Callable[[], float] = time.monotonic) -> str | None:
+    """What a browser window shows: a line for the window's document, for every page in it and for the address bar.
+    None when that can't be told for sure (no page, one without an address, too much in the window)."""
+    until, pages, bars, inner = clock() + 1.5, set(), set(), []
+    if get(window, "AXDocument"):
+        pages.add(str(get(window, "AXDocument")))
+    todo = deque([(window, False)])
+    for _ in range(1_500):
+        if not todo:
+            break
+        if clock() > until:
+            return None
+        element, in_toolbar = todo.popleft()
+        role = str(get(element, "AXRole") or "")
+        if role == "AXWebArea":
+            url = str(get(element, "AXURL") or "")
+            if not url:
+                return None
+            pages.add(url)
+            inner.append(element)
+            continue
+        if role in ("AXTextField", "AXComboBox") and in_toolbar and str(get(element, "AXValue") or "").strip():
+            bars.add(str(get(element, "AXValue")).strip())  # (it may be a field to search the page: it can only make it stricter)
+        todo.extend((child, in_toolbar or role == "AXToolbar") for child in get(element, "AXChildren") or ())
+    if not pages or todo:
+        return None
+    # Frames of other sites, as far as there is time for them (the one that is used is looked for by itself).
+    todo = deque((child, False) for page in inner for child in get(page, "AXChildren") or ())
+    for _ in range(400):
+        if not todo or clock() > until:
+            break
+        element, _unused = todo.popleft()
+        if str(get(element, "AXRole") or "") == "AXWebArea" and get(element, "AXURL"):
+            pages.add(str(get(element, "AXURL")))
+        todo.extend((child, False) for child in get(element, "AXChildren") or ())
+    return "\n".join(sorted(pages | bars))
+
+
+def the_window(win: WindowInfo, windows: Sequence[tuple[Any, str, Rect]]) -> Any:
+    """Which of a program's windows (element, title, place) is ``win``: the one in the same place, and of several there
+    the one with its title. None when that isn't one."""
+    here = [(w, title) for w, title, rect in windows if all(abs(a - b) <= 3 for a, b in zip(rect, win.rect, strict=True))]
+    if len(here) > 1:
+        here = [(w, title) for w, title in here if title == win.title]
+    return here[0][0] if len(here) == 1 else None
+
+
+def mac_pages_around(element: Any, get: Callable[[Any, str], Any]) -> set[str] | None:
+    """The addresses of the pages this element lies in. None: that can't be told (no element, too deep, or the
+    innermost page doesn't tell its address)."""
+    out: set[str] = set()
+    if element is None:
+        return None
+    for _ in range(400):
+        if element is None:
+            return out
+        if str(get(element, "AXRole") or "") == "AXWebArea":
+            if get(element, "AXURL"):
+                out.add(str(get(element, "AXURL")))
+            elif not out:
+                return None
+        element = get(element, "AXParent")
+    return None
+
+
 class MacScreen:
     """``screen.ScreenBackend`` for macOS."""
 
@@ -225,6 +310,22 @@ class MacScreen:
 
         self._Q, self._CF, self._AK, self._helper = Quartz, CoreFoundation, AppKit, AppHelper
         self._read_display()
+
+    def screens(self) -> list[Rect]:
+        """The screens, the main one first (the order ``screencapture -D`` counts them in)."""
+        Q = self._Q
+        main = Q.CGMainDisplayID()
+        try:
+            _err, ids, _n = Q.CGGetActiveDisplayList(16, None, None)
+        except Exception:  # noqa: BLE001 - then only the main screen is used
+            log.debug("Listing the screens failed", exc_info=True)
+            ids = ()
+        ids = [main, *(i for i in ids or () if i != main)]
+        out = []
+        for display in ids:
+            b = Q.CGDisplayBounds(display)
+            out.append(self._px_rect({"X": b.origin.x, "Y": b.origin.y, "Width": b.size.width, "Height": b.size.height}))
+        return out
 
     def _read_display(self) -> None:
         Q = self._Q
@@ -649,7 +750,43 @@ class MacScreen:
             out.append(self._info(d))
         return out
 
+    def _menu_or_dock(self, x: int, y: int) -> WindowInfo | None:
+        """An open menu or the Dock at this point: they are above the ordinary windows, and a click there may
+        start a program."""
+        def at(rect: Rect) -> bool:
+            return rect[0] <= x < rect[2] and rect[1] <= y < rect[3]
+
+        dock = WindowInfo(hwnd=-1, title="Dock", exe="dock", cls="Dock")
+        with contextlib.suppress(Exception):
+            menu_level = int(self._Q.CGWindowLevelForKey(self._Q.kCGPopUpMenuWindowLevelKey))
+            whole = self.screens()
+            for d in self._window_list():
+                rect = self._px_rect(d.get("kCGWindowBounds") or {})
+                if not at(rect) or int(d.get("kCGWindowNumber") or 0) in self._own_numbers():
+                    continue
+                if int(d.get("kCGWindowLayer") or 0) == menu_level:
+                    return self._info(d)._replace(cls=MENU_CLASS)
+                if d.get("kCGWindowOwnerName") == "Dock" and rect not in whole:
+                    return dock._replace(rect=rect)
+        with contextlib.suppress(Exception):  # (the Dock's own window is as large as the screen)
+            screens = self._AK.NSScreen.screens()
+            height = screens[0].frame().size.height
+            for s in screens:
+                f, v = s.frame(), s.visibleFrame()
+                full = self._px_rect({"X": f.origin.x, "Y": height - f.origin.y - f.size.height,
+                                      "Width": f.size.width, "Height": f.size.height})
+                free = self._px_rect({"X": v.origin.x, "Y": full[1] / self._scale,  # (the menu bar isn't the Dock)
+                                      "Width": v.size.width,
+                                      "Height": height - v.origin.y - full[1] / self._scale})
+                if at(full) and not at(free):
+                    return dock
+        return None
+
     def window_at(self, x: int, y: int) -> WindowInfo:
+        self._load()
+        above = self._menu_or_dock(x, y)
+        if above is not None:
+            return above
         for w in self.windows():
             left, top, right, bottom = w.rect
             if left <= x < right and top <= y < bottom:
@@ -664,6 +801,71 @@ class MacScreen:
             if int(d.get("kCGWindowOwnerPID") or 0) == pid and int(d.get("kCGWindowLayer") or 0) == 0:
                 return self._info(d)
         return WindowInfo(hwnd=0, desktop=True)
+
+    def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
+        try:
+            from ApplicationServices import (
+                AXUIElementCopyAttributeValue,
+                AXUIElementCopyElementAtPosition,
+                AXUIElementCreateSystemWide,
+            )
+
+            def get(element: Any, name: str) -> Any:
+                err, value = AXUIElementCopyAttributeValue(element, name, None)
+                return value if err == 0 else None
+
+            err, element = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x / self._scale, y / self._scale, None)
+            return find_mac_thing(element, get) if err == 0 and element is not None else None
+        except Exception:  # noqa: BLE001 - it can't be told: the person is asked
+            log.debug("Reading what is under the pointer failed", exc_info=True)
+            return None
+
+    def single_click(self) -> bool:
+        return False
+
+    def address(self, win: WindowInfo, point: tuple[int, int] | None = None) -> str | None:
+        """``find_mac_address`` of exactly this window, with the frame at ``point`` (or where the keys go)."""
+        try:
+            from ApplicationServices import (
+                AXUIElementCopyAttributeValue,
+                AXUIElementCopyElementAtPosition,
+                AXUIElementCreateApplication,
+                AXUIElementSetMessagingTimeout,
+                AXValueGetValue,
+                kAXValueCGPointType,
+                kAXValueCGSizeType,
+            )
+
+            def get(element: Any, name: str) -> Any:
+                err, value = AXUIElementCopyAttributeValue(element, name, None)
+                return value if err == 0 else None
+
+            pid = next((int(d.get("kCGWindowOwnerPID") or 0) for d in self._window_list()
+                        if int(d.get("kCGWindowNumber") or 0) == win.hwnd), 0)
+            if not pid:
+                return None
+            app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 1.0)  # (a browser that hangs is waited for one second a time)
+
+            def place(window: Any) -> Rect:
+                ok, at = AXValueGetValue(get(window, "AXPosition"), kAXValueCGPointType, None)
+                fine, size = AXValueGetValue(get(window, "AXSize"), kAXValueCGSizeType, None)
+                return self._px_rect({"X": at.x, "Y": at.y, "Width": size.width, "Height": size.height}) if ok and fine else (0, 0, 0, 0)
+
+            window = the_window(win, [(w, str(get(w, "AXTitle") or ""), place(w)) for w in get(app, "AXWindows") or ()])
+            found = find_mac_address(window, get) if window is not None else None
+            if found is None:
+                return None
+            if point:
+                err, element = AXUIElementCopyElementAtPosition(app, point[0] / self._scale, point[1] / self._scale, None)
+                element = element if err == 0 else None
+            else:
+                element = get(app, "AXFocusedUIElement")
+            inner = mac_pages_around(element, get)
+            return None if inner is None else "\n".join(sorted({*found.split("\n"), *inner}))
+        except Exception:  # noqa: BLE001 - it can't be told: the person is asked
+            log.debug("Reading a browser's address failed", exc_info=True)
+            return None
 
     def focus_is_password(self) -> bool:
         try:
@@ -694,8 +896,10 @@ class MacScreen:
 
     # -- pictures -----------------------------------------------------------------------------
 
-    def capture(self) -> Grab:
+    def capture(self, screen: int = 0) -> Grab:
         self._load()
+        rect = self.screens()[screen] if screen else None
+        which = ["-D", str(screen + 1)] if screen else ["-m"]
         hidden = False
         if self._bar is not None:
             with contextlib.suppress(ScreenError):
@@ -704,7 +908,7 @@ class MacScreen:
         fd, path = tempfile.mkstemp(prefix="oracle-shot-", suffix=".png")
         os.close(fd)
         try:
-            res = subprocess.run(["screencapture", "-x", "-m", "-t", "png", path], capture_output=True,
+            res = subprocess.run(["screencapture", "-x", *which, "-t", "png", path], capture_output=True,
                                  timeout=15, stdin=subprocess.DEVNULL, check=False)
             if res.returncode != 0:
                 raise ScreenError("The screen couldn't be captured.")
@@ -718,7 +922,12 @@ class MacScreen:
             if hidden:
                 with contextlib.suppress(ScreenError):
                     self._main(self._paint)
-        return Grab(image, (0, 0, image.width, image.height))
+        if rect is None:
+            return Grab(image, (0, 0, image.width, image.height))
+        size = (rect[2] - rect[0], rect[3] - rect[1])
+        if image.size != size:  # (another screen may have another scale than the main one, which positions are in)
+            image = image.resize(size, Image.Resampling.LANCZOS)
+        return Grab(image, rect)
 
     def _hide_for_capture(self) -> None:
         for p in (self._bar, self._mark):
@@ -747,9 +956,11 @@ class MacScreen:
             self._Q.CGEventSetFlags(ev, flags)
         self._post(ev)
 
-    def _post_mouse(self, kind: int, at: tuple[int, int], button: int, clicks: int) -> None:
+    def _post_mouse(self, kind: int, at: tuple[int, int], button: int, clicks: int, flags: int = 0) -> None:
         Q = self._Q
         ev = Q.CGEventCreateMouseEvent(None, kind, self._pt(*at), button)
+        if ev is not None and flags:  # (the held keys go with the click itself: nothing stays pressed)
+            Q.CGEventSetFlags(ev, flags)
         if ev is not None and clicks > 1:
             Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, clicks)
         self._post(ev)
@@ -779,20 +990,46 @@ class MacScreen:
             if abs(cx - x) > tolerance or abs(cy - y) > tolerance:
                 raise ScreenError("The mouse pointer didn't go where Oracle sent it.")
 
-    def click(self, x: int, y: int, button: str, count: int) -> None:
+    def hover(self, x: int, y: int) -> None:
+        self._move(x, y)
+
+    def drag(self, x: int, y: int, x2: int, y2: int) -> None:
+        Q = self._Q
+        self._move(x, y)
+        time.sleep(0.05)
+        self._guard(True)
+        at = (x, y)
+        self._post_mouse(Q.kCGEventLeftMouseDown, at, Q.kCGMouseButtonLeft, 1)
+        try:
+            time.sleep(0.1)
+            steps = max(8, min(40, max(abs(x2 - x), abs(y2 - y)) // 25))
+            for i in range(1, steps + 1):
+                self._guard(True)
+                at = (x + (x2 - x) * i // steps, y + (y2 - y) * i // steps)
+                self._placed = at
+                self._post_mouse(Q.kCGEventLeftMouseDragged, at, Q.kCGMouseButtonLeft, 1)
+                time.sleep(0.015)
+            time.sleep(0.15)
+        finally:
+            self._post_mouse(Q.kCGEventLeftMouseUp, at, Q.kCGMouseButtonLeft, 1)  # (never stays down)
+
+    def click(self, x: int, y: int, button: str, count: int, held: Sequence[int] = ()) -> None:
         Q = self._Q
         self._move(x, y)
         time.sleep(0.05)
         if button == "right":
             down, up, btn = Q.kCGEventRightMouseDown, Q.kCGEventRightMouseUp, Q.kCGMouseButtonRight
+        elif button == "middle":
+            down, up, btn = Q.kCGEventOtherMouseDown, Q.kCGEventOtherMouseUp, Q.kCGMouseButtonCenter
         else:
             down, up, btn = Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp, Q.kCGMouseButtonLeft
-        for i in range(max(1, min(2, count))):
+        flags = mac_keys(list(held))[1] if held else 0
+        for i in range(max(1, min(3, count))):
             if i:
                 time.sleep(0.06)
             self._guard(True)
-            self._post_mouse(down, (x, y), btn, i + 1)
-            self._post_mouse(up, (x, y), btn, i + 1)
+            self._post_mouse(down, (x, y), btn, i + 1, flags)
+            self._post_mouse(up, (x, y), btn, i + 1, flags)
 
     def type_text(self, text: str, stop: threading.Event, *, guard: bool = True) -> None:
         if stop.is_set():
@@ -808,6 +1045,20 @@ class MacScreen:
                 self._post(ev)
             time.sleep(0.004)
         time.sleep(0.01)
+
+    def hold(self, keys: list[int], seconds: float, stop: threading.Event) -> None:
+        codes, _flags = mac_keys(list(keys))
+        held = 0
+        try:
+            self._guard(True)
+            for vk, code in zip(keys, codes, strict=True):
+                held |= _MODIFIER_FLAGS.get(vk, 0)
+                self._post_key(code, True, held)
+            stop.wait(seconds)
+        finally:
+            for code in reversed(codes):
+                with contextlib.suppress(Exception):
+                    self._post_key(code, False, 0)
 
     def press(self, keys: list[int]) -> None:
         codes, flags = mac_keys(list(keys))
@@ -828,12 +1079,15 @@ class MacScreen:
                 with contextlib.suppress(Exception):
                     self._post_key(code, False, 0)
 
-    def scroll(self, x: int, y: int, notches: int) -> None:
+    def scroll(self, x: int, y: int, notches: int, sideways: bool = False) -> None:
         Q = self._Q
         self._move(x, y)
         time.sleep(0.03)
         self._guard(True)
-        ev = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 1, int(notches) * 3)
+        lines = int(notches) * 3
+        # (the second wheel is the sideways one; there, positive goes to the left)
+        ev = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 2, 0, -lines) if sideways else \
+            Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 1, lines)
         self._post(ev)
 
     # -- programs --------------------------------------------------------------------------------

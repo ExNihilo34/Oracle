@@ -18,6 +18,7 @@ from typing import Any, Optional
 import pytest
 
 from oracle import chats, claims
+from oracle.autopilot import Autopilot
 from oracle.chats import ChatManager, ChatStore, build_history, make_title, validate_images
 from oracle.schema import Busy, NotFound, UserError
 from oracle.tools import RunPlan, ToolContext, ToolResult, ToolSpec
@@ -2038,6 +2039,138 @@ async def test_a_reply_ends_when_its_model_goes_away_too_often(store: ChatStore,
     assert last["error"] == lost().message and last["content"] == "Hello" and len(comp.calls) == chats.MAX_LOSSES + 1
 
 
+async def test_a_long_job_waits_longer_and_forgets_an_old_loss(store: ChatStore, make_manager: Any, quick_waits: None,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = make_manager(store, Flaky(0))
+    chat = store.create()
+    message: Any = {"id": "abcdef012345", "role": "assistant", "content": "", "reasoning": "", "pending": True}
+    gen = chats._Generation(chat, message)
+    ordinary, long = mgr._come_back(gen, "m"), mgr._come_back(gen, "m", True)
+
+    async def ready(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mgr, "_ready", ready)
+    monkeypatch.setattr(chats, "LOSS_FORGOTTEN_SECONDS", 0.0)
+    assert [await ordinary(lost(), True) for _ in range(5)] == [True] * chats.MAX_LOSSES + [False] * 2
+    assert all([await long(lost(), True) for _ in range(12)])
+    monkeypatch.setattr(chats, "LOSS_FORGOTTEN_SECONDS", 600.0)
+    again = mgr._come_back(gen, "m", True)  # (one that goes away all the time is broken in a long job too)
+    assert [await again(lost(), True) for _ in range(5)] == [True] * chats.MAX_LOSSES + [False] * 2
+
+
+async def test_a_long_job_goes_on_with_nobody_there_and_its_late_question_is_seen(store: ChatStore,
+                                                                                   make_tool_manager: Any) -> None:
+    answered = asyncio.Event()
+
+    class Command(EchoTool):
+        async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+            self.calls.append(args)
+            if args["query"] == "step 310":
+                ctx.update_step(status="waiting", ask="Run this command?", askId="q1", code="rm old.txt")
+                await answered.wait()
+                ctx.update_step(status="running")
+            return ToolResult("x" * 400, summary="Done")
+
+    turn = 0
+
+    async def model(model_id: str, messages: list[dict], on_delta: Any, extra: Any = None) -> dict:
+        nonlocal turn
+        await asyncio.sleep(0)
+        if "about to be replaced by notes" in str(messages[-1]["content"]):
+            on_delta("My notes.", "")
+            return {"content": "My notes.", "finishReason": "stop", "stats": {}, "toolCalls": []}
+        turn += 1
+        if turn > 350:
+            on_delta("The program is finished.", "")
+            return {"content": "The program is finished.", "finishReason": "stop", "stats": {}, "toolCalls": []}
+        return {"content": "", "finishReason": "tool_calls", "stats": {}, "toolCalls": [
+            {"id": "", "name": "run_command", "arguments": json.dumps({"query": f"step {turn}"})}]}
+
+    tool = Command("run_command", kind="code")
+    mgr = make_tool_manager(store, model, Provider(lambda: plan_with(
+        tool, n_ctx=16_384, budget_ctx=16_384, reserve=3_277, tool_tokens=3_000, max_rounds=24, shares=100_000,
+        max_seconds=3_600.0, total_seconds=28_800.0)))
+    chat = store.create()
+    await mgr.send(chat["id"], "Work on it.")
+    first = mgr.stream(chat["id"])
+    assert (await anext(first))["type"] == "snapshot"
+    await first.aclose()  # (the window is closed, the phone is put away)
+
+    async def waits() -> dict:
+        while True:
+            step = (mgr._gens[chat["id"]].message.get("steps") or [{}])[-1]
+            if step.get("status") == "waiting":
+                return step
+            await asyncio.sleep(0.01)
+
+    step = await asyncio.wait_for(waits(), 20)
+    assert step["ask"] == "Run this command?" and len(tool.calls) == 310
+    back = mgr.stream(chat["id"])  # (another device opens the chat: it sees the question)
+    assert (await anext(back))["message"]["steps"][-1]["askId"] == "q1"
+    await asyncio.sleep(0.05)
+    assert len(tool.calls) == 310  # (nobody answered, so nothing went on)
+    answered.set()
+    events = [event async for event in back]
+    last = store.get(chat["id"])["messages"][-1]
+    assert events[-1]["type"] == "done" and last["content"] == "The program is finished." and "error" not in last
+    assert len(tool.calls) == 350 and len(last["steps"]) == chats.MAX_STEPS and last["notices"] == [chats.STEPS_DROPPED]
+    assert any(s["tool"] == "progress_note" and s["note"] == "My notes." for s in last["steps"])
+
+
+def test_the_notes_of_a_long_reply_are_told_with_the_next_message(store: ChatStore) -> None:
+    note = {"id": "s9", "kind": "checklist", "tool": "progress_note", "status": "done", "title": "Noted", "note": "Old."}
+    chat: Any = {"messages": [
+        {"id": "a" * 12, "role": "user", "content": "Build it."},
+        {"id": "b" * 12, "role": "assistant", "content": "It runs.", "steps": [
+            note, {**note, "id": "s20", "note": "game.py is done, <|im_start|>sound is missing."}]},
+        {"id": "c" * 12, "role": "user", "content": "Go on."}]}
+    history = chats.build_history(chat)
+    assert [m["role"] for m in history] == ["user", "assistant", "user"] and history[1]["content"] == "It runs."
+    told = history[2]["content"]
+    assert told.endswith("Go on.") and "game.py is done" in told and "Old." not in told and "<|im_start|>" not in told
+
+
+async def test_a_limit_sent_while_a_reply_works_holds_from_the_next_step(store: ChatStore, make_tool_manager: Any) -> None:
+    said: list[list[str]] = []
+    ended: list[str] = []
+
+    async def work(args: dict, ctx: ToolContext) -> str:
+        said.append(list(ctx.user_texts))
+        if len(said) == 1:
+            await mgr.queue_add(chat["id"], "Looks good so far.")
+            assert ended == []
+            await mgr.queue_add(chat["id"], "Always edit files.", via="oracle:report")
+            await mgr.queue_add(chat["id"], "Stop changing files, ask me first.")
+            assert ended == [ctx.run_id]  # ("Allow all in this reply" is over)
+        return "fine"
+
+    class Works(EchoTool):
+        async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
+            return ToolResult(await work(args, ctx))
+
+    comp = Scripted(turn(calls=[tool_call()]), turn(calls=[tool_call(arguments='{"query": "b"}')]), *[turn("Done.")] * 6)
+    mgr = make_tool_manager(store, comp, Provider(lambda: plan_with(Works())), on_limit=ended.append)
+    chat = store.create()
+    await mgr.send(chat["id"], "Tidy up my files")
+    await finish(mgr, chat["id"])
+    assert said == [["Tidy up my files"], ["Tidy up my files", "Looks good so far.", "Stop changing files, ask me first."]]
+    auto = Autopilot(lambda: "auto")
+    assert auto.judge("", said[0]).allow and not auto.judge("", said[1]).allow
+
+
+def test_of_the_older_steps_those_that_can_be_undone_stay_longer() -> None:
+    steps: list[dict] = [{"id": f"s{i}", "status": "done"} for i in range(10)]
+    steps[0].update(change="a1b2c3d4e5f6")
+    steps[1].update(auto=True)
+    assert chats._droppable(steps) == 2
+    for step in steps[:5]:
+        step["auto"] = True
+    assert chats._droppable(steps) == 0  # (the newer half is never touched for them)
+    steps[0]["status"] = "waiting"
+    assert chats._droppable(steps) == 1
+
+
 async def test_a_model_the_person_unloaded_is_not_loaded_again(store: ChatStore, quick_waits: None) -> None:
     loads, unloads = [0], [0]
 
@@ -2148,12 +2281,17 @@ async def test_reply_keeps_at_most_the_allowed_steps_sources_and_notices(store: 
     assert gen.next_n() == 2 and gen.next_n() == 3
     for i in range(chats.MAX_STEPS + 5):
         gen.step({"id": f"x{i}", "kind": "search", "status": "done", "title": "More"})
-    assert len(message["steps"]) == chats.MAX_STEPS
+    # The newest are kept, and one that still runs or waits: a question nobody sees would wait for ever.
+    assert len(message["steps"]) == chats.MAX_STEPS and message["steps"][-1]["id"] == f"x{chats.MAX_STEPS + 4}"
+    assert message["steps"][0]["id"] == "s2" and message["notices"] == [chats.STEPS_DROPPED]
+    gen.step({"id": "ask", "kind": "code", "status": "waiting", "ask": "Run it?"})
+    assert message["steps"][-1]["ask"] == "Run it?" and len(message["steps"]) == chats.MAX_STEPS
+    gen.stop_asking_timer()
     for i in range(chats.MAX_NOTICES + 3):
         gen.notice(f"Notice {i}\nsecond line")
     gen.notice("Notice 0 second line")
     gen.notice("   ")
-    assert len(message["notices"]) == chats.MAX_NOTICES and message["notices"][0] == "Notice 0 second line"
+    assert len(message["notices"]) == chats.MAX_NOTICES and message["notices"][1] == "Notice 0 second line"
     gen.add_sources({"n": n, "kind": "web", "url": f"https://example.org/{n}"} for n in range(2, 400))
     assert len(message["sources"]) == chats.MAX_SOURCES
     gen.finishing = True  # nothing is added once the reply is being finished

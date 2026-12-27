@@ -43,6 +43,7 @@ class ToolSpec:
     description: str
     parameters: dict  # JSON Schema: a flat object, at most seven parameters (string / integer / enum only)
     kind: str  # Step.kind: "search" | "page" | "files" | "folder" | "screen" | "chats" | "memory" | "code" | "reminder" ...
+    changes_by_itself: bool = False  # the same call again can bring something new (what a running program printed)
 
     def openai(self) -> dict:
         """The entry for the ``tools`` array of an OpenAI-style chat request."""
@@ -68,6 +69,10 @@ class ToolResult:
     step: dict = field(default_factory=dict)  # extra Step fields ("shot", "typed", "public")
     end_run: str = ""  # non-empty: no more tool calls; becomes a notice
     last: bool = False  # True: no more tool calls after this one (the model then writes its answer)
+    # A look at a program that still runs, and that waited for it (Oracle 3.12): it uses up no step of a long
+    # job. ``moving``: the program printed something new, so the job gets somewhere.
+    waiting: bool = False
+    moving: bool = False
 
 
 @dataclass
@@ -163,6 +168,15 @@ class RunPlan:
     # Oracle 3.8.1: how many times the reply may start over with its limits (max_rounds, per_tool, tool_tokens)
     # while its steps get somewhere: a long job goes on by itself. Old results are shortened for it.
     shares: int = 0
+    # Oracle 3.12, a long job: above 0, ``max_seconds`` is only the longest time without anything new, and
+    # this is the most the whole reply may take (waiting for the person not counted). Notes take the place of
+    # older steps when the context fills up. ``work_seconds``: how long the person asked Oracle to work
+    # (``oracle.worktime``; ``work_until``: until a time of day), with the line that is shown about it.
+    total_seconds: float = 0.0
+    work_seconds: float = 0.0
+    work_until: bool = False
+    work_limit: bool = False  # ``work_seconds`` is the most the person allows, not a time to fill
+    work_detail: str = ""
     per_tool: dict[str, int] = field(default_factory=dict)  # tool name -> calls allowed per reply
     step_max_tokens: int | None = None  # None: min(8192, what is free) per step; screen runs: 2048
     step_extra: dict = field(default_factory=dict)  # sent with every step, e.g. {"presence_penalty": 0}

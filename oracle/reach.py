@@ -39,7 +39,7 @@ import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -68,6 +68,9 @@ WAIT = 25.0  # seconds a long poll stays open
 CALL_TIMEOUT = 20.0  # an ordinary request to the other machine
 JOB_KEEP = 120.0  # a finished job is forgotten after this long
 MAX_JOBS = 64
+# A machine that is being switched off says for a moment that it shares nothing, before it is gone. Only a "no"
+# that lasts this long means that its commands were switched off there (Oracle 3.12).
+COMMANDS_NO_SECONDS = 30.0
 HEARTBEAT = 75.0  # a screen run nobody asked about for this long ends (the other machine went away)
 REMOTE_ARM_SECONDS = screen_mod.ARM_SECONDS
 CHANGE_KEEP_DAYS = wf.KEEP_DAYS
@@ -96,6 +99,13 @@ MSG_SCREEN_OFF = "{name} doesn't let its other machines use its screen."
 MSG_JOB_GONE = "That work isn't running here any more."
 MSG_UNREACHABLE = "Oracle couldn't reach {name}. Tell the user: it may be off, asleep, or Oracle isn't running there."
 STEP_UNREACHABLE = "{name} didn't answer."
+# A command that was handed over, and then no answer: nobody here knows what became of it (Oracle 3.12).
+MSG_UNKNOWN_END = ("The connection to {name} broke after the command was sent. It is NOT known whether it ran, finished or is "
+                   "still running there. Don't run it again: first check on {name}, with a command that only looks, what it "
+                   "did. If {name} doesn't answer, tell the user that the result is unknown.")
+STEP_UNKNOWN_END = "The connection to {name} broke: it isn't known whether this ran or finished"
+MSG_COMMANDS_ENDED = ("{name} stopped this: this computer may not run commands there any more. Part of it may have been done. "
+                      "Tell the user.")
 MSG_BAD = "That request can't be used."
 NOTICE_REMOTE_ENDED = "Screen control of {name} ended: {reason}."
 NOTICE_REMOTE_SKIPPED = "Screen control of {name} wasn't used: {reason}."
@@ -125,7 +135,7 @@ def split_folder_id(folder_id: Any) -> tuple[str, str]:
 def result_out(result: ToolResult) -> dict[str, Any]:
     """A tool's result as it is sent to the machine the chat runs on."""
     out: dict[str, Any] = {"text": result.text, "ok": result.ok}
-    for key in ("invalid", "refused", "acted", "last"):
+    for key in ("invalid", "refused", "acted", "last", "waiting", "moving"):
         if getattr(result, key):
             out[key] = True
     for key in ("summary", "error", "image_note", "short_note", "end_run"):
@@ -161,6 +171,7 @@ def result_in(obj: Any) -> ToolResult:
     return ToolResult(
         text=obj["text"][:RESULT_TEXT], ok=obj.get("ok") is True, invalid=obj.get("invalid") is True,
         refused=obj.get("refused") is True, acted=obj.get("acted") is True, last=obj.get("last") is True,
+        waiting=obj.get("waiting") is True, moving=obj.get("moving") is True,
         summary=_text(obj.get("summary"), 200), error=_text(obj.get("error"), 400),
         image_note=_text(obj.get("image_note"), 2000), short_note=_text(obj.get("short_note"), 200),
         end_run=_text(obj.get("end_run"), 400), images=images, step=step)
@@ -219,6 +230,7 @@ class _Job:
     task: Optional[asyncio.Task] = None
     done_at: float = 0.0
     run: Optional[_Run] = None
+    ended: str = ""  # why this machine stopped it, for the other one
 
     def push(self, event: dict[str, Any]) -> None:
         self.events.append(event)
@@ -253,9 +265,9 @@ class ReachGate:
                  undo: Callable[[str], Awaitable[dict]], screen: Any = None,
                  screen_on: Callable[[], bool] = lambda: False, on_change: Callable[[], None] = lambda: None,
                  name: Callable[[], str] = lambda: "This machine", clock: Callable[[], float] = time.monotonic,
-                 commands_on: Callable[[], bool] = lambda: False,
+                 commands_on: Callable[[str], bool] = lambda machine: False,
                  shell_kit: Optional[Callable[[str], ShellKit]] = None) -> None:
-        self._commands_on = commands_on
+        self._commands_on = commands_on  # (the machine's id) -> may that one run commands here (Oracle 3.12)
         self._shell_kit = shell_kit  # (the machine's id) -> this machine's ShellKit for it (Oracle 3.7)
         self._folders_on = folders_on
         self._folder_list = folder_list
@@ -340,7 +352,7 @@ class ReachGate:
         """What this machine lets the paired machine ``user`` use (``cluster.EngineHooks.reach``):
         the gate's port, that machine's token, the folders and whether the screen may be used."""
         folders_on, screen_on = self._folders_on(), self._screen_on() and self.screen is not None
-        commands_on = self._commands_on() and self._shell_kit is not None
+        commands_on = self._commands_on(user.id) and self._shell_kit is not None
         if not self.port or not (folders_on or screen_on or commands_on):
             return None
         token = self._by_user.get(user.id)
@@ -365,6 +377,24 @@ class ReachGate:
             self._tokens.pop(token, None)
         for run in [r for r in self._runs.values() if r.user == getattr(user, "id", "")]:
             asyncio.ensure_future(self._close_run(run))
+        self.end_commands(gone=getattr(user, "id", ""))
+
+    def end_commands(self, gone: str = "") -> None:
+        """What a machine runs here ends when it may not run commands here any more (or was removed:
+        ``gone``): its commands under way, also one still asked about, and the programs it left running."""
+        if self._shell_kit is None:
+            return
+        for job in list(self._jobs.values()):
+            if job.kind == "commands" and job.task is not None and not job.task.done() and not self._may(job.user, gone):
+                job.ended = MSG_COMMANDS_ENDED.format(name=self._name())
+                job.task.cancel()
+        commands = self._shell_kit("").commands
+        for program in commands.programs():
+            if program.owner and program.running and not self._may(program.owner, gone):
+                asyncio.ensure_future(commands.stop(program.id))
+
+    def _may(self, machine: str, gone: str = "") -> bool:
+        return machine != gone and self._commands_on(machine)
 
     def forget_runs(self) -> None:
         """Sharing the screen was switched off here: every run of another machine's ends."""
@@ -448,7 +478,7 @@ class ReachGate:
             try:
                 result = await work()
             except asyncio.CancelledError:
-                result = ToolResult("Stopped.", ok=False, error="Stopped.")
+                result = ToolResult(job.ended or "Stopped.", ok=False, error="Stopped.")
             except Exception:  # noqa: BLE001 - the model gets a sentence, the log the reason
                 log.exception("A tool run for another machine failed")
                 result = ToolResult("That didn't work on the other computer.", ok=False,
@@ -544,7 +574,7 @@ class ReachGate:
         """Run one of the two terminal tools here. This machine makes the question from the command
         it was sent, and runs exactly that command only after its answer."""
         user, _name = self._who(request)
-        if not self._commands_on() or self._shell_kit is None:
+        if not self._commands_on(user) or self._shell_kit is None:
             raise UserError(MSG_COMMANDS_OFF.format(name=self._name()), 403)
         body = await self._body(request)
         chat, step, run_id = self._ids(body)
@@ -552,7 +582,13 @@ class ReachGate:
         if name not in COMMAND_TOOLS or not isinstance(args, dict):
             raise UserError(MSG_BAD, 400)
         args = {k: v for k, v in args.items() if k not in ("machine", "computer", "host")}  # (never passed on)
-        tool = next(t for t in make_shell_tools(self._shell_kit(user)) if t.spec.name == name)
+        # (Both lists count: this machine's own, and that of the machine whose chat it is, which can't
+        # look into what a command starts here.)
+        kit = self._shell_kit(user)
+        theirs = body.get("listed") if isinstance(body.get("listed"), list) else []
+        words = [w[:100].lower() for w in theirs[:risks.MAX_LISTED] if isinstance(w, str) and len(w) >= 2]
+        kit = replace(kit, listed=tuple(dict.fromkeys([*kit.listed, *words])))
+        tool = next(t for t in make_shell_tools(kit) if t.spec.name == name)
         job = self._new_job(user, "commands", chat, step)
         ctx = self._context(job, run_id, body, from_pc=False)
         self._start(job, lambda: tool.run(args, ctx))
@@ -592,8 +628,12 @@ class ReachGate:
             run.stopped = notice or "it was stopped on that computer"
             run.news.set()
 
+        mixed = body.get("mixed") is True
         session = ctl.session(chat, task=_text(body.get("task"), 2000), stop=stopped, max_actions=actions,
-                              coords="pixels" if body.get("coords") == "pixels" else "grid", remote=name)
+                              coords="pixels" if body.get("coords") == "pixels" else "grid", remote=name, mixed=mixed)
+        done = body.get("actions")
+        if mixed and isinstance(done, int) and not isinstance(done, bool) and 0 <= done < 1_000_000:
+            session.actions = done
         await session.__aenter__()
         run.session = session
         self._runs[run.id] = run
@@ -618,6 +658,9 @@ class ReachGate:
             raise UserError(MSG_BAD, 400)
         if run.busy is not None and not run.busy.done_at:
             raise UserError("The other computer is still carrying out the step before.", 409)
+        run.session.remote_asks_apps = body.get("askApps") is True
+        listed = body.get("listed") if isinstance(body.get("listed"), list) else []
+        run.session.remote_listed = tuple(w[:100] for w in listed[:risks.MAX_LISTED] if isinstance(w, str) and w)
         job = self._new_job(user, "screen", run.session.chat_id, step)
         job.run = run
         run.busy = job
@@ -668,6 +711,7 @@ class ReachGate:
         screen is never left in a run that nobody follows."""
         while True:
             await asyncio.sleep(5.0)
+            self.end_commands()  # (also a program that was just being started as the permission went)
             for run in [r for r in self._runs.values() if self.clock() - r.seen > HEARTBEAT]:
                 log.warning("A screen run for another machine ended: that machine went quiet")
                 await self._close_run(run)
@@ -681,10 +725,11 @@ class ReachGate:
 class ReachError(Exception):
     """A request to the other machine failed; ``message`` is a sentence."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, sent: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
+        self.sent = sent  # it may have reached the other machine, whatever came back
 
 
 class Reach:
@@ -702,6 +747,11 @@ class Reach:
         self._links = links
         self._asks = asks
         self._changes_path = Path(changes_path)
+        # The machines that let this one run commands when they last answered (Oracle 3.12): while one of
+        # them is off, a chat can say so instead of having no tool for it. Kept beside the changes.
+        self._ran_path = self._changes_path.with_name("remote-commands.json")
+        self._ran: Optional[set[str]] = None
+        self._no_since: dict[str, float] = {}  # (machine id) -> since when it says no
         self.shots_dir = Path(shots_dir) if shots_dir is not None else None
         self._on_change = on_change
         self.clock = clock
@@ -726,8 +776,10 @@ class Reach:
 
     def machines(self) -> list[dict[str, Any]]:
         """Every paired machine and what it lets this one use: {"id", "name", "online",
-        "folders": how many, "screen": bool, "screenWhy": why its screen can't be used now}."""
+        "folders": how many, "screen": bool, "screenWhy": why its screen can't be used now, "commands": may
+        this one run commands there now, "commandsAway": it may, but that machine doesn't answer}."""
         out = []
+        known = self._know_commands()
         for link in sorted(self._links(), key=lambda x: x.helper.name.lower()):
             ok = bool(link.reaches())
             offer = link.reach if ok and isinstance(link.reach, dict) else {}
@@ -735,8 +787,36 @@ class Reach:
             out.append({"id": link.helper.id, "name": link.helper.name, "online": bool(link.online),
                         "shares": ok, "folders": len(offer.get("folders") or []),
                         "screen": screen.get("on") is True, "screenWhy": str(screen.get("why") or ""),
-                        "commands": offer.get("commands") is True})
+                        "commands": offer.get("commands") is True,
+                        "commandsAway": link.helper.id in known and not link.online and bool(link.helper.enabled)})
         return out
+
+    def _know_commands(self) -> set[str]:
+        """The ids of the machines that let this one run commands, as each last said."""
+        if self._ran is None:
+            try:
+                raw = json.loads(self._ran_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            self._ran = {m for m in raw if isinstance(m, str)} if isinstance(raw, list) else set()
+        now = set(self._ran)  # (one that isn't linked yet, as while Oracle starts, is not forgotten)
+        for link in self._links():
+            if link.online:
+                may = bool(link.reaches()) and isinstance(link.reach, dict) and link.reach.get("commands") is True
+                if may:
+                    now.add(link.helper.id)
+                    self._no_since.pop(link.helper.id, None)
+                elif self.clock() - self._no_since.setdefault(link.helper.id, self.clock()) >= COMMANDS_NO_SECONDS:
+                    now.discard(link.helper.id)
+            else:
+                self._no_since.pop(link.helper.id, None)
+        if now != self._ran:
+            self._ran = now
+            try:
+                self._ran_path.write_text(json.dumps(sorted(now)), encoding="utf-8")
+            except OSError:
+                log.debug("noting which machines run commands failed", exc_info=True)
+        return now
 
     def version(self) -> str:
         """Changes when the folders the other machines offer change (Status.workFolders.version)."""
@@ -804,11 +884,13 @@ class Reach:
                     obj = None
                 if resp.status >= 400 or not isinstance(obj, dict):
                     message = obj.get("error") if isinstance(obj, dict) and isinstance(obj.get("error"), str) else ""
-                    raise ReachError(" ".join(message.split())[:300] or MSG_UNREACHABLE.format(name=name), resp.status)
+                    raise ReachError(" ".join(message.split())[:300] or MSG_UNREACHABLE.format(name=name), resp.status,
+                                     sent=resp.status >= 500 or resp.status < 400)
                 return obj
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             link.poke()
-            raise ReachError(MSG_UNREACHABLE.format(name=name)) from exc
+            raise ReachError(MSG_UNREACHABLE.format(name=name),
+                             sent=not isinstance(exc, aiohttp.ClientConnectorError)) from exc
 
     async def _follow(self, link: Any, job: str, ctx: ToolContext, *, screen: bool, tool: str = "",
                       args: Optional[dict] = None) -> ToolResult:
@@ -853,11 +935,11 @@ class Reach:
 
     async def _ask(self, link: Any, job: str, fields: dict[str, Any], ctx: ToolContext, *, screen: bool,
                    tool: str = "", args: Optional[dict] = None) -> None:
-        """A question of the other machine's, asked in the chat here. "Allow all in this reply" for
-        a folder holds on both machines; a question about the screen or a command has no "allow
-        all". The mode the person chose on this machine may answer in their place, only this one
-        question; what is risky about it, the other machine says (it knows the file, the script or
-        the window)."""
+        """A question of the other machine's, asked in the chat here. "Allow all in this reply" for a
+        folder is kept here only (it ends when the person writes "ask me first"); a question about the
+        screen or a command has no "allow all". The mode the person chose on this machine may answer in
+        their place, only this one question; what is risky about it, the other machine says (it knows
+        the file, the script or the window)."""
         ask_id, said = fields["askId"], fields.get("risk", "")
         fields = {key: value for key, value in fields.items() if key != "risk"}
         verdict = None
@@ -866,7 +948,7 @@ class Reach:
             verdict = self.auto.judge(risk, ctx.user_texts)
         screen = screen or tool in COMMAND_TOOLS  # (asked each time: no "allow all")
         if not screen and self._asks.allowed_all(ctx.run_id):
-            answer = "allow-all"
+            answer = "allow"
         elif verdict is not None and verdict.allow:
             kept = {key: fields[key] for key in ("diff", "detail", "code") if key in fields}
             ctx.update_step(status="running", auto=True, **kept)
@@ -881,8 +963,6 @@ class Reach:
                 answer = await self._asks.ask(ctx.chat_id, ctx.step_id or "", ctx.run_id, once=screen, ask_id=ask_id)
             finally:
                 ctx.update_step(status="running")
-            if answer == "allow" and not screen and self._asks.allowed_all(ctx.run_id):
-                answer = "allow-all"
         with contextlib.suppress(ReachError):
             await self._call(link, "POST", f"/jobs/{job}/answer", {"askId": ask_id, "answer": answer})
 
@@ -941,18 +1021,30 @@ class Reach:
     def command_machines(self, own: str = "") -> tuple[dict[str, str], list[str]]:
         """({name: id} of the machines that let this one run commands now, the names of those that
         don't). ``own``: this machine's name, which no other may take."""
-        taken, yes, no = {own.lower()}, {}, []
+        named = self._named(own)
+        return ({name: m["id"] for name, m in named if m["commands"]}, [name for name, m in named if not m["commands"]])
+
+    def commands_away(self, own: str = "") -> dict[str, str]:
+        """{name: id} of the machines that let this one run commands but don't answer now."""
+        return {name: m["id"] for name, m in self._named(own) if m["commandsAway"]}
+
+    def shells(self, own: str = "") -> dict[str, str]:
+        """{name: the shell its commands run in} of the machines whose system is known."""
+        systems = {link.helper.id: str(getattr(link.helper, "os", "") or "").lower() for link in self._links()}
+        return {name: "PowerShell" if systems[m["id"]].startswith("win") else "zsh" if systems[m["id"]].startswith("mac") else "bash"
+                for name, m in self._named(own) if systems.get(m["id"])}
+
+    def _named(self, own: str) -> list[tuple[str, dict[str, Any]]]:
+        """Every paired machine with the one name it has here: no two are called the same."""
+        taken, out = {own.lower()}, []
         for m in self.machines():
             name = clean_name(m["name"], 60) or "Another machine"
             base, n = name, 2
             while name.lower() in taken:
                 name, n = f"{base} {n}", n + 1
             taken.add(name.lower())
-            if m["commands"]:
-                yes[name] = m["id"]
-            else:
-                no.append(name)
-        return yes, no
+            out.append((name, m))
+        return out
 
     async def run_command_tool(self, machine: str, tool: str, args: dict, ctx: ToolContext) -> ToolResult:
         """``ShellKit.remote``: one of the terminal tools, run by the other machine."""
@@ -968,15 +1060,21 @@ class Reach:
                           and f["name"].lower() == first.lower()), "")
             if there:
                 args = {**args, "folder": there + slash + rest}
+        does = tool != "running_programs" or bool(args.get("stop"))  # (looking twice does no harm)
+        handed = False
         try:
             started = await self._call(link, "POST", "/commands/run", {
                 "tool": tool, "args": args, "chat": ctx.chat_id, "step": ctx.step_id or "", "run": ctx.run_id,
-                "budget": ctx.budget_chars, "more": ctx.more_room})
+                "budget": ctx.budget_chars, "more": ctx.more_room,
+                "listed": list(self.auto.listed) if self.auto is not None else []})
+            handed = True
             job = started.get("job")
             if not (isinstance(job, str) and _JOB_RE.match(job)):
                 raise ReachError(MSG_UNREACHABLE.format(name=name))
             return await self._follow(link, job, ctx, screen=False, tool=tool, args=args)
         except ReachError as exc:
+            if does and (handed or exc.sent):
+                return ToolResult(MSG_UNKNOWN_END.format(name=name), ok=False, error=STEP_UNKNOWN_END.format(name=name))
             return ToolResult(exc.message, ok=False, error=exc.message if exc.status else
                               STEP_UNREACHABLE.format(name=name))
 
@@ -1101,9 +1199,18 @@ class Reach:
         return clean_name(link.helper.name, 60) if link is not None else ""
 
     def session(self, chat_id: str, machine_id: str, *, task: str, stop: Callable[[str], None], max_actions: int,
-                coords: str) -> RemoteScreenSession:
+                coords: str, mixed: bool = False) -> RemoteScreenSession:
         return RemoteScreenSession(self, chat_id, machine_id, task=task, stop=stop, max_actions=max_actions,
-                                   coords=coords)
+                                   coords=coords, mixed=mixed)
+
+    def screen_problem(self, machine: Mapping[str, Any]) -> str:
+        """"" when that machine's screen (one of ``machines()``) can be used now, else why not, as a clause."""
+        if not machine["online"]:
+            return "it doesn't answer right now"
+        if not machine["screen"]:
+            return ("on that computer, “Use this screen” is off (Settings → Machines → “Let my other machines work on "
+                    "this one”)")
+        return machine["screenWhy"]
 
     def tool(self, coords: str = "grid", *, image_role: str = screen_mod.IMAGE_ROLE) -> RemoteComputerTool:
         return RemoteComputerTool(self, coords=coords, image_role=image_role)
@@ -1137,7 +1244,7 @@ class RemoteScreenSession:
     keys answer and stop); leaving ends it, whatever happened here."""
 
     def __init__(self, reach: Reach, chat_id: str, machine_id: str, *, task: str, stop: Callable[[str], None],
-                 max_actions: int, coords: str) -> None:
+                 max_actions: int, coords: str, mixed: bool = False) -> None:
         self.reach = reach
         self.chat_id = chat_id
         self.machine_id = machine_id
@@ -1146,10 +1253,12 @@ class RemoteScreenSession:
         self.max_actions = max_actions
         self.coords = coords
         self.name = reach.machine_name(machine_id) or "the other machine"
+        self.mixed = mixed
+        self.actions = 0
         self.remote_id = ""
         self.ended = ""  # why the run over there is over ("" while it runs)
         self._watch: Optional[asyncio.Task] = None
-        self._n = 0
+        self.pictures = 0
 
     async def __aenter__(self) -> RemoteScreenSession:
         link = self.reach._link(self.machine_id)
@@ -1160,7 +1269,8 @@ class RemoteScreenSession:
                             409)
         try:
             got = await self.reach._call(link, "POST", "/screen/open", {
-                "chat": self.chat_id, "task": self.task[:2000], "maxActions": self.max_actions, "coords": self.coords})
+                "chat": self.chat_id, "task": self.task[:2000], "maxActions": self.max_actions, "coords": self.coords,
+                "mixed": self.mixed, "actions": self.actions})
         except ReachError as exc:
             raise UserError(NOTICE_REMOTE_SKIPPED.format(name=self.name, reason=exc.message.rstrip(".")),
                             exc.status or 502) from exc
@@ -1219,6 +1329,14 @@ class RemoteScreenSession:
                 self.request_stop("it was stopped on that computer")
                 return
 
+    def _asking(self, ctx: ToolContext) -> dict[str, Any]:
+        """How the other machine asks: once for each program or before each action, and what is on the
+        person's own list here (asked about every time)."""
+        auto = self.reach.auto
+        if not self.mixed or auto is None:
+            return {}
+        return {"askApps": screen_mod.asks_apps(auto, ctx.user_texts), "listed": list(auto.listed)}
+
     async def step(self, args: dict, ctx: ToolContext, *, image_role: str) -> ToolResult:
         link = self.reach._link(self.machine_id)
         if link is None or self.ended:
@@ -1228,7 +1346,7 @@ class RemoteScreenSession:
         try:
             started = await self.reach._call(link, "POST", "/screen/step", {
                 "session": self.remote_id, "args": args, "step": ctx.step_id or "", "run": ctx.run_id,
-                "budget": ctx.budget_chars, "imageRole": image_role})
+                "budget": ctx.budget_chars, "imageRole": image_role, **self._asking(ctx)})
             job = started.get("job")
             if not (isinstance(job, str) and _JOB_RE.match(job)):
                 raise ReachError(MSG_UNREACHABLE.format(name=self.name))
@@ -1238,12 +1356,13 @@ class RemoteScreenSession:
                               end_run=NOTICE_REMOTE_ENDED.format(name=self.name, reason=f"{self.name} didn't answer"))
         if result.end_run:
             result.end_run = NOTICE_REMOTE_ENDED.format(name=self.name, reason="it ended on that computer")
+        self.actions += result.acted
         result.step.pop("shot", None)
         if result.images:
-            self._n += 1
-            await asyncio.to_thread(self.reach.save_shot, self.chat_id, ctx.run_id, self._n, result.images[0])
+            self.pictures += 1
+            await asyncio.to_thread(self.reach.save_shot, self.chat_id, ctx.run_id, self.pictures, result.images[0])
             if self.reach.shots_dir is not None and _RUN_RE.match(ctx.run_id):
-                result.step["shot"] = f"{ctx.run_id}/{self._n}"
+                result.step["shot"] = f"{ctx.run_id}/{self.pictures}"
         result.step["remote"] = self.name
         return result
 

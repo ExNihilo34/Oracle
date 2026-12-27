@@ -15,6 +15,10 @@ enum StepMerge {
     ]
     /// A screen step waiting for the person at the PC.
     static let screenWaiting = "Waiting for your answer on the bar at the bottom of the screen."
+    /// The same when it can also be answered here (Oracle 3.12), under the question.
+    static let screenWaitingHere = "Answer here, or on the bar at the bottom of that computer’s screen."
+    static let screenAnswers: [(answer: String, label: String)] = [("allow", "Allow"), ("deny", "Skip")]
+    static let screenPauseAnswers: [(answer: String, label: String)] = [("allow", "Continue"), ("deny", "Stop")]
     /// A folder step waiting for the person (Oracle 2.4): the buttons are on the step.
     static let folderWaiting = "Waiting for your OK…"
     /// The answers to a folder step that asks, as the PC takes them, with their buttons' words.
@@ -43,7 +47,8 @@ enum StepMerge {
 
     /// The buttons of a step that asks on the step itself.
     static func answers(for step: ToolStep) -> [(answer: String, label: String)] {
-        step.kind == "code" ? codeAnswers : step.askOnce ? onceAnswers : folderAnswers
+        if step.kind == "screen" { return step.askKind == "pause" ? screenPauseAnswers : screenAnswers }
+        return step.kind == "code" ? codeAnswers : step.askOnce ? onceAnswers : folderAnswers
     }
 
     // MARK: Merging stream events
@@ -63,6 +68,27 @@ enum StepMerge {
             list.append(step)
         }
         return list
+    }
+
+    /// The PC keeps this many steps of a reply (oracle/schema.py, MAX_STEPS).
+    static let keptOnPC = 300
+
+    /// The PC's copy of a reply's steps, with the earlier ones this screen still has. The PC keeps only
+    /// the newest of a very long reply; what is being read must not go when that copy arrives.
+    static func keepingEarlier(_ have: [ToolStep], with fresh: [ToolStep]) -> [ToolStep] {
+        guard fresh.count >= keptOnPC else { return fresh }
+        let news = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let known = Set(have.map(\.id))
+        guard have.contains(where: { news[$0.id] == nil }) else { return fresh }
+        return have.map { news[$0.id] ?? $0 } + fresh.filter { !known.contains($0.id) }
+    }
+
+    /// The same for a whole message (nil: this screen doesn't have it).
+    static func keepingEarlier(_ have: ChatMessage?, with fresh: ChatMessage) -> ChatMessage {
+        guard let have, have.id == fresh.id else { return fresh }
+        var message = fresh
+        message.steps = keepingEarlier(have.steps, with: fresh.steps)
+        return message
     }
 
     /// A `step` event's sources put into a reply's: one whose number is there already replaces it,
@@ -117,30 +143,54 @@ enum StepMerge {
     /// counts), with the steps in between: one timeline in the order things happened. Passages
     /// that are only white space are left out.
     static func timeline(reasoning: String, steps: [ToolStep]) -> [TimelineItem] {
-        let scalars = Array(reasoning.unicodeScalars)
+        let scalars = reasoning.unicodeScalars
         var items: [TimelineItem] = []
-        var from = 0
+        var used: Set<String> = []
+        var from = scalars.startIndex
+        var passed = 0  // (the scalars before `from`)
 
-        func think(upTo end: Int) {
-            let stop = max(from, min(scalars.count, end))
+        /// The thinking up to `end` (nil: all that is left). It walks on from where it stood, so a
+        /// long reply's thinking is gone through once, not copied, at every letter that arrives.
+        func think(upTo end: Int?) {
+            var stop = scalars.endIndex
+            if let end {
+                guard end > passed else { return }
+                stop = scalars.index(from, offsetBy: end - passed, limitedBy: scalars.endIndex) ?? scalars.endIndex
+            }
             if stop > from {
-                var view = String.UnicodeScalarView()
-                view.append(contentsOf: scalars[from..<stop])
-                let text = String(view)
+                let text = String(scalars[from..<stop])
                 if text.contains(where: { !$0.isWhitespace }) {
-                    items.append(TimelineItem(id: "t\(from)", kind: .thinking(text)))
+                    items.append(TimelineItem(id: "t\(passed)", kind: .thinking(text)))
                 }
             }
-            from = max(from, stop)
+            from = stop
+            passed = max(passed, end ?? passed)
         }
 
         for (index, step) in steps.enumerated() {
-            let at = step.at.map { max(from, min(scalars.count, $0)) } ?? from
-            think(upTo: at)
-            items.append(TimelineItem(id: "s\(index)-\(step.id)", kind: .step(step)))
+            if let at = step.at { think(upTo: at) }
+            // (the step's own id, not its place: what is open under it stays open when the list changes)
+            let id = used.insert(step.id).inserted ? "s-\(step.id)" : "s\(index)-\(step.id)"
+            items.append(TimelineItem(id: id, kind: .step(step)))
         }
-        think(upTo: scalars.count)
+        think(upTo: nil)
         return items
+    }
+
+    /// Some entries of the opened work row that follow each other, drawn together.
+    struct TimelineGroup: Identifiable {
+        let id: Int
+        let items: ArraySlice<TimelineItem>
+    }
+
+    static let groupSize = 20
+
+    /// The opened work row in groups of 20, each drawn when it comes into view. An entry never changes
+    /// its group while a reply grows, so the text being read stays where it is.
+    static func groups(_ items: [TimelineItem]) -> [TimelineGroup] {
+        stride(from: 0, to: items.count, by: groupSize).map { start in
+            TimelineGroup(id: start, items: items[start..<min(start + groupSize, items.count)])
+        }
     }
 
     // MARK: Labels
@@ -348,8 +398,9 @@ enum CodePieces {
     static let maxLines = 80
     static let maxCharacters = 4_000
     /// Up to here every piece is laid out at once. A lazy stack guesses its height, and a jump to the end
-    /// then shows an empty box; only an enormous text is worth that.
+    /// then shows an empty box; so of an enormous text the last pieces are always laid out.
     static let maxAtOnce = 100
+    static let lastAtOnce = 10
 
     static func of(_ text: String) -> [String] {
         var pieces: [String] = []

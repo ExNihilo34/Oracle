@@ -7,13 +7,15 @@ from __future__ import annotations
 import ctypes
 import math
 import struct
+import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from oracle import screen, winscreen
+from oracle import screen, uia, winscreen
 from oracle.screen import BarView
 from oracle.winscreen import (
     INPUT,
@@ -167,7 +169,7 @@ def test_button_inputs():
     assert len(button_inputs("left", 2)) == 2
     (right,) = button_inputs("right", 1)
     assert [e.mi.dwFlags for e in right] == [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP]
-    assert len(button_inputs("left", 9)) == 2 and len(button_inputs("left", 0)) == 1
+    assert len(button_inputs("left", 9)) == 3 and len(button_inputs("left", 0)) == 1
 
 
 def test_wheel_inputs():
@@ -287,6 +289,7 @@ def test_a_new_run_never_starts_a_second_bar_thread(monkeypatch):
     monkeypatch.setattr(winscreen, "_STOP_EXIT_SECONDS", 0.01)
     monkeypatch.setattr(winscreen, "UI_START_SECONDS", 0.05)
     ws = winscreen.WinScreen()
+    monkeypatch.setattr(ws, "_send", lambda *a, **k: None)  # (on Windows it would let go of the person's own keys)
     release = threading.Event()
     stuck = threading.Thread(target=release.wait, daemon=True)
     stuck.start()
@@ -347,3 +350,168 @@ def test_a_typed_text_of_200_characters_is_shown_whole():
     assert not lines[-1].endswith("…")
     image, _ = render_bar(view, now=0)
     assert image.height > 120
+
+
+# ---------------------------------------------------------------------------
+# The address bar (Oracle 3.12)
+# ---------------------------------------------------------------------------
+
+
+class Node:
+    def __init__(self, kind=0, cls="", value=None, ident="", kids=()):
+        self.props = {uia._P_TYPE: kind, uia._P_CLASS: cls, uia._P_VALUE: value, uia._P_AUTOMATION_ID: ident}
+        self.kids = kids
+
+    def prop(self, which):
+        return self.props[which]
+
+    def children(self):
+        return iter(self.kids)
+
+
+def test_a_browser_window_is_read_whole_or_not_at_all():
+    inside = Node(uia._EDIT, "OmniboxViewViews", "false.example")
+    page = Node(uia._DOCUMENT, value="https://example.org/", kids=[inside])
+    broker = Node(0, uia._PAGE_CLASS, kids=[Node(uia._DOCUMENT, value="https://robinhood.com/")])
+    find = uia.find_address
+
+    def bar(text, cls="OmniboxViewViews"):
+        return Node(uia._TOOLBAR, kids=[Node(uia._EDIT, cls, text)])
+
+    assert find(Node(kids=[bar("example.org"), page])) == "example.org\nhttps://example.org/"
+    assert find(Node(kids=[bar("weather"), broker])) == "https://robinhood.com/\nweather"  # (words left in the bar)
+    assert find(Node(kids=[page, broker])) == "https://example.org/\nhttps://robinhood.com/"  # (two pages side by side)
+    assert find(Node(kids=[bar("example.org")])) is None and find(Node(kids=[bar("find", "Search")])) is None  # (no page)
+    assert find(Node(kids=[page, Node(uia._DOCUMENT)])) is None and find(Node(kids=[page, Node(0, uia._PAGE_CLASS)])) is None
+    fox = Node(uia._TOOLBAR, kids=[Node(kids=[Node(uia._COMBO, "", "kraken.com", "urlbar-input")])])
+    assert find(Node(kids=[page, fox])) == "https://example.org/\nkraken.com"
+    ticks = iter(range(100))
+    assert find(Node(kids=[page, Node(kids=[bar("x")])]), clock=lambda: next(ticks)) is None  # (it took too long)
+    assert find(Node(kids=[page, *[Node(1)] * 2_000])) is None
+
+
+def test_the_empty_frames_of_edge_and_chrome_are_passed_over():
+    """As they were on a real PC (December 2026): documents of the browser's own, without an address, around the page."""
+    def view(cls, *kids):
+        return Node(uia._DOCUMENT, cls, "", "view_1058", kids)
+
+    def page(address, cls=""):
+        return Node(50033, uia._PAGE_CLASS, "", "716", [Node(uia._DOCUMENT, cls, address, "RootWebArea")])
+
+    find = uia.find_address
+    two = Node(50033, uia._PAGE_CLASS, kids=[*page("https://example.org/").kids, *page("https://robinhood.com/").kids])
+    assert find(Node(kids=[two])) == "https://example.org/\nhttps://robinhood.com/"
+    assert find(Node(kids=[Node(50033, uia._PAGE_CLASS, kids=[*page("https://example.org/").kids, *page("").kids])])) is None
+    around = [view("WebView"), view("ContentsWebView"), view("NewTabFooterWebView"), view("HubWebView")]
+    assert find(Node(kids=[*around, page("https://example.org/")])) == "https://example.org/"
+    assert find(Node(kids=[page("https://example.org/"), view("WebView", page("https://robinhood.com/"))])) == \
+        "https://example.org/\nhttps://robinhood.com/"
+    assert find(Node(kids=around)) is None  # (no page at all)
+    assert find(Node(kids=[*around, page("")])) is None  # (one that doesn't tell yet)
+    assert find(Node(kids=[page("https://example.org/"), page("", "own-class")])) is None
+    assert find(Node(kids=[page("https://example.org/"), Node(uia._DOCUMENT, "own-class", "", "RootWebArea")])) is None
+
+
+def test_the_frame_that_is_used():
+    frame, page = Node(uia._DOCUMENT, value="https://robinhood.com/"), Node(uia._DOCUMENT, value="https://example.org/")
+    button = Node(uia._BUTTON)
+    around = {button: frame, frame: page, page: None}
+    assert uia.pages_around(button, around.get) == {"https://robinhood.com/", "https://example.org/"}
+    assert uia.pages_around(None, around.get) is None
+    deep = [Node(1) for _ in range(120)]
+    chain = {**dict(zip(deep, [*deep[1:], frame], strict=True)), **around}
+    assert uia.pages_around(deep[0], chain.get) == {"https://robinhood.com/", "https://example.org/"}
+    assert uia.pages_around(button, lambda e: e) is None  # (no end to it)
+    silent, view = Node(uia._DOCUMENT, value=""), Node(uia._DOCUMENT, "WebView", "")
+    around = {button: silent, silent: page, page: view, view: None}
+    assert uia.pages_around(button, around.get) is None  # (the frame that would get the click doesn't tell)
+    assert uia.pages_around(page, around.get) == {"https://example.org/"}
+
+
+def test_what_is_under_the_pointer(tmp_path):
+    item = Node(uia._LIST_ITEM)
+    item.props[uia._P_NAME] = "notes"
+    around = {1: Node(1), 2: item}
+    text = Node(0)
+    parents = {text: around[1], around[1]: item, item: None}
+    assert uia.find_thing(text, frozenset({uia._LIST_ITEM}), parents.get) == (uia._LIST_ITEM, "notes")
+    assert uia.find_thing(text, frozenset({uia._BUTTON}), parents.get) is None
+    for name in ("notes.txt", "Notes.exe", "other.txt"):
+        (tmp_path / name).write_text("")
+    assert len(uia.files_called("notes", [tmp_path])) == 2 and len(uia.files_called("notes.txt", [tmp_path])) == 1
+    assert uia.files_called("notes", [tmp_path, tmp_path / "gone"]) == ()  # (one that can't be read: it can't be told)
+
+
+def test_a_button_of_the_taskbar():
+    apps, all_ = {"Notepad": "n.exe", "Notepad++": "npp.exe"}, ("n.exe", "npp.exe")
+    button, thing = winscreen.taskbar_thing, screen.Thing
+    assert button("Notepad pinned", apps) == thing("Notepad", ("n.exe",), installed=all_)
+    for name in ("Notepad - 2 running windows", "Notepad - 1 running window pinned", "Notepad pinned - 1 running window"):
+        assert button(name, apps) == thing("Notepad", ("n.exe",), installed=all_, switches=True)
+    assert button("Notepad pinned", apps, ["pins/Notepad.lnk", "pins/Other.lnk"]).paths == ("n.exe", "pins/Notepad.lnk")
+    assert button("Start", apps) == thing("Start", installed=all_)
+
+
+def test_no_address_away_from_windows_or_for_no_window():
+    assert uia.browser_address(0) is None
+    if sys.platform != "win32":
+        assert uia.browser_address(5) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_the_walk_through_a_real_window():
+    from ctypes import wintypes
+
+    get = ctypes.WinDLL("user32").GetDesktopWindow
+    get.restype = wintypes.HWND
+    automation = uia._Automation()
+    timeout = ctypes.c_uint32()
+    assert automation.patient or automation.call(automation._p, uia._GET_TIMEOUT, ctypes.c_int32,
+                                                 (ctypes.c_void_p, ctypes.addressof(timeout))) == 0 and timeout.value == 1_000
+    window = automation.window(get())
+    assert window is not None and isinstance(window.prop(uia._P_TYPE), int) and isinstance(window.prop(uia._P_CLASS), str)
+    assert next(iter(window.children()), None) is not None
+    assert isinstance(uia.open_folders(1), tuple) and uia.thing_name(-30000, -30000) is None
+    shell = automation.make(uia._SHELL_WINDOWS, uia._IDISPATCH, 4)
+    assert isinstance(shell.get("Count"), int) and shell.get("NoSuchName") is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_reading_still_works_in_the_next_reply_s_thread():
+    """Every run has a new worker thread; what UI Automation needs was made on the first one, which is gone."""
+    code = ("import threading, time\n"
+            "from oracle import uia\n"
+            "out = []\n"
+            "def work():\n"
+            "    window = uia._ready().window(__import__('ctypes').windll.user32.GetDesktopWindow())\n"
+            "    out.append(isinstance(window.prop(uia._P_TYPE), int))\n"
+            "    out.append(uia._ready().make(uia._SHELL_WINDOWS, uia._IDISPATCH, 4) is not None)\n"
+            "for _ in range(3):\n"
+            "    t = threading.Thread(target=work); t.start(); t.join(); time.sleep(0.3)\n"
+            "assert out == [True] * 6, out\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_desk_test_acts_only_in_its_own_windows(monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    try:
+        import screen_desk_test as desk
+    finally:
+        sys.path.pop(0)
+    sent = []
+    for name in ("click", "drag", "scroll", "type_text", "press", "hold"):
+        monkeypatch.setattr(winscreen.WinScreen, name, lambda self, *a, _n=name, **k: sent.append(_n))
+    ws = desk.DeskScreen()
+    ws.mine = {7}
+    monkeypatch.setattr(desk.DeskScreen, "window_at", lambda self, x, y: screen.WindowInfo(7 if x < 100 else 8))
+    monkeypatch.setattr(desk.DeskScreen, "foreground", lambda self: screen.WindowInfo(8))
+    ws.click(5, 5, "left", 1)
+    for wrong in (lambda: ws.click(200, 5, "left", 1), lambda: ws.drag(5, 5, 200, 5), lambda: ws.scroll(200, 5, 1),
+                  lambda: ws.type_text("a", None), lambda: ws.press([13]), lambda: ws.hold([13], 1.0, None)):
+        with pytest.raises(desk.Refused):
+            wrong()
+    assert sent == ["click"]
+    if sys.platform != "win32":
+        assert desk.main([]) == 0

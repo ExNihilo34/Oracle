@@ -48,6 +48,10 @@ Since 3.10 the page is Oracle for Windows again. The native Windows app (`deskto
    `tests/test_commands.py`, `test_a_command_is_read_and_allowed_on_windows`. It also carries on by itself:
    a model that went away is waited for and asked again, and a long job goes past the step limit. Tests:
    `test_a_reply_goes_on_by_itself_when_its_model_went_away`, `test_a_long_job_goes_on_past_its_share_of_steps`.
+   Since 3.12 one reply can work for hours, also past a full context and with nobody there, and "work on it
+   for two hours" is taken at its word (`oracle/worktime.py`, `RunPlan.total_seconds`). Tests:
+   `test_oracle_works_for_two_hours_in_one_reply`,
+   `test_the_clock_of_a_long_job_stands_still_while_it_waits_for_the_person`.
 8. **Talking with Oracle.** Speaking instead of typing (the words go into the message box and wait there), a
    spoken conversation (a pause sends it, the answer is spoken while it is still being written, talking or a
    click interrupts it) and Read aloud, with Oracle's own voice, all on the person's own machine. The owner

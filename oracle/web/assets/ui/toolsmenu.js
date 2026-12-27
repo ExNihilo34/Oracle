@@ -144,6 +144,18 @@ export function toolRow({ id, iconName, label, help, checked, blocked, onToggle,
   return out;
 }
 
+/** A line of the menu for a tool that needs no switch in a chat: what to do, or why it can't be used. */
+export function toolInfo({ id, iconName, label, help, blocked, onLink }) {
+  const why = blocked ? h('span', { class: 'tool-help', id: `tool-why-${id}` }, blocked.text) : null;
+  if (blocked?.link === 'model' && onLink) {
+    const link = h('button', { type: 'button', class: 'link-btn', 'data-menu-item': '', 'data-focus-key': `tool-${id}-link` }, 'Choose a model');
+    link.addEventListener('click', () => onLink(blocked.link));
+    why.append(' ', link);
+  }
+  return [h('div', { class: `tool-info${blocked ? ' is-off' : ''}`, role: 'note', 'data-focus-key': `tool-${id}` },
+    icon(iconName, 18), h('span', { class: 'tool-text' }, h('span', { class: 'tool-label' }, label), why || h('span', { class: 'tool-help' }, help)))];
+}
+
 /**
  * Open the menu above the "+" button. onPictures(): choose pictures; openModelPicker(anchor):
  * the model picker (from "Choose a model").

@@ -691,10 +691,11 @@ def test_taskbar_colour_is_checked_again_in_the_background(fake_pystray, callbac
     probe.light = False
     wait_for(lambda: shown(icon) == DARK_PX)
     stop_tray(t, th)
+    # The watcher ends with the tray (a check that had already begun may still finish).
+    wait_for(lambda: not [x for x in threading.enumerate() if x.name == "oracle-tray-theme"])
     calls = probe.calls
     time.sleep(0.1)
-    assert probe.calls == calls  # the watcher ends with the tray
-    assert not [x for x in threading.enumerate() if x.name == "oracle-tray-theme"]
+    assert probe.calls == calls
 
 
 def test_a_broken_probe_means_a_dark_taskbar(fake_pystray, callbacks, icon_files):

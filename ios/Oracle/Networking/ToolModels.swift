@@ -46,10 +46,14 @@ struct ToolStep: Decodable, Equatable, Identifiable {
     var askOnce = false
     /// The waiting question's own name (Oracle 2.6); sent back with the answer.
     var askId = ""
+    /// What a waiting screen step with an `askId` asks: "pause" (go on?), else whether it may act (Oracle 3.12).
+    var askKind = ""
     /// Oracle's Auto mode allowed this one: nobody was asked (Oracle 3.7).
     var auto = false
     /// Why Auto left the waiting question to the person.
     var autoWhy = ""
+    /// What a long reply wrote down before its older steps made room (Oracle 3.12).
+    var note = ""
 
     init(id: String, kind: String = "", status: String = "done", title: String = "", detail: String = "",
          result: String = "", error: String = "", at: Int? = nil, stage: String = "", seat: Int? = nil) {
@@ -67,7 +71,7 @@ struct ToolStep: Decodable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, tool, status, title, detail, result, error, ms, at, ask, acted, stage, seat, diff, change, undone
-        case code, output, problem, askOnce, askId, auto, autoWhy
+        case code, output, problem, askOnce, askId, askKind, auto, autoWhy, note
     }
 
     init(from decoder: Decoder) throws {
@@ -98,8 +102,10 @@ struct ToolStep: Decodable, Equatable, Identifiable {
         problem = c.value(.problem, default: "")
         askOnce = c.value(.askOnce, default: false)
         askId = c.value(.askId, default: "")
+        askKind = c.value(.askKind, default: "")
         auto = c.value(.auto, default: false)
         autoWhy = c.value(.autoWhy, default: "")
+        note = c.value(.note, default: "")
     }
 
     /// The status as it is drawn: an unknown one counts as finished.
@@ -110,8 +116,11 @@ struct ToolStep: Decodable, Equatable, Identifiable {
 
     var failed: Bool { status == "error" || status == "refused" }
 
-    /// A step that asks with buttons on the step itself: a change in a folder, a program to run.
-    var asksOnStep: Bool { kind == "folder" || kind == "code" }
+    /// A step that asks with buttons on the step itself: a change in a folder, a program to run, or the use
+    /// of a computer's screen, which names its question when the person isn't at that computer.
+    var asksOnStep: Bool { kind == "folder" || kind == "code" || asksAboutScreen }
+
+    var asksAboutScreen: Bool { kind == "screen" && status == "waiting" && !askId.isEmpty }
 
     /// What a code step holds: a terminal command (Oracle 3.7) or a program.
     var codeName: String { tool == "run_command" ? "The command" : "The program" }

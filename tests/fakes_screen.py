@@ -26,12 +26,12 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from oracle import screen
-from oracle.screen import BarView, Grab, ScreenController, ScreenError, WindowInfo
+from oracle.screen import BarView, Grab, ScreenController, ScreenError, Thing, WindowInfo
 
 SIZE = (1920, 1080)
 NOTEPAD = WindowInfo(hwnd=101, title="Untitled - Notepad", exe="notepad", cls="Notepad", rect=(320, 160, 1600, 900))
 DESKTOP = WindowInfo(hwnd=1, title="", exe="explorer", cls="Progman", rect=(0, 0, *SIZE), desktop=True)
-INPUTS = ("click", "type_text", "press", "scroll", "open_app")
+INPUTS = ("click", "hover", "drag", "type_text", "press", "hold", "scroll", "open_app")
 
 
 class FakeClock:
@@ -90,9 +90,14 @@ class FakeScreen:
         self.apps_map = {"Notepad": r"C:\Windows\System32\notepad.exe", "Paint": r"C:\Windows\System32\mspaint.exe",
                          "Command Prompt": r"C:\Windows\System32\cmd.exe"}
         self.names = ["my-pc"]
+        self.one_click = False  # one click opens a file in Explorer
+        self.thing: Thing | None = None  # what is under the pointer among files
+        self.addresses: dict[int, str | None] = {}  # window -> what its address bar says
+        self.after_input: Callable[[FakeScreen, str], None] | None = None  # what a program does with an input
         self.typed = ""
         self.frame = 0  # changes the picture after every input, so "the screen changed"
         self.changes = True  # False: the screen never changes (loop detection)
+        self.more_screens: list[tuple[int, int, int, int]] = []  # besides the main one
         self.black = False  # the capture is all black (a protected window, the lock screen)
         self.repaint_at: tuple[int, int] | None = None  # the next capture differs around this point
         self.cursor_at = (size[0] // 2, size[1] // 2)
@@ -121,6 +126,8 @@ class FakeScreen:
         self.order.append(name)
         if self.changes:
             self.frame += 1
+        if self.after_input is not None:
+            self.after_input(self, name)
         if self.esc_after is not None and len(self.inputs) >= self.esc_after:
             self.esc_after = None
             self.press_esc()
@@ -188,9 +195,16 @@ class FakeScreen:
         self._rec("windows")
         return list(self.windows_list)
 
-    def capture(self) -> Grab:
+    def screens(self) -> list[tuple[int, int, int, int]]:
+        self._rec("screens")
+        return [(0, 0, *self.size), *self.more_screens]
+
+    def capture(self, screen: int = 0) -> Grab:
         self._rec("capture")
-        return Grab(self.picture(), (0, 0, *self.size))
+        rect = self.screens()[screen]
+        if screen:
+            return Grab(Image.new("RGB", (rect[2] - rect[0], rect[3] - rect[1]), (90, 60, 120)), rect)
+        return Grab(self.picture(), rect)
 
     def picture(self) -> Image.Image:
         """The screen as it is now: every window a plain colour by its handle, front to back."""
@@ -225,6 +239,17 @@ class FakeScreen:
         self._rec("foreground")
         return self.fg
 
+    def single_click(self) -> bool:
+        return self.one_click
+
+    def address(self, win: WindowInfo, point: tuple[int, int] | None = None) -> str | None:
+        self._rec("address", win.hwnd)
+        return self.addresses.get(win.hwnd, "example.org/page")
+
+    def thing_at(self, win: WindowInfo, x: int, y: int) -> Thing | None:
+        self._rec("thing_at", x, y)
+        return self.thing
+
     def focus_is_password(self) -> bool:
         self._rec("focus_is_password")
         return self.password
@@ -241,9 +266,20 @@ class FakeScreen:
         self._rec("set_cursor", x, y)
         self.cursor_at = (x, y)
 
-    def click(self, x: int, y: int, button: str, count: int) -> None:
-        self._input("click", x, y, button, count)
+    def click(self, x: int, y: int, button: str, count: int, held: Sequence[int] = ()) -> None:
+        self._input("click", x, y, button, count, *([tuple(held)] if held else []))
         self.cursor_at = (x, y)
+
+    def hover(self, x: int, y: int) -> None:
+        self._input("hover", x, y)
+        self.cursor_at = (x, y)
+
+    def drag(self, x: int, y: int, x2: int, y2: int) -> None:
+        self._input("drag", x, y, x2, y2)
+        self.cursor_at = (x2, y2)
+
+    def hold(self, keys: list[int], seconds: float, stop: threading.Event) -> None:
+        self._input("hold", tuple(keys), seconds)
 
     def type_text(self, text: str, stop: threading.Event) -> None:
         self.batches += 1
@@ -261,8 +297,8 @@ class FakeScreen:
     def press(self, keys: list[int]) -> None:
         self._input("press", tuple(keys))
 
-    def scroll(self, x: int, y: int, notches: int) -> None:
-        self._input("scroll", x, y, notches)
+    def scroll(self, x: int, y: int, notches: int, sideways: bool = False) -> None:
+        self._input("scroll", x, y, notches, *(["sideways"] if sideways else []))
         self.cursor_at = (x, y)
 
     def apps(self) -> dict[str, str]:

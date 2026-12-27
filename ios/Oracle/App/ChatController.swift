@@ -299,7 +299,8 @@ final class ChatController {
         queue = chat.queue
         shownUpdate = chat.updatedAt
         stepGates = [:]
-        let fresh = chat.messages.filter { $0.role != "system" }
+        let before = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let fresh = chat.messages.filter { $0.role != "system" }.map { StepMerge.keepingEarlier(before[$0.id], with: $0) }
         if fresh != messages {
             messages = fresh
         }
@@ -656,6 +657,12 @@ final class ChatController {
         let change = step.change.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? step.change
         do {
             try await api.call("POST", "/api/workfolders/changes/\(change)/undo")
+            // (also on a step the PC no longer keeps)
+            for index in messages.indices {
+                for at in messages[index].steps.indices where messages[index].steps[at].change == step.change {
+                    messages[index].steps[at].undone = true
+                }
+            }
             await load()
         } catch {
             app.report(error)
@@ -1367,7 +1374,7 @@ final class ChatController {
 
     private func upsert(_ message: ChatMessage) {
         if let index = messages.firstIndex(where: { $0.id == message.id }) {
-            messages[index] = message
+            messages[index] = StepMerge.keepingEarlier(messages[index], with: message)
         } else if let index = messages.lastIndex(where: { $0.pending && !$0.isUser }), message.role == "assistant" {
             messages[index] = message
         } else {
