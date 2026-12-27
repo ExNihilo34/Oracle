@@ -43,6 +43,7 @@ import aiohttp
 from oracle import engine as engine_mod
 from oracle import llamasrv, procutil
 from oracle.schema import Hardware, UserError
+from oracle.selfupdate import REPO
 from oracle.voice import Downloads
 
 log = logging.getLogger(__name__)
@@ -71,8 +72,16 @@ class Pack:
 # the voice until the checksum here is renewed. Compare the files in it with the last known archive
 # first. This one is from 2026-12-26: all 377 files are the same as in the one before (60703707...),
 # except lexicon-zh.txt, the Chinese pronunciations, which was corrected and extended.
+# Oracle's repository keeps a copy of exactly this archive (own_copy), used when the original fails.
 KOKORO = Pack("kokoro-multi-lang-v1_0", "kokoro", 334,
               "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c")
+
+
+def own_copy(pack: Pack) -> str:
+    """The release of Oracle's repository that holds a copy of ``pack`` ("" = none is kept). It is
+    named after the checksum, so every version of Oracle finds the archive it knows. CI makes it
+    when a version is published (tools/voice_copy.py)."""
+    return f"https://github.com/{REPO}/releases/download/voice-files-{pack.sha256[:8]}" if pack.sha256 else ""
 
 
 @dataclass(frozen=True)
@@ -347,7 +356,8 @@ class Speech(Downloads):
     def __init__(self, root: Path, temp_dir: Path, *, settings: Callable[[], dict], hardware: Callable[[], Hardware],
                  changed: Callable[[], None], log_sink: Any,
                  session_factory: Optional[Callable[[], aiohttp.ClientSession]] = None,
-                 base_url: str = RELEASES, command: Optional[list[str]] = None):
+                 base_url: str = RELEASES, copy_url: Callable[[Pack], str] = own_copy,
+                 command: Optional[list[str]] = None):
         self.root = Path(root)
         self.temp_dir = Path(temp_dir)
         self.settings = settings
@@ -355,6 +365,7 @@ class Speech(Downloads):
         self.changed = changed
         self.log = log_sink
         self.base_url = base_url.rstrip("/")
+        self.copy_url = copy_url
         self.command = list(command) if command else None
         self._session_factory = session_factory or (lambda: aiohttp.ClientSession(trust_env=True))
         self.retry_delay = 1.0
@@ -462,8 +473,7 @@ class Speech(Downloads):
             for p in packs:
                 label = "Oracle's voice" if p.kind == "kokoro" else "a voice for another language"
                 archive = self.temp_dir / f"{p.name}.tar.bz2"
-                await self._download(f"{self.base_url}/{p.name}.tar.bz2", archive, 0,
-                                     f"sha256:{p.sha256}" if p.sha256 else "", label, done, total)
+                await self._fetch_pack(p, archive, label, done, total)
                 done += p.mb * 1024 * 1024
                 self._install = {"progress": min(1.0, done / total), "message": "Unpacking…"}
                 self.changed()
@@ -480,6 +490,29 @@ class Speech(Downloads):
         finally:
             self._installing = []
             self.changed()
+
+    async def _fetch_pack(self, pack: Pack, archive: Path, label: str, done: int, total: int) -> None:
+        """Download ``pack``; when the original is gone or was replaced, Oracle's own copy of it.
+        Both must have the same checksum."""
+        digest = f"sha256:{pack.sha256}" if pack.sha256 else ""
+        try:
+            await self._download(f"{self.base_url}/{pack.name}.tar.bz2", archive, 0, digest, label, done, total)
+            return
+        except UserError as e:
+            copy = self.copy_url(pack)
+            if e.status != 502 or not copy:  # (503 no connection, 507 disk full: a copy doesn't help)
+                raise
+            log.warning("%s: %s Trying Oracle's own copy.", pack.name, e.message)
+            first = e
+        # What was fetched so far may belong to another archive.
+        await asyncio.to_thread(archive.with_name(archive.name + ".part").unlink, missing_ok=True)
+        try:
+            await self._download(f"{copy}/{pack.name}.tar.bz2", archive, 0, digest, label, done, total)
+        except UserError as e:
+            if e.status != 502:
+                raise
+            log.warning("Oracle's own copy of %s failed too: %s", pack.name, e.message)
+            raise first from e
 
     def _ensure_dirs(self) -> None:
         for d in (self.root, self.temp_dir):

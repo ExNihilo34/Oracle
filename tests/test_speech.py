@@ -19,7 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from oracle import llamasrv, schema, speech
+from oracle import llamasrv, schema, selfupdate, speech
 from oracle.schema import UserError
 
 
@@ -86,7 +86,7 @@ def fake_pack(root: Path, pack: speech.Pack) -> None:
 
 
 def make_speech(tmp_path: Path, monkeypatch, *, settings: dict | None = None, installed: bool = True,
-                fake: bool = True, **kw) -> tuple[speech.Speech, dict]:
+                fake: bool = True, copy_url=lambda _pack: "", **kw) -> tuple[speech.Speech, dict]:
     if fake:
         monkeypatch.setenv(speech.FAKE_ENV, "1")
     s = {"talk": True, "speakVoice": "af_heart", "speakSpeed": "unhurried", **(settings or {})}
@@ -94,7 +94,7 @@ def make_speech(tmp_path: Path, monkeypatch, *, settings: dict | None = None, in
     if installed:
         fake_pack(root, speech.KOKORO)
     sp = speech.Speech(root, tmp_path / "tmp", settings=lambda: s, hardware=lambda: {"cores": 4},
-                       changed=lambda: None, log_sink=llamasrv.RingLog(100), **kw)
+                       changed=lambda: None, log_sink=llamasrv.RingLog(100), copy_url=copy_url, **kw)
     sp.retry_delay = 0.01
     return sp, s
 
@@ -297,6 +297,51 @@ async def test_damaged_or_unsafe_downloads_are_refused(tmp_path, monkeypatch, ho
         assert not (tmp_path / "2" / "escape.txt").exists()
     finally:
         await sp.close()
+
+
+@pytest.mark.parametrize("original", ["replaced", "gone"])
+async def test_oracles_own_copy_when_the_original_fails(tmp_path, monkeypatch, host, original):
+    base, files = host
+    name = "kokoro-multi-lang-v1_0.tar.bz2"
+    known = pack_archive("kokoro-multi-lang-v1_0", "model.onnx")
+    monkeypatch.setattr(speech, "KOKORO", speech.Pack("kokoro-multi-lang-v1_0", "kokoro", 1,
+                                                     hashlib.sha256(known).hexdigest()))
+    if original == "replaced":
+        files[name] = pack_archive("kokoro-multi-lang-v1_0", "model.onnx", extra="kokoro-multi-lang-v1_0/new.txt")
+    copies = {name: known}
+
+    async def dl(request: web.Request) -> web.Response:
+        data = copies.get(request.match_info["name"])
+        return web.Response(body=data) if data is not None else web.Response(status=404)
+
+    app = web.Application()
+    app.router.add_get("/{name}", dl)
+    async with TestServer(app) as mirror:
+        own = str(mirror.make_url("")).rstrip("/")
+        sp, _s = make_speech(tmp_path, monkeypatch, installed=False, base_url=base, copy_url=lambda _pack: own,
+                             session_factory=aiohttp.ClientSession)
+        try:
+            # A copy with another content is refused like the original, and the first reason is told.
+            copies[name] = pack_archive("kokoro-multi-lang-v1_0", "model.onnx", extra="kokoro-multi-lang-v1_0/bad.txt")
+            sp.install()
+            st = await wait_install(sp)
+            assert st["state"] == "failed" and ("checksum" if original == "replaced" else "HTTP 404") in st["message"]
+            assert not (tmp_path / "speech" / speech.KOKORO.name).exists()
+            copies[name] = known
+            sp.install()
+            assert (await wait_install(sp))["state"] == "ready"
+            assert not (tmp_path / "speech" / speech.KOKORO.name / "new.txt").exists()
+            assert not list((tmp_path / "tmp").glob("*"))
+        finally:
+            await sp.close()
+
+
+def test_where_oracles_own_copy_is():
+    assert speech.own_copy(speech.KOKORO) == (
+        f"https://github.com/ExNihilo34/Oracle/releases/download/voice-files-{speech.KOKORO.sha256[:8]}")
+    assert speech.own_copy(speech.other_pack("es")) == ""  # (no fixed checksum, so no copy)
+    # The updater must not take that release for a version of Oracle.
+    assert selfupdate.parse_version(f"voice-files-{speech.KOKORO.sha256[:8]}") is None
 
 
 async def test_cancel_download(tmp_path, monkeypatch, host):

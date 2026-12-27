@@ -284,8 +284,8 @@ and `speech.py` says the reply sentence by sentence while it is still being writ
 
 * **The voice**: Kokoro (82M parameters) for English and Chinese, Piper voices for 22 other
   languages, run with sherpa-onnx 1.13.8 (a Python package inside Oracle; version 2.0 lacks the
-  phonemizer Kokoro needs). Downloaded once from sherpa-onnx's GitHub releases, checked against
-  fixed checksums. It runs on the processor and never takes graphics memory from the model.
+  phonemizer Kokoro needs). Downloaded once from sherpa-onnx's GitHub releases; Kokoro is checked
+  against a fixed checksum and, if the original was replaced, comes from a copy in Oracle's own releases. It runs on the processor and never takes graphics memory from the model.
 * **A process of its own**: `Oracle.exe --speak-worker <port>` serves `POST /speak` on 127.0.0.1
   with a random token. A crash in the speech engine can't take Oracle down, and making a sentence
   doesn't hold up the rest. Started when a conversation begins (`/api/speech/warm`), stopped after

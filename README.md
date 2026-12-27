@@ -423,6 +423,8 @@ agree:
    builds the installer and the portable zip, installs and uninstalls the installer once, builds
    the iPhone app, and then publishes the release `v` + the version (creating the tag) with both
    files and `SHA256SUMS.txt`. If any step fails, nothing is published; fix it and push again.
+   Afterwards it keeps a copy of the voice file (`voice-files-...`) if there is none yet. Leave those
+   releases in place: Oracle falls back on them when the original voice file is replaced.
 
 Pushing a tag `v` + the version, or making a release by hand on GitHub's Releases page, works too.
 A tag that is not exactly `v` + the version fails the run at its first step and publishes nothing.

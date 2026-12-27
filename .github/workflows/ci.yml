@@ -420,7 +420,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Only docs/RELEASE_NOTES.md is read. The job's write token is given to gh alone (GH_TOKEN
+      # Only docs/RELEASE_NOTES.md and tools/voice_copy.py (with oracle/speech.py) are read. The job's write token is given to gh alone (GH_TOKEN
       # below), not left in the checkout's git settings.
       - uses: actions/checkout@v7
         with:
@@ -453,3 +453,27 @@ jobs:
             # From main this also creates the tag, on the commit this run tested.
             gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "Oracle $TAG" --notes-file docs/RELEASE_NOTES.md
           fi
+      # Oracle's own copy of the speaking voice (oracle/speech.py, own_copy): sherpa-onnx sometimes
+      # replaces its archive under the same name, and then no new computer could get the voice. Made
+      # once for each checksum. The version is out by now, and this can't fail the run: when it
+      # doesn't work, the next release tries again.
+      - name: Keep a copy of the voice file
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$(env -u GH_TOKEN python3 tools/voice_copy.py --tag)"
+          if out="$(gh api "repos/$GH_REPO/releases/tags/$tag" 2>&1)"; then
+            echo "$tag is there already."
+            exit 0
+          elif ! printf '%s' "$out" | grep -q "HTTP 404"; then
+            echo "::error::Couldn't ask GitHub whether release $tag exists: $out"
+            exit 1
+          fi
+          env -u GH_TOKEN python3 tools/voice_copy.py --out voice-out
+          cp /usr/share/common-licenses/GPL-3 voice-out/GPL-3.0.txt
+          # Not "latest": that stays the newest version of Oracle.
+          gh release create "$tag" voice-out/* --target "$GITHUB_SHA" --title "Voice files for Oracle" \
+            --notes-file voice-out/NOTICE.md --latest=false

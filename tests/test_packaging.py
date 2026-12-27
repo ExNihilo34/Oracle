@@ -1136,3 +1136,18 @@ def test_oracles_voice_is_pinned_and_bundled():
     assert re.search(r"from PyInstaller\.utils\.hooks import .*\bcollect_dynamic_libs\b", spec)
     assert '"numpy"' in spec  # still left out: Oracle's voice doesn't need it
     assert main_mod.SPEAK_FLAG == speech.WORKER_FLAG
+
+
+def test_the_copy_of_the_voice_is_the_one_oracle_looks_for(capsys):
+    """CI's release job and oracle/speech.py must agree on the archive and the release's name."""
+    from oracle import speech
+    from tools import voice_copy
+
+    assert voice_copy.constants(voice_copy.SPEECH.read_text(encoding="utf-8")) == (
+        speech.KOKORO.name, speech.KOKORO.sha256, speech.RELEASES)
+    assert voice_copy.main(["--tag"]) == 0
+    assert speech.own_copy(speech.KOKORO).endswith("/" + capsys.readouterr().out.strip())
+    steps = _workflow_steps(_ci_jobs(_ci_text())["release"])
+    made, copied = (next(i for i, s in enumerate(steps) if mark in s) for mark in ("gh release create \"$TAG\"", "voice_copy.py --out"))
+    assert made < copied  # the version is published first, and the copy can't fail the run
+    assert "continue-on-error: true" in steps[copied] and "--latest=false" in steps[copied]

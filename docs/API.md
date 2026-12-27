@@ -993,7 +993,7 @@ that downloads whatever is missing (`/api/voice/install`, then `/api/speech/inst
 |---|---|---|
 | POST | `/api/speech` | `{"text":"...","language"?:"zh","voice"?:"af_heart","speed"?:"natural"}` → `audio/wav` (mono 16-bit, 24 kHz for Kokoro). One or two sentences at a time (at most 1,200 characters said; Markdown is read as plain words). `language` picks a voice that speaks it (`""`: English or the chosen voice); `voice` and `speed` default to the settings. 409 switched off, not downloaded yet, or another language's voice is being fetched (the sentence says which), 422 no voice for that language, 413 too long, 503 the helper stopped (it starts again with the next sentence). |
 | POST | `/api/speech/warm` | `{}` → `{"ok":true}`: loads the voice now (a conversation is starting), so the first answer isn't late. |
-| POST | `/api/speech/install` | `{"language"?:"es"}` → 202. Downloads sherpa-onnx's voice files (Kokoro from github.com/k2-fsa/sherpa-onnx releases, checked against a fixed checksum; with `language`, that language's voice). Any paired device may start it. 409 when switched off or unavailable. |
+| POST | `/api/speech/install` | `{"language"?:"es"}` → 202. Downloads sherpa-onnx's voice files (Kokoro from github.com/k2-fsa/sherpa-onnx releases, checked against a fixed checksum, or Oracle's own copy of it when that one fails; with `language`, that language's voice). Any paired device may start it. 409 when switched off or unavailable. |
 | POST | `/api/speech/install/cancel` | `{}` → `{"ok":true}` |
 | DELETE | `/api/speech` | PC only. `{}` → `{"ok":true}`: removes the voices. |
 

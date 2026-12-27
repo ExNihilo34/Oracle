@@ -880,6 +880,9 @@ the espeak frontend the voices need) runs in a child process, `Oracle.exe --spea
 `engine_available()`; `ORACLE_SPEAK_FAKE=1` makes the worker answer a tone per word (tests, the
 preview). `tests/test_speech.py` runs the real worker; `test_real_kokoro_voice` also says a sentence
 with the real model when `ORACLE_TEST_KOKORO` names its unpacked folder.
+sherpa-onnx sometimes replaces Kokoro's archive under the same name. `_fetch_pack` then takes the
+copy in Oracle's release `voice-files-<first 8 of the checksum>` (`own_copy`), which CI's
+release job makes after publishing a version when it doesn't exist yet (`tools/voice_copy.py`).
 
 ## tools/mockwhisper.py
 
