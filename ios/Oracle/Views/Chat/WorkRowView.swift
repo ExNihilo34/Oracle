@@ -383,13 +383,19 @@ private struct CodeTextView: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: true) {
-            Text(verbatim: text)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(Theme.textSecondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Theme.Space.xs)
+            // (in pieces: iOS leaves a single very tall text blank, and a program may be of any length)
+            let pieces = CodePieces.of(text)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(pieces.indices, id: \.self) { index in
+                    Text(verbatim: pieces[index])
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Theme.textSecondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(Theme.Space.xs)
         }
         .frame(maxHeight: 280)
         .background(Theme.codeBg, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))

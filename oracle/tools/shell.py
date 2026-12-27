@@ -147,7 +147,7 @@ class _ShellTool:
             if kit.auto is None:  # (for another machine, whose own mode decides: oracle.reach)
                 why = {"risk": risk or "none"}
             else:
-                verdict = kit.auto.judge(risk, ctx.user_texts)
+                verdict = kit.auto.judge(risk, ctx.user_texts, looks=risks.only_looks(command))
                 if verdict.allow:
                     ctx.update_step(code=command, auto=True)
                     return True

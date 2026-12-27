@@ -341,3 +341,35 @@ enum SafeLink {
         return web(url.absoluteString) != nil
     }
 }
+
+/// A program cut into pieces of a few screens each, to be drawn one under the other (Oracle 3.11.1).
+/// Nothing is left out: only the line break between two pieces goes, because each starts a new line.
+enum CodePieces {
+    static let maxLines = 80
+    static let maxCharacters = 4_000
+
+    static func of(_ text: String) -> [String] {
+        var pieces: [String] = []
+        var lines: [Substring] = []
+        var size = 0
+        func close() {
+            // (an empty text has no height: a blank line on its own keeps its place as a space)
+            if !lines.isEmpty { pieces.append(lines.count == 1 && lines[0].isEmpty ? " " : lines.joined(separator: "\n")) }
+            lines = []
+            size = 0
+        }
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var rest = line
+            while rest.count > maxCharacters {  // (one endless line)
+                close()
+                pieces.append(String(rest.prefix(maxCharacters)))
+                rest = rest.dropFirst(maxCharacters)
+            }
+            if lines.count >= maxLines || size + rest.count > maxCharacters { close() }
+            lines.append(rest)
+            size += rest.count + 1
+        }
+        close()
+        return pieces
+    }
+}

@@ -186,7 +186,6 @@ _ESCAPED = re.compile(r"(?<=[\s=({;,:\[])(\\+)\"([^\"\n]*?)\1\"")
 _KEPT = re.compile(r"\b(?:cat|type|gc|get-content)\s+([^\n;|&>]+)(?:>|\|\s*(?:set-content|add-content|out-file|tee|tee-object|sc|ac)\b)", re.I)
 # What a commit message says is no command.
 MESSAGE = re.compile(r"(\bgit\b[^\n;&|]*?\s(?:-\w*m|--message)[ =])(?:\"[^\"$`]*\"|'[^']*')", re.I)
-_SSH = re.compile(r"\b(?:ssh|mosh|plink)(?:\.exe)?\s+(?:-[bcDEeFIiJLlmOopQRSWw]\s+\S+\s+|-\S+\s+)*[\w.@:%-]+\s+(\"[^\"]*\"|'[^']*'|[^\n;|&]+)", re.I)
 _INVOKED = re.compile(r"\b(?:invoke-command|icm)\b(?=[^\n]*\s-(?:computername|cn|hostname|session|vmname)\b)[^\n{]*\{([^\n]*)\}", re.I)
 _CONTAINER = re.compile(r"\b(?:docker|podman)\s+(?:container\s+)?exec\s+(?:-[euw]\s+\S+\s+|--\w+=\S+\s+|-\S+\s+)*[\w.-]+\s+([^\n;|&]+)|"
                         r"\bkubectl\s+exec\s[^\n;|&]*?\s--\s+([^\n;|&]+)", re.I)
@@ -199,7 +198,9 @@ _TOLD = re.compile(r"(?:^|[\n;|&({]|\b(?:echo|printf|write-output)(?:\s+-\w+)*)\
                    r"\|\s*(?P<runner>python[\d.]*|py|(?:ba|z)?sh|iex|invoke-expression)\s*-?\s*(?=$|[\n;&|>)]))|"
                    r"\b(?:set-content|add-content)\s+(?:-path\s+)?[\"']?(?P<path>[^\s\"'<>|;&-][^\s\"'<>|;&]*)[\"']?\s+(?:-value\s+)?(?P<b>\"[^\"\n]*\"|'[^'\n]*')", re.I)
 _SHOWS = re.compile(r"^(?:systemctl\s+(?:--\S+\s+)*(?:status|list|show|is-)|service\s+\S+\s+status|launchctl\s+(?:list|print)|(?:docker|podman)\s+(?:compose\s+)?"
-                    r"(?:ps|logs|images|inspect|stats|info|version|top)\b|kubectl\s+(?:get|describe|logs)\b|(?:sudo\s+)?(?:env|printenv|top|htop)(?:\s+-\S+)*$)", re.I)
+                    r"(?:ps|logs|images|inspect|stats|info|version|top)\b|kubectl\s+(?:get|describe|logs)\b|(?:sudo\s+)?(?:env|printenv|top|htop)(?:\s+-\S+)*$|"
+                    r"security\s+(?:find-|list-|show-)|(?:\S*/)?(?:ollama|lms)\s+(?:list|ls|ps|show|status|--version)\b|(?:\S*/)?tailscale\s+(?:status|ip|ping|version)\b|"
+                    r"pmset\s+-g\b|defaults\s+read\b|plutil\s+-p\b|system_profiler\b|sysctl\s+(?!-w)[^=]*$)", re.I)
 _TO_SHELL = re.compile(r"(?<![\w.-])(?:(?:ba|z|da|k|fi)?sh|ssh|cmd|powershell|pwsh|iex|invoke-expression|at|crontab|make|eval|source)(?![\w./=-])|"
                        r"\.(?:sh|bash|zsh|bat|cmd|ps1|psm1|command)\b|>\s*[\"']?[\w/\\]+[\"']?\s*(?:$|<)", re.I)
 _ENCODED = re.compile(r"base64|b64|\s-e(?:c|nc\w*)?\s", re.I)
@@ -623,7 +624,7 @@ class _Walk:
             self.hidden.append(self.base)
         if python:
             self.starts = True
-            self.python(text, self.base, (), False)
+            self.python(text, self.base, (), False, whole=True)
         else:
             runs = [found.start() for found in _RUN.finditer(text)]
             makes = _MAKES.search(text)
@@ -708,10 +709,11 @@ class _Walk:
     def line(self, text: str, bases: Sequence[Path], full: bool, *, depth: int = 0, sure: bool = True) -> bool:
         """What a line starts or names; True when that led to something. ``sure``: it is a line to
         run, not just a text that may be one."""
+        raw = text
         text, written = _without_files("\n".join(row for row in text.split("\n") if row and not row.isspace()))
         for name, body in written:
             self.body(name, body, bases, full, depth, sure)
-        text = _plain_signs(text)
+        said, text = text, _plain_signs(text)
         text = _TIMED.sub("", _REDIRECT_FIRST.sub(r"\1", _SHELL_PATH.sub(r"\2", text)))
         text = _CMD_IF.sub("; ", _CMD_GLUED.sub(r"\1 \2 /\3 ", text))
         text = _KEEPS.sub("& ", _CMD_SPACES.sub(lambda m: (m.group(1) or m.group(2)) + " ", text))
@@ -758,7 +760,7 @@ class _Walk:
             self.given(re.findall(r"[^\s\"'`|;&<>(){}=,!@$+]{2,300}", text), bases, full, slash=True)
         for inner in [*_within(text), *(given for given in _CMD_QUOTED.findall(text) if '"' in given)]:
             self.line(inner, bases, full, depth=depth + 1, sure=sure)
-        self.elsewhere(text, bases, full, depth)
+        self.elsewhere(text, said, raw, bases, full, depth)
         if _ENCODED.search(text):
             self.encoded(text, bases, full, depth, sure)
         fed = bool(_FED.search(text))
@@ -804,9 +806,13 @@ class _Walk:
         elif ending in PYTHON:
             self.python(text, bases[-1], bases, False)
 
-    def elsewhere(self, text: str, bases: Sequence[Path], full: bool, depth: int) -> None:
-        """What a line starts on another computer or in a container: nobody can look into it from here."""
-        for pattern, near in ((_SSH, False), (_INVOKED, False), (_CONTAINER, True)):
+    def elsewhere(self, text: str, said: str, raw: str, bases: Sequence[Path], full: bool, depth: int) -> None:
+        """What a line starts on another computer or in a container: nobody can look into it from here.
+        ``said``: the line as it was written, with the quotes that say where a command for there ends; ``raw``:
+        also with the text that it feeds to a program."""
+        if not all(_starts_nothing_there(far) for far in _far(said)) or re.search(r"(?<![\w./\\-])(?:ssh|mosh|plink)(?:\.exe)?\s[^\n]*<<", raw, re.I):
+            self.hidden.append(bases[-1])
+        for pattern, near in ((_INVOKED, False), (_CONTAINER, True)):
             for match in pattern.finditer(text):
                 inner = re.sub(r"^([\"'])(.*)\1$", r"\2", next(group or "" for group in match.groups() if group is not None).strip(), flags=re.S)
                 if inner.startswith("-") or all(_harmless(part) for part in _parts(inner)):
@@ -1069,8 +1075,9 @@ class _Walk:
         elif kind in (".yml", ".yaml"):
             self.line(body, [home], False, depth=1, sure=False)
 
-    def python(self, code: str, home: Path, roots: Sequence[Path], full: bool) -> None:
-        """What a Python program imports, loads, runs or takes its settings from."""
+    def python(self, code: str, home: Path, roots: Sequence[Path], full: bool, *, whole: bool = False) -> None:
+        """What a Python program imports, loads, runs or takes its settings from. ``whole``: it is the program
+        that is about to run, so none of its texts is passed over, however many or long they are."""
         roots = list(dict.fromkeys([*roots, home]))
         try:
             nodes = list(ast.walk(ast.parse(code)))
@@ -1082,7 +1089,9 @@ class _Walk:
         loads, starts = bool(_LOADERS.search(code)), bool(_STARTERS.search(code))
         near = [*roots, home.parent, home.parent.parent]
         paths = _joined(nodes)
-        texts = [text for text in dict.fromkeys([*_strings(nodes), *paths]) if 0 < len(text) <= 300][:MAX_STRINGS]
+        texts = [text for text in dict.fromkeys([*_strings(nodes), *paths]) if text and (whole or len(text) <= 300)]
+        if not whole:
+            texts = texts[:MAX_STRINGS]
         if re.search(r"\bsys\.path\b|\bos\.chdir\b|\bcwd\s*=|\bPYTHONPATH\b", code):  # (more places to look in)
             for text in texts:
                 if "/" in text or "\\" in text or text.isidentifier():
@@ -1198,6 +1207,30 @@ class _Walk:
         return "\n".join(texts)
 
 
+# What a program can use and still only calculate, read and write files.
+_REACHING_OUT = frozenset({
+    "subprocess", "socket", "socketserver", "http", "urllib", "ssl", "asyncio", "ctypes", "multiprocessing", "importlib", "runpy", "imp",
+    "webbrowser", "smtplib", "ftplib", "imaplib", "poplib", "telnetlib", "nntplib", "xmlrpc", "pty", "code", "codeop", "pdb", "bdb",
+    "pkgutil", "zipimport", "zipapp", "venv", "ensurepip", "timeit", "trace", "cProfile", "profile", "doctest", "unittest", "sched",
+    "builtins", "_thread", "threading", "concurrent", "marshal", "pickle", "shelve", "antigravity", "idlelib", "turtledemo", "site",
+    "posix", "nt", "_winapi", "winreg", "msilib", "pydoc", "test"})
+_RUNS_TEXT = re.compile(r"\b(?:exec|eval|compile|__import__|getattr|globals|locals|vars|breakpoint)\s*\(|\b__\w+__\b(?!\s*==)")
+
+
+def only_writes(code: str) -> bool:
+    """A program that can only calculate, read and write files: it goes nowhere and starts nothing."""
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    names = [alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names]
+    names += ["." * node.level + (node.module or "") for node in nodes if isinstance(node, ast.ImportFrom)]
+    known = getattr(sys, "stdlib_module_names", ())
+    if any(name.split(".")[0] not in known or name.split(".")[0] in _REACHING_OUT for name in names):
+        return False
+    return not (_STARTERS.search(code) or _LOADERS.search(code) or _RUNS_TEXT.search(code))
+
+
 # -- lines -------------------------------------------------------------------------------------
 
 
@@ -1250,13 +1283,134 @@ def _module_of(words: Sequence[str]) -> str:
     return ""
 
 
-def _harmless(words: list[tuple[str, bool]]) -> bool:
-    """A command that starts nothing by itself (``git pull``, ``ls``)."""
+def _harmless(words: list[tuple[str, bool]], *, strict: bool = False) -> bool:
+    """A command that starts nothing by itself (``git pull``, ``ls``, ``python -m json.tool``). ``strict``: it
+    only shows something, and changes no file either."""
     first = _first(words)
-    head = _stem(words[first][0]).lower() if first is not None else ""
-    if _SHOWS.match(" ".join(word for word, _quoted in words[first or 0:])):
+    if first is None:
         return True
-    return first is None or ((head in _QUIET or bool(_CMDLET.match(head))) and not _RUN.search(" ".join(word for word, _quoted in words)))
+    words = words[first:]
+    plain = [word for word, _quoted in words]
+    raw, head = " ".join(plain), _stem(plain[0]).lower()
+    # (``echo "$(./bot.sh)"``: what stands inside is a command, too)
+    if any(quoted and not all(_harmless(part, strict=strict) for inner in _within(word) for part in _parts(inner)) for word, quoted in words):
+        return False
+    if _SHOWS.match(raw):
+        return True
+    if re.search(r"--(?:compress-program|to-command|pre|open-files-in-pager|use-compress-program)\b", raw):
+        return False
+    if head.startswith("py") and _INTERPRETER.match(head):
+        if plain[1:] and re.fullmatch(r"-V|--version", plain[1]):
+            return True
+        if module := _module_of(plain):
+            return module in ("json.tool", "platform", "sysconfig", "site")
+        return len(plain) == 3 and plain[1] == "-c" and only_writes(plain[2]) and not (strict and re.search(r"\bopen\s*\(|\bos\b|\bshutil\b|\bpathlib\b", plain[2]))
+    if head == "xargs":
+        at = 1
+        while at < len(plain) and plain[at].startswith("-"):
+            at += 2 if re.fullmatch(r"-[InPLsdE]", plain[at]) else 1
+        return at >= len(plain) or _harmless(words[at:], strict=strict)
+    if head == "find":
+        if strict and re.search(r"\s-(?:delete|fprint\w*|fls)\b", raw):
+            return False
+        at = next((i for i, word in enumerate(plain) if re.fullmatch(r"-(?:exec|ok)(?:dir)?", word)), 0)
+        return not at or (at + 1 < len(plain) and not re.search(r"\s-(?:exec|ok)(?:dir)?\s", " ".join(plain[at + 1:])) and _harmless(words[at + 1:], strict=strict))
+    if _RUN.search(raw) or _HANDS_ON.search(raw):
+        return False
+    if strict:
+        return head in LOOKS | {"curl", "jq", "awk"} and not re.search(r"\s(?:-o|-O|--output|--remote-name)\b", raw)
+    return head in _QUIET or bool(_CMDLET.match(head))
+
+
+_SSH_AT = re.compile(r"(?<![\w./\\-])(?:[\w.:~/\\ -]{0,200}[/\\])?(ssh|mosh|plink)(?:\.exe)?[\"']?(?=\s)", re.I)
+_SSH_WORD = re.compile(r"[ \t]*((?:\"(?:\\.|`.|[^\"\\`])*\"|'[^']*'|\\.|[^\s;|&\"'\\])+)", re.S)
+_NO_FILE = re.compile(r"\d?>&\d|&?\d?>\s*/dev/null(?![\w/])")  # (output that goes nowhere: these words can hide nothing)
+
+
+@dataclass
+class _Far:
+    """One ``ssh`` of a line: what it runs there (""), and what its options say."""
+
+    line: str = ""
+    span: tuple[int, int] = (0, 0)
+    tunnel: bool = False  # it only passes a port on: nothing is run there
+    odd: bool = False  # an option starts something here (ProxyCommand), or opens a port to others
+
+
+def _unquoted(word: str) -> str:
+    if len(word) > 1 and word[0] == word[-1] == '"':
+        return re.sub(r"[\\`]([\"$`\\])", r"\1", word[1:-1])
+    return word[1:-1] if len(word) > 1 and word[0] == word[-1] == "'" else word
+
+
+def _far(text: str) -> list[_Far]:
+    """Every ``ssh`` that a line starts."""
+    out: list[_Far] = []
+    text = _SPLIT.sub("", text)  # (``s""sh``)
+    for mark in _SSH_AT.finditer(text):
+        # (``Get-Process ssh``, ``grep ssh``: a word of a command that only looks)
+        before = re.split(r"[\n;|&(){}\"'`]", text[max(0, mark.start() - 500):mark.start()])[-1].split()
+        if before and before[0].lower() not in _BEFORE and (before[0].lower() in LOOKS or _CMDLET.match(before[0])):
+            continue
+        far, host, at = _Far(), "", mark.end()
+        # (``Start-Process ssh -ArgumentList '-N','-L','1:a:2','host'``)
+        if given := re.match(r"\s+-(?:argumentlist|args)\s+@?\(?\s*((?:\"[^\"\n]*\"|'[^'\n]*')(?:\s*,\s*(?:\"[^\"\n]*\"|'[^'\n]*'))*)", text[at:], re.I) or (
+                before and before[0].lower() in ("start-process", "saps") and re.match(r"\s+((?:\"[^\"\n]*\"|'[^'\n]*')(?:\s*,\s*(?:\"[^\"\n]*\"|'[^'\n]*'))*)", text[at:])):
+            inner = _far("ssh " + " ".join(a or b for a, b in re.findall(r"\"([^\"]*)\"|'([^']*)'", given.group(1))))
+            out += [_Far(one.line, (mark.start(), at + given.end()), one.tunnel, one.odd) for one in inner[:1]]
+            continue
+        while word := _SSH_WORD.match(text, at):
+            said = word.group(1)
+            if not said.startswith("-") or said == "-":
+                if host:
+                    break
+                host = said
+            elif not said.startswith("--"):
+                for i, letter in enumerate(said[1:], 2):
+                    far.tunnel = far.tunnel or letter == "N"
+                    far.odd = far.odd or letter in "RDgF"
+                    if letter in "bcDEeFIiJLlmOopQRSWw":
+                        given = said[i:]
+                        if not given and (more := _SSH_WORD.match(text, word.end())):
+                            given, word = more.group(1), more
+                        far.odd = far.odd or (letter == "o" and bool(re.search(r"command|exec|include|forward(?!failure)|gateway", given, re.I)))
+                        break
+            at = word.end()
+        rest = at
+        while word := _SSH_WORD.match(text, rest):
+            rest = word.end()
+        # (As ssh does it: the words, without the quotes of this computer's shell, with a space in between.)
+        far.line = " ".join(_unquoted(said) for said in _SSH_WORD.findall(text[at:rest]))
+        far.span = (mark.start(), rest)
+        if re.search(r"(?<!\|)\|\s*[\"']?(?:\S*[/\\])?$", text[max(0, mark.start() - 500):mark.start()]) and (not far.line or _TO_SHELL.search(far.line)):
+            far.odd = True  # (``cat run.sh | ssh host``)
+        out.append(far)
+    return out
+
+
+def _starts_nothing_there(far: _Far, *, strict: bool = False) -> bool:
+    if far.odd:
+        return False
+    if far.tunnel:
+        return True
+    line = _NO_FILE.sub(" ", far.line)
+    if not line or line.startswith("-"):  # (a terminal for the person)
+        return not strict
+    if strict and ">" in line:
+        return False
+    return all(_harmless(part, strict=strict) for part in _parts(line))
+
+
+def only_looks_there(text: str) -> str | None:
+    """``text`` without its ``ssh`` commands, when each of them only shows something on the other
+    computer or passes a port on to this one; else None."""
+    fars = _far(text)
+    if not fars or not all(_starts_nothing_there(far, strict=True) for far in fars):
+        return None
+    text = _SPLIT.sub("", text)
+    for far in reversed(fars):
+        text = text[:far.span[0]] + " " + text[far.span[1]:]
+    return None if _PIPED.search(text) else text  # (``ssh host cat run.sh | sh``)
 
 
 def _is_path(name: str) -> bool:

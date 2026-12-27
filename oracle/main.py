@@ -730,6 +730,7 @@ def _make_tray(runner_ref: list[Runner]) -> Any:
 
 SPEAK_FLAG = "--speak-worker"  # the voice helper process (oracle.speech); keep in step with speech.WORKER_FLAG
 EXTRACT_FLAG = "--extract"  # the one-shot mode that reads one project file (oracle.extract)
+CHECK_FLAG = "--check-program"  # the one-shot mode that looks at a long program first (oracle.riskcheck); as riskcheck.FLAG
 CODE_FLAG = "--run-code"  # the one-shot mode that runs a program for a model (oracle.coderun); as coderun.FLAG
 
 
@@ -763,6 +764,20 @@ def run_code(argv: list[str]) -> int:
     return coderun.leave(coderun.main(argv))
 
 
+def check_program(argv: list[str]) -> int:
+    """``--check-program <question.json> <result.json>``: what could go wrong with a long program
+    (see oracle.riskcheck). It runs nothing. Like ``--extract``: no log, no window."""
+    try:
+        from oracle import winsys
+
+        winsys.quiet_error_boxes()
+    except Exception:  # noqa: BLE001
+        pass
+    from oracle import riskcheck
+
+    return riskcheck.main(argv)
+
+
 def use_system_certificates(platform: str = sys.platform) -> bool:
     """On a Mac, check every download's certificate against the Mac's own list of trusted
     certificates (the Keychain), through ``truststore``. Python on macOS doesn't read that list
@@ -785,6 +800,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == [EXTRACT_FLAG]:  # before argparse: the mode has arguments of its own
         return run_extract(raw)
+    if raw[:1] == [CHECK_FLAG]:
+        return check_program(raw)
     if raw[:1] == [CODE_FLAG]:
         return run_code(raw)
     if raw[:1] == [SPEAK_FLAG]:  # Oracle's voice runs in a child process of its own (oracle.speech)

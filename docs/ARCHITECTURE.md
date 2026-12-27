@@ -383,7 +383,8 @@ asking.
   was closed is shown at the next start and says so.
 * **Running a program** (`codeRun`, off by default, PC only, `oracle/coderun.py`). `run_python`
   shows the program and asks, every time; `Asks.ask(once=True)` means an earlier "Allow all"
-  never covers it, and the answer must carry the question's own name (`Step.askId`), so an
+  never covers it. A program may be as long as the model's context allows; in Auto and Bypass a long
+  one is looked at in a process of its own (`oracle/riskcheck.py`). The answer must carry the question's own name (`Step.askId`), so an
   answer that arrives late can't approve a different program. After a yes the program runs in a second process, `Oracle.exe --run-code`
   (like `--extract`): hidden, low priority, in a job object with a memory limit that ends with
   Oracle, no keyboard, two minutes at most, killed when the reply is stopped. Only Python's

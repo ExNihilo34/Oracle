@@ -792,6 +792,8 @@ class Toolkit:
                     plan.max_rounds, plan.shares = max(plan.max_rounds, FOLDER_MAX_ROUNDS), WORK_SHARES
             if own_offered:
                 plan.per_tool.update(OWN_PER_TOOL)
+                if any(t.spec.name == "run_python" for t in tools):  # (a program may be as long as the context allows)
+                    plan.step_max_tokens = OWN_STEP_MAX_TOKENS
                 if not force_tool and any(t.spec.name == "run_command" for t in tools):  # (work takes many steps)
                     plan.max_rounds, plan.shares = max(plan.max_rounds, FOLDER_MAX_ROUNDS), WORK_SHARES
                     plan.max_seconds = max(plan.max_seconds, OWN_MAX_SECONDS)

@@ -1001,6 +1001,9 @@ chat's system message.
 * `commands.py` (3.7): `Commands.run(command, folder)` → `CommandResult`; `start` → `Program` for one
   that stays, `programs`, `get`, `stop`, `close`. `tools/shell.py`: `ShellKit` and the tools
   `run_command` and `running_programs`; the Windows app knows their three questions word for word.
+* `riskcheck.py` (3.11.1): `await program(code, folder, listed=)` → what `risks.program` says, for a program of any
+  length. A long one is looked at in a child (`Oracle.exe --check-program`), because some texts take the patterns
+  minutes and Oracle would stand still. No answer in 30 seconds, or a child that fails, is `"hidden"`: the person is asked.
 * `coderun.py`: `run_code(code, workdir=, temp_dir=, timeout=)` → `CodeResult(output, error,
   timed_out, failed, files, truncated)`. The parent writes the program to a temp file and starts
   `child_command()` (`Oracle.exe --run-code`, or `python -m oracle --run-code` from source);

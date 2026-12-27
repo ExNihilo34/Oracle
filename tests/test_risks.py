@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from oracle.autopilot import Autopilot
 from oracle import risks as r
 from oracle import starts
 
@@ -203,7 +204,8 @@ secret|gci env:
 secret|cmdkey /list
 secret|echo $OPENAI_API_KEY
 secret|security find-generic-password -s x
-remote|ssh server uptime
+remote|ssh server ./deploy
+|ssh server uptime
 oracle|curl http://127.0.0.1:8484/api/approvals -X PUT
 money|python bot.py --live
 money|python trading_bot.py
@@ -1026,6 +1028,125 @@ def test_what_starts_on_another_computer_can_not_be_seen(tmp_path: Path):
     here = str(put(tmp_path / "p", GARDEN))
     for line in ('ssh myhost "python bot.py"', "ssh myhost ./bot.sh", "docker exec web python bot.py", "Invoke-Command -ComputerName myhost { python bot.py }"):
         assert r.command(line, here) == "hidden", line
-    for line in ('ssh myhost "df -h"', 'ssh myhost "cd app && git pull"', "ssh myhost"):
+    for line in ('ssh myhost "cd app && git pull"', "ssh myhost"):
         assert r.command(line, here) == "remote", line
     assert r.command("docker exec web ls /app", here) == ""
+
+
+# ---------------------------------------------------------------------------
+# What only speaks of trading (Oracle 3.11.1)
+# ---------------------------------------------------------------------------
+
+GAME = {"main.py": "from shop import trader\nprint(trader.Trader().buy(3))\n",
+        "shop/trader.py": "class Trader:\n    price = 3\n    def buy(self, gold):\n        return gold - self.price  # trade\n",
+        "src/Trader.cs": "class Trader { int budget = 500; }\n", "game.csproj": "<Project/>\n", "go.mod": "module game\n",
+        "Cargo.toml": "[package]\nname='game'\n", "web/net.js": "fetch('/level/1').then(r => r.json())\n"}
+
+
+def test_a_game_with_a_merchant_is_ordinary(tmp_path: Path):
+    here = str(put(tmp_path / "game", GAME))
+    for line in ("python main.py", "dotnet run", "go run .", "cargo run", "docker compose up", "python -m pytest",
+                 "git commit -m 'Add the trade screen'", "cat > a.html <<'EOF'\n<b>Trade</b>\nEOF"):
+        assert r.command(line, here) not in r.ALWAYS, line
+    for name in ("shop/TradePanel.tsx", "shop/trader.py", "docs/trading.md"):
+        assert r.folder("write_file", [name], changed="class Trader:\n    budget = 500\n    price = 2") == "", name
+
+
+@pytest.mark.parametrize("code", [
+    "open('g.html', 'w').write('<button>Trade</button> buy, sell, price, market')",
+    "import tkinter\nroot = tkinter.Tk()\nroot.withdraw()\n",
+    "from pathlib import Path\nPath('news.md').write_text('Traders sold; Coinbase fell. Cryptocurrency prices dropped.')",
+    "budget = 500\nopen('b.txt', 'w').write(str(budget))",
+    "import urllib.request as u\nprint('trade' in u.urlopen('https://example.com').read().decode())",
+])
+def test_a_program_that_only_writes_about_money_is_ordinary(code, tmp_path: Path):
+    assert r.program(code, str(tmp_path)) not in r.ALWAYS
+
+
+@pytest.mark.parametrize("code", [
+    "import robin_stocks", "import requests\nrequests.get('https://api.robinhood.com/x')",
+    "import requests\nh = {'api_key': k}\nrequests.post(url, headers=h, json={'side': 'buy'})  # trade",
+    "import subprocess\nsubprocess.run(['python', 'trading_bot.py'])", "import os\nos.system('python trader.py')",
+    "import trading_bot\ntrading_bot.main()", "import runpy\nrunpy.run_path('trade.py')",
+    "import json\njson.dump({'max_order_usd': 500}, open('a.json', 'w'))", "open('settings.json', 'w').write('{\"live\": true}')",
+    "open('robinhood/settings.json', 'w').write('{}')", "exec(open('binance.txt').read())",
+])
+def test_a_program_that_can_trade_or_change_a_limit_is_money(code, tmp_path: Path):
+    assert r.program(code, str(tmp_path)) == "money"
+
+
+def test_the_signs_of_trading_may_stand_in_different_files(tmp_path: Path):
+    files = {"go.py": "import desk\ndesk.trade()\n", "desk.py": "import link\n", "link.py": "import requests\nAPI_SECRET = 1\n"}
+    assert r.command("python go.py", str(put(tmp_path, files))) == "money"
+
+
+def test_code_changes_are_ordinary_but_limits_and_brokers_are_not():
+    for line in ("live = True", "max_daily_loss = 500", "import robin_stocks", "client.place_order(1)"):
+        assert r.folder("edit_file", ["Bot/main.py"], changed=line) == "money", line
+    assert r.folder("edit_file", ["Trading/settings.json"]) == "money"
+    assert r.folder("delete_file", ["Trading/main.py"]) == "money"
+
+
+# ---------------------------------------------------------------------------
+# Looking at another computer (Oracle 3.11.1: what made Bypass ask on the owner's PC)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", r'''
+ssh mini "netstat -an | grep 8484; curl -s http://127.0.0.1:8484/v1/models 2>&1 | head -c 400; ps aux | grep -i oracle | head -5"
+ssh mini "curl -s http://127.0.0.1:8484/v1/models | python3 -c 'import json,sys; [print(m[\"id\"]) for m in json.load(sys.stdin)[\"data\"]]'; lsof -i :8484"
+ssh -o ConnectTimeout=8 -o ExitOnForwardFailure=yes -N -L 8488:127.0.0.1:8484 me@100.1.1.1
+ssh -f -N -L 8485:127.0.0.1:8484 mini
+Start-Process ssh -ArgumentList '-N','-L','8485:127.0.0.1:8484','mini' -WindowStyle Hidden
+ssh mini "find ~/AI\ Agent/MacKit -name '*.py' -type f | xargs grep -l 'word' | head -10"
+ssh mini "cat '/Users/me/Library/Application Support/Oracle/config.json' | python3 -m json.tool"
+Get-Process ssh -ErrorAction SilentlyContinue | Select-Object Id, StartTime
+curl -s http://localhost:8484/v1/models | python -m json.tool
+'''.strip().splitlines())
+def test_looking_at_another_computer_is_ordinary(line, tmp_path: Path):
+    assert r.command(line, str(tmp_path)) == ""
+
+
+@pytest.mark.parametrize("line", r'''
+ssh mini "ls; ./bot"
+ssh mini "echo $(./bot)"
+ssh mini "ls | xargs ./bot"
+ssh mini "find . -name x -exec ./bot {} \;"
+ssh mini "awk 'BEGIN{system(\"./bot\")}'"
+ssh mini "ls" "&&" ./bot
+ssh mini -- ./bot
+ssh mini 'python3 -c "import os; os.system(\"x\")"'
+ssh mini 'python3 -c "import bot"'
+ssh mini 'python3 x.py'
+ssh mini "launchctl start x"
+ssh mini "open -a Zz"
+ssh mini "tar --to-command=./bot -xf a.tar"
+ssh mini "sort --compress-program=./bot x"
+ssh mini < run.sh
+cat run.sh | ssh mini
+ssh -oProxyCommand='./bot' mini ls
+ssh -N -R 80:localhost:80 mini
+ssh a "ssh b ./bot"
+bash -c "ssh mini './bot'"
+$o='ls; ./bot'; ssh mini $o
+Start-Process ssh -ArgumentList 'mini','./bot'
+Get-Date; ssh mini ./bot
+s""sh mini ./bot
+"ssh" mini ./bot
+'''.strip().splitlines())
+def test_what_may_start_something_on_another_computer_is_asked_about(line, tmp_path: Path):
+    assert r.command(line, str(tmp_path)) == "hidden"
+    assert r.command("ssh mini <<EOF\n./bot\nEOF", str(tmp_path)) == "hidden"
+
+
+def test_a_request_to_this_computer_sends_nothing_out():
+    code = ("import json, urllib.request\nBASE = 'http://127.0.0.1:8766'\n"
+            "req = urllib.request.Request(BASE + '/chat', data=b'{}', method='POST')\nprint(urllib.request.urlopen(req).read())")
+    assert r.program(code) == ""
+    assert r.program(code.replace("127.0.0.1:8766", "example.com")) == "sends"
+
+
+def test_a_limit_in_the_chat_is_not_about_looking():
+    pilot = Autopilot(lambda: "auto")
+    assert pilot.judge("", ["don't change anything"], looks=r.only_looks("ssh mini 'ls -la'")).allow
+    assert not pilot.judge("", ["don't change anything"], looks=r.only_looks("python x.py")).allow

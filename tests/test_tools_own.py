@@ -322,7 +322,7 @@ async def test_run_python_takes_a_fenced_program_and_refuses_one_nobody_could_re
     tool = RunPythonTool(OwnKit(run_code=runner, asks=asks))
     await _run_code(tool, {"code": "```python\r\nprint(1)\r\nprint(2)\r\n```"}, asks, "allow")
     assert runner.ran == ["print(1)\nprint(2)"]
-    for args in ({}, {"code": "   \n"}, {"code": "x = 1\n" * (coderun.MAX_CODE_LINES + 1)},
+    for args in ({}, {"code": "   \n"},
                  {"code": "x" * (coderun.MAX_CODE_CHARS + 1)}):
         bad, ctx = await _run_code(tool, args, asks, None)
         assert not bad.ok and bad.invalid and ctx.steps == []  # (no question was shown)

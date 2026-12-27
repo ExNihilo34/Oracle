@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from oracle import chatsearch, coderun, reminders, risks
+from oracle import chatsearch, coderun, reminders, riskcheck
 from oracle import workfolders as wf
 from oracle.autopilot import Autopilot
 from oracle.schema import UserError
@@ -351,16 +351,13 @@ class RunPythonTool:
         if len(code) > coderun.MAX_CODE_CHARS:
             return _failed(f"That program is too long ({len(code):,} characters; the limit is "
                            f"{coderun.MAX_CODE_CHARS:,}). A shorter one can be run.", invalid=True)
-        if code.count("\n") >= coderun.MAX_CODE_LINES:
-            return _failed(f"That program is too long ({code.count(chr(10)) + 1:,} lines; the limit is "
-                           f"{coderun.MAX_CODE_LINES:,}). A shorter one can be run.", invalid=True)
         hidden = coderun.hidden_characters(code)
         if hidden:  # (the person must be able to read exactly what they allow)
             return _failed(MSG_CODE_HIDDEN.format(char=hidden), invalid=True, step=STEP_CODE_HIDDEN)
         shown = code[:STEP_CODE_CHARS]
         verdict = None
         if kit.auto is not None and kit.auto.on:
-            risk = await asyncio.to_thread(risks.program, code, kit.code_folder, listed=kit.auto.listed)
+            risk = await riskcheck.program(code, kit.code_folder, listed=kit.auto.listed)
             verdict = kit.auto.judge(risk, ctx.user_texts)
         if verdict is not None and verdict.allow:
             ctx.update_step(code=shown, auto=True)

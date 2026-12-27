@@ -57,7 +57,7 @@ a = Analysis(  # noqa: F821
                    "oracle.speech", "oracle.seal", *collect_submodules("sherpa_onnx"),
                    # Oracle 2.6: "Oracle.exe --run-code" runs a program a model wrote, which may
                    # import any of these parts of the standard library (oracle.coderun).
-                   "oracle.coderun", *STDLIB_MODULES,
+                   "oracle.coderun", "oracle.riskcheck", *STDLIB_MODULES,
                    *(name for package in STDLIB_PACKAGES for name in collect_submodules(package)),
                    *collect_submodules("tzdata"),  # (the time zones zoneinfo reads on Windows)
                    *collect_submodules("pypdf"), "pi_heif", *collect_submodules("pi_heif"), *collect_submodules("truststore")],
