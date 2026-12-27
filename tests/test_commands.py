@@ -20,7 +20,7 @@ import pytest
 from oracle import claims, coderun
 from oracle import commands as cm
 from oracle import reach as reach_mod
-from oracle import risks
+from oracle import procutil, risks
 from oracle import workfolders as wf
 from oracle.autopilot import Autopilot
 from oracle.tools import prompt as texts
@@ -583,3 +583,95 @@ async def test_a_look_at_a_running_program_waits_for_it(commands, monkeypatch) -
     assert took < 10 and not ended.waiting and ended.moving and "two" in ended.text and "ended by itself" in ended.text
     after, took = await look(id=program.id, wait="soon")
     assert took < 0.4 and not after.waiting and not after.moving
+
+
+# -- the group a command runs in (Windows) ----------------------------------------------------
+
+
+class Kernel:
+    """The few calls of Windows a job object needs."""
+
+    def __init__(self, *, made=5, joins=1, ended=False):
+        self.made, self.joins, self.ended, self.closed = made, joins, ended, []
+
+    def CreateJobObjectW(self, *_):
+        return self.made
+
+    def OpenProcess(self, *_):
+        return 9
+
+    def AssignProcessToJobObject(self, *_):
+        return self.joins
+
+    def WaitForSingleObject(self, *_):
+        return 0 if self.ended else 258
+
+    def TerminateJobObject(self, *_):
+        return 1
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
+
+
+def windows(monkeypatch, kernel) -> list:
+    monkeypatch.setattr(procutil, "IS_WINDOWS", True)
+    monkeypatch.setattr(procutil, "_k32", kernel, raising=False)
+    monkeypatch.setattr(procutil, "job_limit_flags", lambda *_: 0)
+    for name in ("_PROCESS_SET_QUOTA", "_PROCESS_TERMINATE", "_SYNCHRONIZE"):
+        monkeypatch.setattr(procutil, name, 0, raising=False)
+    ran: list = []
+    monkeypatch.setattr(procutil, "run", lambda args, **_: ran.append(args))
+    return ran
+
+
+def test_a_command_is_never_ended_by_its_number(monkeypatch) -> None:
+    kernel = Kernel()
+    ran = windows(monkeypatch, kernel)
+    job = procutil.Job(strict=True)
+    job.assign(4242)
+    job.close()
+    job.terminate()  # (it ended by itself long ago; 4242 may be any program now)
+    assert ran == [] and 5 in kernel.closed
+    old = procutil.Job()
+    old.assign(4242)
+    old.close()
+    old.terminate()
+    assert ran == [["taskkill", "/PID", "4242", "/T", "/F"]]  # (llama-server and the like, as before)
+
+
+def test_a_group_that_windows_refuses_is_an_error(monkeypatch) -> None:
+    windows(monkeypatch, Kernel(made=None))
+    with pytest.raises(OSError):
+        procutil.Job(strict=True)
+    windows(monkeypatch, Kernel(joins=0))
+    job = procutil.Job(strict=True)
+    with pytest.raises(OSError):
+        job.assign(4242)
+    windows(monkeypatch, Kernel(joins=0, ended=True))
+    procutil.Job(strict=True).assign(4242)  # (it was quicker than Oracle: nothing went wrong)
+
+
+async def test_without_its_group_no_command_is_started(tmp_path, monkeypatch) -> None:  # noqa: F811
+    commands, marker = cm.Commands(tmp_path / "work"), tmp_path / "ran.txt"
+
+    def refuses(*_a: Any, **_k: Any) -> None:
+        raise OSError("no")
+
+    monkeypatch.setattr(cm.procutil, "Job", refuses)
+    line = py(f"open({str(marker)!r}, 'w').close()")
+    assert (await commands.run(line)).failed == cm.MSG_NO_GROUP
+    assert await commands.start(line) == cm.MSG_NO_GROUP
+    await asyncio.sleep(0.5)
+    assert not marker.exists()
+
+
+async def test_a_command_that_got_no_group_is_stopped_and_oracle_says_so(tmp_path, monkeypatch) -> None:  # noqa: F811
+    commands, marker = cm.Commands(tmp_path / "work"), tmp_path / "ran.txt"
+
+    def refuses(self: Any, _pid: int) -> None:
+        raise OSError("no")
+
+    monkeypatch.setattr(cm.procutil.Job, "assign", refuses)
+    result = await commands.run(py(f"import time; time.sleep(1); open({str(marker)!r}, 'w').close()"))
+    await asyncio.sleep(1.5)
+    assert result.failed == cm.MSG_GROUP_FAILED and not marker.exists()

@@ -144,6 +144,7 @@ if IS_WINDOWS:
     _JobObjectExtendedLimitInformation = 9
     _PROCESS_SET_QUOTA = 0x0100
     _PROCESS_TERMINATE = 0x0001
+    _SYNCHRONIZE = 0x00100000
 
     _k32.CreateJobObjectW.restype = wintypes.HANDLE
     _k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
@@ -152,6 +153,8 @@ if IS_WINDOWS:
     _k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     _k32.OpenProcess.restype = wintypes.HANDLE
     _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.WaitForSingleObject.restype = wintypes.DWORD
+    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
@@ -170,9 +173,12 @@ class Job:
     systems it falls back to killing each process group we were given.
 
     ``memory_limit`` (bytes, Windows only): no process in the job may commit more memory than
-    this; an allocation beyond it fails inside that process (Python raises MemoryError)."""
+    this; an allocation beyond it fails inside that process (Python raises MemoryError).
+    ``strict``: on Windows, no group is an OSError, here and in ``assign``, and nothing is ever ended by its
+    number: once a program has ended, Windows may give its number to any other."""
 
-    def __init__(self, kill_on_close: bool = True, memory_limit: Optional[int] = None):
+    def __init__(self, kill_on_close: bool = True, memory_limit: Optional[int] = None, *, strict: bool = False):
+        self.strict = strict
         self._handle = None
         self._pids: list[int] = []
         self.memory_limit = memory_limit if memory_limit and memory_limit > 0 else None
@@ -185,22 +191,33 @@ class Job:
                     info.BasicLimitInformation.LimitFlags = flags
                     if self.memory_limit:
                         info.ProcessMemoryLimit = self.memory_limit
-                    _k32.SetInformationJobObject(h, _JobObjectExtendedLimitInformation,
-                                                 ctypes.byref(info), ctypes.sizeof(info))
+                    if not _k32.SetInformationJobObject(h, _JobObjectExtendedLimitInformation,
+                                                        ctypes.byref(info), ctypes.sizeof(info)) and strict:
+                        _k32.CloseHandle(h)
+                        raise OSError("Windows didn't set the limits of a job object")
                 self._handle = h
+            elif strict:
+                raise OSError("Windows didn't make a job object")
 
     def assign(self, pid: int) -> None:
         self._pids.append(pid)
         if IS_WINDOWS and self._handle:
-            ph = _k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+            ph = _k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE | (_SYNCHRONIZE if self.strict else 0), False, pid)
+            done = False
             if ph:
-                _k32.AssignProcessToJobObject(self._handle, ph)
+                # (One that has ended by itself already can't join a group any more: that is no failure.)
+                done = bool(_k32.AssignProcessToJobObject(self._handle, ph)) or \
+                    (self.strict and _k32.WaitForSingleObject(ph, 0) == 0)
                 _k32.CloseHandle(ph)
+            if self.strict and not done:
+                raise OSError("Windows didn't put a program into its job object")
 
     def terminate(self) -> None:
         """Kill every process in the job (and, on Windows, their children)."""
         if IS_WINDOWS and self._handle:
             _k32.TerminateJobObject(self._handle, 1)
+            return
+        if IS_WINDOWS and self.strict:
             return
         import signal
         for pid in self._pids:

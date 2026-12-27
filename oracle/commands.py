@@ -53,6 +53,10 @@ GRACE = 3.0  # between asking a program to end and ending it
 CUT = "\n[… {n:,} characters left out …]\n"
 
 MSG_CANT_START = "The command couldn't be started on this computer."
+MSG_NO_GROUP = ("The command wasn't run: Windows didn't set up the group that Oracle needs to end a command and "
+                "everything it starts. Trying again, or restarting the computer, may help.")
+MSG_GROUP_FAILED = ("Oracle stopped the command right after its start: Windows didn't put it into the group that Oracle "
+                    "needs to end it and everything it starts. Check whether it did something before you run it again.")
 MSG_NO_FOLDER = "That folder doesn't exist on this computer."
 MSG_TOO_MANY = f"{MAX_RUNNING} programs are running already. One has to be stopped first."
 
@@ -253,17 +257,24 @@ class Commands:
     async def _open(self, command: str, folder: str, output: Output) -> _Child | str:
         """Start it, or say why not."""
         where = Path(folder) if folder else self.folder
+        job: procutil.Job | None = None
         try:
             if not folder:
                 await asyncio.to_thread(where.mkdir, parents=True, exist_ok=True)
             elif not await asyncio.to_thread(where.is_dir):
                 return MSG_NO_FOLDER
-            job = procutil.Job(kill_on_close=True)
+            try:
+                job = procutil.Job(kill_on_close=True, strict=True)
+            except OSError:
+                log.warning("A command wasn't started: no job object", exc_info=True)
+                return MSG_NO_GROUP
             proc = await asyncio.create_subprocess_exec(
                 *shell_args(command), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT, cwd=str(where), env=child_env(), **procutil.hidden_kwargs())
         except (OSError, ValueError) as exc:
             log.warning("A command couldn't be started (%s).", type(exc).__name__)
+            if job is not None:
+                job.close()
             return MSG_CANT_START
         try:
             job.assign(proc.pid)
@@ -272,7 +283,7 @@ class Commands:
             with contextlib.suppress(ProcessLookupError, OSError):
                 proc.kill()
             job.close()
-            return MSG_CANT_START
+            return MSG_GROUP_FAILED
         return _Child(proc, job, output)
 
     async def run(self, command: str, folder: str = "") -> CommandResult:
