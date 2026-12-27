@@ -70,18 +70,34 @@ def test_other_times_are_not_taken_for_it(text: object) -> None:
     ("take no longer than two minutes", 2),
     ("Keep going for a maximum of 90 minutes", 90),
     ("Improve the game and stop at 9 pm", 120),
+    ("Improve my game, 10 minutes max", 10),
+    ("Build a snake game in under 10 minutes", 10),
+    ("Build a snake game within 10 minutes", 10),
+    ("Work up to 30 minutes on it", 30),
+    ("Please improve this. You have 1 hour max.", 60),
+    ("Spend less than 30 minutes on this", 30),
+    ("Limit yourself to 15 minutes", 15),
+    ("Improve this. Quit after 10 minutes", 10),
+    ("Improve this. Finish by 9 pm", 120),
+    ("Not longer than 30 minutes please: fix the tests", 30),
+    ("You've got 20 minutes to improve this", 20),
+    ("You\u2019ve got 20 minutes to improve this", 20),
+    ("Work on it for 10 minutes or less", 10),
+    ("Work on it until 9 pm at the latest", 120),
+    ("Work for 3 hours. Actually, at most 1 hour.", 60),
 ])
 def test_a_limit_is_not_a_time_to_fill(text: str, minutes: int) -> None:
     found = worktime.asked(text, NOW)
     assert found is not None and found.limit and found.seconds == minutes * 60
-    assert found.until is ("stop at" in text)
+    assert found.until is ("9 pm" in text)
 
 
 @pytest.mark.parametrize("text", [
     "Write a timer, beep and stop after 15 minutes", "Work on a script that takes at most 10 minutes",
     "Work on a talk of at most 10 minutes", "Make a video of at most 10 minutes", "Make a server that doesn't run longer than 2 hours",
     "Write a program with a loop, then stop after 10 minutes", "I don't work more than 2 hours", "Work on at most 10 files",
-    "It took at most 10 minutes", "Stop at 3 items", "\"Stop after 15 minutes\" is the title. What do you think?",
+    "It took at most 10 minutes", "Stop at 3 items", "Write a script that answers within 10 minutes", "Make the build finish within 10 minutes",
+    "Make a video, 10 minutes max", "Do you have 10 minutes?", "I will finish by 9 pm", "Write a story about a day. It should finish by 9 pm", "\"Stop after 15 minutes\" is the title. What do you think?",
 ])
 def test_a_limit_of_something_else_is_none_for_oracle(text: str) -> None:
     assert worktime.asked(text, NOW) is None

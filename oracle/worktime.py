@@ -47,32 +47,39 @@ _BETWEEN = r"(?P<between>[^.!?;\n]{0,160}?)"
 _SPAN = (r"(?:(?P<half>half\s+an\s+hour)|(?P<couple>a\s+couple\s+(?:of\s+)?hours)|"
          rf"(?P<n>{_NUMBER})(?P<andhalf>\s+and\s+a\s+half)?(?:\s*-\s*|\s*)(?P<unit>{_UNIT})\b"
          rf"(?:\s*(?:and\s+)?(?:(?P<plushalf>a\s+half)|(?P<m>{_NUMBER})\s*(?P<unit2>minutes?|mins?|m)\b))?)")
+_MAX_AFTER = r",?\s*(?:max(?:imum)?|at\s+(?:the\s+)?most|tops|or\s+less)\b"  # ("10 minutes max")
 _FOR = re.compile(
     _ORDER + _BETWEEN + r"(?:\bfor\s+|\bthe\s+next\s+|(?<=spend)\s+|(?<=take)\s+)(?:(?:at\s+least|about|around|another|the\s+next|"
-    r"a\s+(?:full|whole|good|total\s+of)|roughly)\s+)*" + _SPAN + r"(?P<most>,?\s*(?:max(?:imum)?|at\s+(?:the\s+)?most|tops)\b)?",
+    r"a\s+(?:full|whole|good|total\s+of)|roughly)\s+)*" + _SPAN + rf"(?P<most>{_MAX_AFTER})?",
     re.IGNORECASE)
 _UNTIL = re.compile(
     _ORDER + _BETWEEN + r"\b(?:until|till|til)\s+(?:about\s+|around\s+)?"
-    r"(?:(?P<word>noon|midnight|(?:tomorrow\s+)?morning)|(?P<h>\d{1,2})(?::(?P<min>\d{2}))?\s*(?P<ap>[ap]\.?m\b\.?)?(?![\d:%]))",
-    re.IGNORECASE)
+    r"(?:(?P<word>noon|midnight|(?:tomorrow\s+)?morning)|(?P<h>\d{1,2})(?::(?P<min>\d{2}))?\s*(?P<ap>[ap]\.?m\b\.?)?(?![\d:%]))"
+    r"(?P<most>,?\s*at\s+the\s+latest\b)?", re.IGNORECASE)
 _NIGHT = re.compile(_ORDER + _BETWEEN + r"\b(?:overnight|(?:all|through(?:out)?\s+the|the\s+whole)\s+night)\b", re.IGNORECASE)
 # A limit: "at most", "no longer than", "stop after", "don't take more than".
 _MOST = r"(?:at\s+(?:the\s+)?most|(?:no|not)\s+(?:more|longer)\s+than|(?:a\s+)?max(?:imum)?(?:\s+of)?)"
 _LIMIT_ORDER = _ORDER.replace("(?:work|", "(?:work|fix|improve|research|investigate|look\\s+into|debug|refactor|polish|optimi[sz]e|", 1)
-_AT_MOST = re.compile(_LIMIT_ORDER + _BETWEEN + rf"(?:\bfor\s+(?:{_MOST}|up\s+to|less\s+than|under)|(?<=take)\s+up\s+to|"
-                      rf"(?<=spend)\s+up\s+to|\b{_MOST})\s+(?:another\s+)?" + _SPAN, re.IGNORECASE)
+_AT_MOST = re.compile(_LIMIT_ORDER + _BETWEEN + rf"(?:\bfor\s+(?:{_MOST}|up\s+to|less\s+than|under)|(?<=take)\s+(?:up\s+to|less\s+than|under)|"
+                      rf"(?<=spend)\s+(?:up\s+to|less\s+than|under)|(?<=work)\s+up\s+to|\b{_MOST})\s+(?:another\s+)?" + _SPAN, re.IGNORECASE)
+_MAKE_ORDER = _LIMIT_ORDER.replace("(?:work|", "(?:build|make|create|write|finish|do|work|", 1)
+_WITHIN = re.compile(_MAKE_ORDER + _BETWEEN + rf"\b(?:within|in\s+(?:{_MOST}|under|less\s+than))\s+" + _SPAN, re.IGNORECASE)
+_SPAN_MAX = re.compile(_LIMIT_ORDER + _BETWEEN + r"(?<![\d.,])\b" + _SPAN + _MAX_AFTER, re.IGNORECASE)
+_YOURSELF = re.compile(rf"\blimit\s+yourself\s+to\s+(?:{_MOST}\s+)?" + _SPAN, re.IGNORECASE)
 _NO_MORE = re.compile(r"(?:^|[.!?;:,\n]\s*|\b(?:please|but|and)\s+)(?:please\s+)?(?:don.?t|do\s+not|never)\s+(?:work|spend|take|use|go\s+on|"
                       r"continue|keep\s+(?:going|working)|run)\b" + _BETWEEN + r"\b(?:more|longer)\s+than\s+" + _SPAN, re.IGNORECASE)
 # (a sentence of its own: "At most 10 minutes." "You have half an hour.")
-_ALONE = re.compile(rf"(?:^|[.!?;\n]\s*)(?:please\s+)?(?:(?:you\s+have\s+|for\s+)?{_MOST}\s+|you\s+(?:only\s+)?have\s+(?:only\s+)?|"
+_ALONE = re.compile(rf"(?:^|[.!?;\n]\s*)(?:(?:please|actually|sorry|but)\s*,?\s+)*(?:(?:for\s+)?{_MOST}\s+|"
+                    rf"(?P<have>you(?:\s+(?:only\s+)?have|.ve\s+(?:only\s+)?got)\s+)(?:only\s+|{_MOST}\s+)?|"
                     r"time\s+limit(?:\s+is|\s+of|\s*:)?\s*)" + _SPAN +
-                    r"(?:,?\s+(?:please|of\s+work|(?:in\s+)?total|(?:for|on)\s+(?:this|it|that)))*\s*(?=[.!?;\n]|$)", re.IGNORECASE)
-_STOP = r"(?P<lead>^|[.!?;\n]\s*|,\s*|\b(?:and|but|then)\s+)(?:(?:and|but|then|please)\s+)*stop\s+(?:working\s+)?"
-_STOP_AFTER = re.compile(_STOP + rf"after\s+(?:{_MOST}\s+|about\s+)?" + _SPAN, re.IGNORECASE)
-_STOP_AT = re.compile(_STOP + r"(?:at|by)\s+(?:(?P<word>noon|midnight)|(?P<h>\d{1,2})(?=:|\s*[ap]\.?m\b)(?::(?P<min>\d{2}))?\s*"
+                    rf"(?:{_MAX_AFTER})?(?(have)(?:\s+to\s+[^.!?;\n]{{1,120}})?)"
+                    r"(?:,?\s+(?:please|of\s+work|(?:in\s+)?total|(?:for|on)\s+(?:this|it|that)))*\s*(?=[.!?;:\n]|$)", re.IGNORECASE)
+_STOP = r"(?P<lead>^|[.!?;\n]\s*|,\s*|\b(?:and|but|then)\s+)(?:(?:and|but|then|please)\s+)*"
+_STOP_AFTER = re.compile(_STOP + rf"(?:stop|quit)\s+(?:working\s+)?after\s+(?:{_MOST}\s+|about\s+)?" + _SPAN, re.IGNORECASE)
+_STOP_AT = re.compile(_STOP + r"(?:(?:stop|quit)\s+(?:working\s+)?|finish\s+|be\s+(?:done|finished)\s+)(?:at|by)\s+(?:(?P<word>noon|midnight)|(?P<h>\d{1,2})(?=:|\s*[ap]\.?m\b)(?::(?P<min>\d{2}))?\s*"
                       r"(?P<ap>[ap]\.?m\b\.?)?(?![\d:%]))", re.IGNORECASE)
 _LEAD_ORDER = re.compile(_LIMIT_ORDER, re.IGNORECASE)
-_THING = re.compile(r"\b(?:of|takes?|taking|to\s+last)\s*$", re.IGNORECASE)  # ("a talk of at most 10 minutes")
+_THING = re.compile(r"\b(?:of|takes?|taking|to\s+last|finish|respond|complete|answer|load)\s*$", re.IGNORECASE)  # ("a talk of at most 10 minutes")
 # Between the order and the time: the time then belongs to the thing that is made, not to the work.
 _ELSEWHERE = re.compile(
     r"\b(?:that|which|who|when|if|after|before|because|runs?|running|lasts?|lasting|waits?|waiting|sleeps?|timer|timeout|alarm|"
@@ -146,7 +153,9 @@ def _stops_oracle(match: re.Match[str], text: str) -> bool:
 
 def _limit(text: str, now: datetime) -> WorkTime | None:
     """The most the reply may take, when the person said so."""
-    found = [_span(m) for m in _AT_MOST.finditer(text) if _meant(m, text) and not _THING.search(m.group("between"))]
+    found = [_span(m) for pattern in (_AT_MOST, _WITHIN, _SPAN_MAX) for m in pattern.finditer(text)
+             if _meant(m, text) and not _THING.search(m.group("between"))]
+    found += [_span(m) for m in _YOURSELF.finditer(text)]
     found += [_span(m) for m in _NO_MORE.finditer(text) if not _ELSEWHERE.search(m.group("between"))]
     found += [_span(m) for m in _ALONE.finditer(text)]
     found += [_span(m) for m in _STOP_AFTER.finditer(text) if _stops_oracle(m, text)]
@@ -183,7 +192,7 @@ def asked(text: object, now: datetime | None = None) -> WorkTime | None:
         if _meant(match, text):
             seconds = _seconds_until(match, now)
             if seconds >= MIN_SECONDS:
-                return WorkTime(min(seconds, MAX_SECONDS), until=True)
+                return WorkTime(min(seconds, MAX_SECONDS), until=True, limit=bool(match.group("most")))
     for match in _NIGHT.finditer(text):
         if _meant(match, text):
             at = now.replace(hour=OVERNIGHT, minute=0, second=0, microsecond=0)
