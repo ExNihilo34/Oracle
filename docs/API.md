@@ -1108,7 +1108,7 @@ Oracle except where only the person may decide ("bypass", 3.8).
 * The mode and the list belong to the machine that keeps the chats, so every device shows the same ones.
   Any paired device may change them, as any may answer the questions themselves.
 * The rules are in one place, `oracle/risks.py` (what is risky) and `oracle/autopilot.py` (who answers); a
-  client never decides by itself. Auto asks about deleting for good, sending something out, passwords and
+  client never decides by itself. Auto asks about deleting for good (not a file that the same command writes again right after), sending something out, passwords and
   keys, changes to the computer or to Oracle, stopping programs, code straight from the internet, other
   computers, sensitive windows, anything that looks like trading or money, and whatever Oracle can't read. A
   message of the person that sets a limit ("ask me first") counts more than Auto. Bypass asks only about

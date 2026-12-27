@@ -31,6 +31,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from oracle import startnames, starts
+from oracle.rewrites import without_rewrites
 from oracle.shortcuts import read_shortcut
 
 # The risk -> how the question explains itself ("Oracle is asking because ..."). The word travels
@@ -601,7 +602,7 @@ def command(text: str, folder_: str = "", *, listed: Sequence[str] = (), read: b
     if read and inside not in ALWAYS:
         started = _scripts(text, folder_, listed)
         inside = started if started in ALWAYS else inside or started
-    return inside if inside in ALWAYS else _shell(text) or inside
+    return inside if inside in ALWAYS else _shell(without_rewrites(text)) or inside
 
 
 def opening(path: str, *, listed: Sequence[str] = ()) -> str:

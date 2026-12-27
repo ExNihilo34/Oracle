@@ -1031,6 +1031,9 @@ chat's system message.
   length, and `command(...)` the same for a command, which can carry a whole file (`commands.fits`: what each system starts). A long one is looked at in a child (`Oracle.exe --check-program`), because some texts take the patterns
   minutes and Oracle would stand still. No answer in 30 seconds, or a child that fails, is `"hidden"`: the person is asked.
   `sweep()` (3.12) removes, at Oracle's start, the folders of looks that a killed Oracle left behind.
+* `rewrites.py` (after 3.12.0): `without_rewrites(command)` takes out a deletion that the same command makes good at once
+  (`rm -f a.py && cat > a.py <<'EOF' ...`), so `risks.command` calls it no deletion. The owner's decision of 2026-12-27;
+  the module says exactly what counts. Any other deletion is asked about in Auto.
 * `coderun.py`: `run_code(code, workdir=, temp_dir=, timeout=)` → `CodeResult(output, error,
   timed_out, failed, files, truncated)`. The parent writes the program to a temp file and starts
   `child_command()` (`Oracle.exe --run-code`, or `python -m oracle --run-code` from source);
