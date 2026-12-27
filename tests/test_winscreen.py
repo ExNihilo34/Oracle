@@ -389,12 +389,35 @@ def test_a_browser_window_is_read_whole_or_not_at_all():
     assert find(Node(kids=[page, *[Node(1)] * 2_000])) is None
 
 
+def test_the_empty_frames_of_edge_and_chrome_are_passed_over():
+    """As they were on a real PC (December 2026): documents of the browser's own, without an address, around the page."""
+    def view(cls, *kids):
+        return Node(uia._DOCUMENT, cls, "", "view_1058", kids)
+
+    def page(address, cls=""):
+        return Node(50033, uia._PAGE_CLASS, "", "716", [Node(uia._DOCUMENT, cls, address, "RootWebArea")])
+
+    find = uia.find_address
+    around = [view("WebView"), view("ContentsWebView"), view("NewTabFooterWebView"), view("HubWebView")]
+    assert find(Node(kids=[*around, page("https://example.org/")])) == "https://example.org/"
+    assert find(Node(kids=[page("https://example.org/"), view("WebView", page("https://robinhood.com/"))])) == \
+        "https://example.org/\nhttps://robinhood.com/"
+    assert find(Node(kids=around)) is None  # (no page at all)
+    assert find(Node(kids=[*around, page("")])) is None  # (one that doesn't tell yet)
+    assert find(Node(kids=[page("https://example.org/"), page("", "own-class")])) is None
+    assert find(Node(kids=[page("https://example.org/"), Node(uia._DOCUMENT, "own-class", "", "RootWebArea")])) is None
+
+
 def test_the_frame_that_is_used():
     frame, page = Node(uia._DOCUMENT, value="https://robinhood.com/"), Node(uia._DOCUMENT, value="https://example.org/")
     button = Node(uia._BUTTON)
     around = {button: frame, frame: page, page: None}
     assert uia.pages_around(button, around.get) == {"https://robinhood.com/", "https://example.org/"}
     assert uia.pages_around(None, around.get) == set()
+    silent, view = Node(uia._DOCUMENT, value=""), Node(uia._DOCUMENT, "WebView", "")
+    around = {button: silent, silent: page, page: view, view: None}
+    assert uia.pages_around(button, around.get) is None  # (the frame that would get the click doesn't tell)
+    assert uia.pages_around(page, around.get) == {"https://example.org/"}
 
 
 def test_what_is_under_the_pointer(tmp_path):

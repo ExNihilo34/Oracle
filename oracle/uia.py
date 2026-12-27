@@ -33,7 +33,7 @@ _ELEMENT_FROM_HANDLE, _RAW_VIEW_WALKER = 6, 16
 _FIRST_CHILD, _NEXT_SIBLING = 4, 6
 _GET_PROPERTY = 10
 _BAR_CLASS, _BAR_ID = "OmniboxViewViews", "urlbar-input"  # Chrome, Edge, Brave ...; Firefox
-_PAGE_CLASS = "Chrome_RenderWidgetHostHWND"
+_PAGE_CLASS, _ROOT_ID = "Chrome_RenderWidgetHostHWND", "RootWebArea"
 
 
 class _GUID(ctypes.Structure):
@@ -236,6 +236,10 @@ def find_address(window: Any, clock: Any = time.monotonic) -> str | None:
         if kind == _DOCUMENT or cls == _PAGE_CLASS:
             page = _page(element)
             if page is None:
+                # (Edge and Chrome keep empty frames of their own, a "WebView" or "HubWebView", beside the page.)
+                if kind == _DOCUMENT and cls and cls != _PAGE_CLASS and element.prop(_P_AUTOMATION_ID) != _ROOT_ID:
+                    todo.extend((child, in_toolbar) for child in element.children())
+                    continue
                 return None
             pages.add(page)
             continue
@@ -247,8 +251,9 @@ def find_address(window: Any, clock: Any = time.monotonic) -> str | None:
     return "\n".join(sorted(pages | bars)) if pages and not todo else None
 
 
-def pages_around(element: Any, parent: Any) -> set[str]:
-    """The addresses of the pages this element lies in: a frame of another site, too."""
+def pages_around(element: Any, parent: Any) -> set[str] | None:
+    """The addresses of the pages this element lies in: a frame of another site, too. None: the innermost one
+    doesn't tell its address."""
     out = set()
     for _ in range(100):
         if element is None:
@@ -257,12 +262,14 @@ def pages_around(element: Any, parent: Any) -> set[str]:
             value = element.prop(_P_VALUE)
             if isinstance(value, str) and value.strip():
                 out.add(value.strip())
+            elif not out:
+                return None
         element = parent(element)
     return out
 
 
 _automation: _Automation | None = None
-_woken: set[int] = set()
+_silent: set[int] = set()  # windows that told nothing the last time: they aren't waited for again
 
 
 def _ready() -> _Automation:
@@ -317,16 +324,18 @@ def browser_address(hwnd: int, point: tuple[int, int] | None = None) -> str | No
         return None
     try:
         uia = _ready()
-        window = uia.window(hwnd)
-        found = find_address(window) if window is not None else None
-        if found is None and window is not None and hwnd not in _woken:
-            _woken.add(hwnd)  # (a browser starts to tell about its pages when it is asked for the first time)
-            time.sleep(0.4)
-            found = find_address(window)
-        if found is None:
-            return None
-        inner = pages_around(uia.at(*point) if point else uia.focused(), lambda e: uia.step(e._p, _PARENT))
-        return "\n".join(sorted({*found.split("\n"), *inner}))
+        for last in (hwnd in _silent, True):
+            window = uia.window(hwnd)
+            inner = pages_around(uia.at(*point) if point else uia.focused(), lambda e: uia.step(e._p, _PARENT))
+            found = find_address(window) if window is not None else None
+            if found is not None and inner is not None:
+                _silent.discard(hwnd)
+                return "\n".join(sorted({*found.split("\n"), *inner}))
+            if last:
+                break
+            time.sleep(0.4)  # (a browser starts to tell about its pages when it is asked for the first time)
+        _silent.add(hwnd)
+        return None
     except Exception:  # noqa: BLE001 - it can't be told: the person is asked
         log.debug("Reading a browser's address failed", exc_info=True)
         return None
