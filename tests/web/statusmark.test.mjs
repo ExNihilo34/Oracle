@@ -2,7 +2,7 @@
 // (node --test tests/web/statusmark.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { statusMark, MOTION, START, advance, frame, colorAt } from '../../oracle/web/assets/ui/statusmarkstate.js';
+import { statusMark, MOTION, START, advance, frame } from '../../oracle/web/assets/ui/statusmarkstate.js';
 
 const at = (state, more = {}, server = { state: 'running' }) =>
   statusMark({ connection: 'ok', status: { model: { id: 'gemma', name: 'Gemma', state }, server }, chats: [], ...more });
@@ -52,21 +52,11 @@ test('it turns clockwise, at the speed of its state, and never jumps', () => {
 test('what stands still stands upright', () => {
   for (const look of ['offline', 'problem', 'empty']) {
     assert.equal(MOTION[look], undefined);
-    assert.deepEqual(frame(advance({ turn: 0.4, color: 0.4, blink: 0.4 }, look, 1), look), { angle: 0, color: null, light: 1, glow: 0 });
+    assert.deepEqual(frame(advance({ turn: 0.4, blink: 0.4 }, look, 1), look), { angle: 0, light: 1, glow: 0 });
   }
 });
 
 test('it never blinks faster than twice a second, and the calm state draws few pictures', () => {
   for (const m of Object.values(MOTION)) assert.ok(m.blink >= 0.5 && m.fps <= 24);
   assert.ok(MOTION.ready.fps <= 12);
-});
-
-test('the colours start at Oracle’s green, close the circle and stay clear of amber and red', () => {
-  assert.deepEqual(colorAt(0), [61, 214, 140]);
-  assert.deepEqual(colorAt(1), colorAt(0));
-  for (let x = 0; x < 1; x += 0.01) {
-    const [r, g, b] = colorAt(x);
-    assert.ok(r < Math.max(g, b), `${r},${g},${b}`);
-  }
-  assert.equal(frame(START, 'starting').color, null);
 });

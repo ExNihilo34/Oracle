@@ -374,9 +374,10 @@ Desktop (≥ 900 px):
 * **Connection lost**: a slim banner at the top of the main column ("Reconnecting…" with a small
   spinner) when `/api/events` drops; auto-reconnect with backoff; the logo in the
   sidebar's status row falls to pieces (amber while it tries again, red and crossed out when it can't).
-* **The logo in the status row** (3.12; the owner asked for it: turning clockwise, glowing, blinking, going
-  through its colours): `ui/statusmarkstate.js` decides the state from the status, `ui/statusmark.js` draws
-  it. Every state has its own shape, not only its colour. A model that isn't in memory is still "Connected":
+* **The logo in the status row** (3.12; the owner asked for it: turning clockwise, glowing, blinking;
+  green only while connected or writing, no other colours): `ui/statusmarkstate.js` decides the state from the status, `ui/statusmark.js` draws
+  it. Every state has its own shape, not only its colour, except
+  "writing a reply": that is the whole logo, faster and brighter (the owner wanted no dot in it), and with a thicker ring under reduced motion. A model that isn't in memory is still "Connected":
   it loads with the next message. A timer draws 12 pictures a second while Oracle rests and 24 while it
   works, none while the page or sidebar is hidden, and `prefers-reduced-motion` keeps it still. Don't turn
   it into a CSS animation: that runs at the screen's full rate, on the graphics card the model needs.

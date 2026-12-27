@@ -2,10 +2,12 @@
 // a page so it can be tested (tests/web/statusmark.test.mjs). ui/statusmark.js draws it. The iPhone app
 // has the same states and speeds (StatusLook in ios/Oracle/Design/LogoMark.swift): change both.
 //
-// Each state has a shape of its own, so it can be told without its colour and while nothing moves:
-//   'ready'     Oracle answers: the whole logo, turning slowly. Also when the model isn't in memory: it
+// Each state but 'working' has a shape of its own, so it can be told without its colour and while nothing
+// moves. (The owner didn't want a dot in the middle while a reply is written: speed and glow tell it, and
+// with "Reduce motion", where nothing moves, a thicker ring.)
+//   'ready'     Oracle answers: the whole logo in Oracle's green, turning slowly. Also when the model isn't in memory: it
 //               loads by itself with the next message, so nothing is disconnected.
-//   'working'   a reply is being written: the whole logo with a dot in the middle, turning fast
+//   'working'   a reply is being written: the whole logo, turning fast and glowing more
 //   'starting'  connecting, llama.cpp is starting, or the model is loading: three quarters of the ring
 //   'retrying'  the connection dropped and is tried again: the ring in pieces
 //   'offline'   Oracle can't be reached: the ring in pieces, crossed out, still
@@ -34,29 +36,18 @@ export function statusMark({ status, connection, chats } = {}) {
   return { look: 'ready', words: 'Connected.' };
 }
 
-// turn, colors, blink: seconds for one clockwise turn, once through the colours, and one blink.
+// turn, blink: seconds for one clockwise turn and for one blink.
 // low: how dark a blink gets. glow: how strong the light behind the logo is at its brightest.
 // fps: as few pictures a second as still look smooth at 16 px, since the graphics card also runs the model.
 export const MOTION = {
-  ready: { turn: 8, colors: 24, blink: 4, low: 0.55, glow: 0.45, fps: 12 },
-  working: { turn: 1.6, colors: 6, blink: 1, low: 0.45, glow: 0.8, fps: 24 },
-  starting: { turn: 2.4, colors: 0, blink: 1.6, low: 0.45, glow: 0.4, fps: 24 },
-  retrying: { turn: 5, colors: 0, blink: 1.2, low: 0.5, glow: 0.3, fps: 12 },
+  ready: { turn: 8, blink: 4, low: 0.55, glow: 0.45, fps: 12 },
+  working: { turn: 1.6, blink: 1, low: 0.45, glow: 0.8, fps: 24 },
+  starting: { turn: 2.4, blink: 1.6, low: 0.45, glow: 0.4, fps: 24 },
+  retrying: { turn: 5, blink: 1.2, low: 0.5, glow: 0.3, fps: 12 },
 };
 
-// Green, teal, blue, violet and back. Never amber or red: those mean something.
-const COLORS = [[61, 214, 140], [63, 208, 201], [91, 184, 245], [161, 140, 247], [91, 184, 245], [63, 208, 201]];
-
-/** The colour at a place in the cycle (0..1), as [r, g, b]. */
-export function colorAt(place) {
-  const x = (((place % 1) + 1) % 1) * COLORS.length;
-  const i = Math.floor(x) % COLORS.length;
-  const next = COLORS[(i + 1) % COLORS.length];
-  return COLORS[i].map((v, k) => Math.round(v + (next[k] - v) * (x - Math.floor(x))));
-}
-
-/** Where the movement stands: turn, color and blink each run from 0 to 1 and start again. */
-export const START = Object.freeze({ turn: 0, color: 0, blink: 0 });
+/** Where the movement stands: turn and blink each run from 0 to 1 and start again. */
+export const START = Object.freeze({ turn: 0, blink: 0 });
 
 /** The next place after `seconds`. It goes on from where it was, so a change of state never jumps. */
 export function advance(at, look, seconds) {
@@ -65,19 +56,17 @@ export function advance(at, look, seconds) {
   const dt = Math.max(0, Math.min(0.25, seconds)); // (after a pause it goes on, it doesn't catch up)
   return {
     turn: (at.turn + dt / m.turn) % 1,
-    color: m.colors ? (at.color + dt / m.colors) % 1 : at.color,
     blink: (at.blink + dt / m.blink) % 1,
   };
 }
 
-/** What to draw there: degrees clockwise, colour (null: the state's own, from the CSS), light 0..1, glow 0..1. */
+/** What to draw there: degrees clockwise, light 0..1, glow 0..1. */
 export function frame(at, look) {
   const m = MOTION[look];
-  if (!m) return { angle: 0, color: null, light: 1, glow: 0 };
+  if (!m) return { angle: 0, light: 1, glow: 0 };
   const bright = 0.5 + 0.5 * Math.cos(at.blink * 2 * Math.PI);
   return {
     angle: at.turn * 360,
-    color: m.colors ? colorAt(at.color) : null,
     light: m.low + (1 - m.low) * bright,
     glow: m.glow * (0.25 + 0.75 * bright),
   };
