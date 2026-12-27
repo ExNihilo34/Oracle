@@ -191,7 +191,9 @@ folder (**Change…** to put it elsewhere), kept in step with the home's copy ev
 both ways. On the home the folder is also a work folder, "Shared", that a chat can switch on
 in the **+** menu. A file changed on two machines at once is kept twice ("… (conflict,
 Gaming PC …)"); anything a sync deletes or replaces goes to Oracle's own trash for 30 days.
-Hidden and temporary files, links and files over 4 GB aren't copied.
+Hidden and temporary files, links and files over 4 GB aren't copied. A file that another program has
+open is left alone everywhere until it is closed. If you delete the whole folder on one machine, it
+comes back; switch **Shared folder** off there instead.
 
 **Monitor.** The Monitor's **Jobs** part lists every reply being written on any machine, and
 **Shared folder** says whether this machine's copy is in step.

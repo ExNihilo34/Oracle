@@ -5,7 +5,9 @@ Mac mini's gateway through the Mac mini's gate, as in tests/test_sync_app.py."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -218,3 +220,197 @@ def test_the_index_hashes_only_what_changed(tmp_path) -> None:  # noqa: F811
         assert len(calls) == 2
     finally:
         shared_mod._file_sha = real
+
+
+def locked(monkeypatch, *paths: Path) -> None:
+    """These files can't be read, as while another program on Windows has them open for itself."""
+    real = shared_mod._file_sha
+
+    def read(path):
+        if Path(path) in paths:
+            raise PermissionError(13, "The process cannot access the file")
+        return real(path)
+
+    monkeypatch.setattr(shared_mod, "_file_sha", read)
+
+
+@pytest.mark.parametrize("side", ["here", "home"])
+async def test_a_file_that_cannot_be_read_right_now_is_not_a_deleted_one(linked, monkeypatch, side) -> None:
+    two, mac_dir, pc_dir = linked
+    pc = two.pc
+    (mac_dir / "budget.xlsx").write_bytes(b"one")
+    await pc.mirror.run_once()
+    mine, other = (pc_dir, mac_dir) if side == "here" else (mac_dir, pc_dir)
+    (mine / "budget.xlsx").write_bytes(b"one and two")  # (saved, and still open in the program)
+    with monkeypatch.context() as m:
+        locked(m, mine / "budget.xlsx")
+        await pc.mirror.run_once()
+        assert (other / "budget.xlsx").read_bytes() == b"one"
+        assert (mine / "budget.xlsx").read_bytes() == b"one and two"
+        assert pc.mirror.state == "ok" and "can't be read right now" in pc.mirror.text
+    await pc.mirror.run_once()  # (closed: now the change goes over, and it is no conflict)
+    assert (other / "budget.xlsx").read_bytes() == b"one and two"
+    assert pc.mirror.conflicts == 0 and pc.mirror.text == "In step with Mac mini."
+
+
+@pytest.mark.parametrize("side", ["here", "home"])
+async def test_a_folder_that_cannot_be_listed_deletes_nothing(linked, monkeypatch, side) -> None:
+    two, mac_dir, pc_dir = linked
+    pc = two.pc
+    (mac_dir / "Notes").mkdir()
+    (mac_dir / "Notes" / "plan.md").write_bytes(b"plan")
+    (mac_dir / "top.txt").write_bytes(b"top")
+    await pc.mirror.run_once()
+    mine, other = (pc_dir, mac_dir) if side == "here" else (mac_dir, pc_dir)
+    real = os.scandir
+    for shut in (mine / "Notes", mine):
+        with monkeypatch.context() as m:
+            def scandir(path, shut=shut):
+                if Path(path) == shut:
+                    raise PermissionError(1, "Operation not permitted")
+                return real(path)
+
+            m.setattr(shared_mod.os, "scandir", scandir)
+            await pc.mirror.run_once()
+        assert (other / "Notes" / "plan.md").exists() and (other / "top.txt").exists(), shut
+    (mine / "Notes" / "plan.md").unlink()  # (a real deletion still goes over)
+    await pc.mirror.run_once()
+    assert not (other / "Notes" / "plan.md").exists() and (other / "top.txt").exists()
+
+
+@pytest.mark.parametrize("side", ["here", "home"])
+async def test_files_beyond_the_limits_are_not_deleted_on_the_other_side(linked, monkeypatch, side) -> None:
+    two, mac_dir, pc_dir = linked
+    pc = two.pc
+    for name in ("a.txt", "b.txt", "z.txt"):
+        (mac_dir / name).write_bytes(name.encode())
+    await pc.mirror.run_once()
+    mine, other = (pc_dir, mac_dir) if side == "here" else (mac_dir, pc_dir)
+    with monkeypatch.context() as m:
+        m.setattr(shared_mod, "MAX_FILES", 2)
+        await pc.mirror.run_once()
+    assert (other / "z.txt").exists() and (mine / "z.txt").exists()
+    with monkeypatch.context() as m:
+        m.setattr(shared_mod, "MAX_FILE_BYTES", 8)
+        (mine / "a.txt").write_bytes(b"grown over the limit")
+        await pc.mirror.run_once()
+    assert (other / "a.txt").read_bytes() == b"a.txt"
+
+
+@pytest.mark.parametrize("side", ["here", "home"])
+async def test_another_place_for_the_folder_deletes_nothing(linked, tmp_path, side) -> None:  # noqa: F811
+    two, mac_dir, pc_dir = linked
+    mac, pc = two.mac, two.pc
+    (mac_dir / "keep.txt").write_bytes(b"keep")
+    await pc.mirror.run_once()
+    new = tmp_path / side / "Elsewhere"
+    new.parent.mkdir()
+    await (pc if side == "here" else mac).update_settings({"sharedFolderPath": str(new)})
+    await pc.mirror.run_once()
+    assert (new / "keep.txt").read_bytes() == b"keep"
+    assert (mac_dir / "keep.txt").exists() and (pc_dir / "keep.txt").exists()
+    # From here on it is compared as before: a deletion goes over again.
+    (new / "keep.txt").unlink()
+    await pc.mirror.run_once()
+    assert not ((mac_dir if side == "here" else pc_dir) / "keep.txt").exists()
+
+
+async def test_a_whole_folder_that_is_gone_here_comes_back(linked) -> None:
+    two, mac_dir, pc_dir = linked
+    pc = two.pc
+    (mac_dir / "keep.txt").write_bytes(b"keep")
+    await pc.mirror.run_once()
+    shutil.rmtree(pc_dir)
+    await pc.mirror.run_once()
+    assert (mac_dir / "keep.txt").exists() and (pc_dir / "keep.txt").read_bytes() == b"keep"
+
+
+async def test_a_state_file_from_an_older_oracle_still_counts(linked) -> None:
+    two, mac_dir, pc_dir = linked
+    pc = two.pc
+    (mac_dir / "old.txt").write_bytes(b"old")
+    await pc.mirror.run_once()
+    path = pc.paths.data_dir / "shared" / "state.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({"version": 1, "home": raw["home"], "base": raw["base"]}), encoding="utf-8")
+    (pc_dir / "old.txt").unlink()  # (deleted while Oracle was updated: still a deletion)
+    await pc.mirror.run_once()
+    assert not (mac_dir / "old.txt").exists()
+
+
+async def test_the_home_without_its_folder_is_not_called_an_old_oracle(linked) -> None:
+    two, mac_dir, pc_dir = linked
+    pc = two.pc
+    (mac_dir / "keep.txt").write_bytes(b"keep")
+    await pc.mirror.run_once()
+    shutil.rmtree(mac_dir)
+    await pc.mirror.run_once()
+    assert pc.mirror.state == "problem" and "isn't there" in pc.mirror.text and "Mac mini" in pc.mirror.text
+    assert (pc_dir / "keep.txt").exists()
+
+
+async def test_a_file_that_is_open_here_leaves_no_copies_behind(linked, monkeypatch) -> None:
+    """Windows doesn't let a file be replaced while a program has it open."""
+    two, mac_dir, pc_dir = linked
+    pc = two.pc
+    (mac_dir / "talk.pptx").write_bytes(b"one")
+    await pc.mirror.run_once()
+    (mac_dir / "talk.pptx").write_bytes(b"one and two")
+    real, fetched = os.replace, []
+
+    def replace(src, dst):
+        if Path(dst) == pc_dir / "talk.pptx":
+            fetched.append(src)
+            raise PermissionError(13, "The process cannot access the file")
+        return real(src, dst)
+
+    with monkeypatch.context() as m:
+        m.setattr(shared_mod.os, "replace", replace)
+        for _ in range(3):
+            await pc.mirror.run_once()
+    assert len(fetched) == 1  # (not fetched again every ten seconds)
+    assert (pc_dir / "talk.pptx").read_bytes() == b"one"
+    assert not list((pc_dir / ".oracle-uploads").iterdir())
+    assert not [p for p in (pc.paths.data_dir / "shared" / "trash").rglob("*") if p.is_file()]
+    pc.mirror._held.clear()  # (a minute later, closed)
+    await pc.mirror.run_once()
+    assert (pc_dir / "talk.pptx").read_bytes() == b"one and two"
+
+
+def test_a_deleted_file_that_is_still_open_leaves_no_copy_in_the_trash(tmp_path, monkeypatch) -> None:  # noqa: F811
+    folder = shared_mod.Folder(tmp_path / "s", tmp_path / "data")
+    folder.ensure()
+    (folder.root / "Notes").mkdir()
+    (folder.root / "Notes" / "a.txt").write_bytes(b"one")
+
+    def move(src, dst):  # (what shutil.move does then on Windows: it copies, and can't remove the file)
+        shutil.copy2(src, dst)
+        raise PermissionError(13, "The process cannot access the file")
+
+    with monkeypatch.context() as m:
+        m.setattr(shared_mod.shutil, "move", move)
+        with pytest.raises(PermissionError):
+            folder.to_trash("Notes/a.txt")
+    assert (folder.root / "Notes" / "a.txt").read_bytes() == b"one"
+    assert not list((tmp_path / "data" / "trash").iterdir())
+    folder.to_trash("Notes/a.txt")
+    assert [p.read_bytes() for p in (tmp_path / "data" / "trash").rglob("a.txt")] == [b"one"]
+
+
+async def test_a_round_asked_for_during_a_round_is_not_forgotten(monkeypatch, tmp_path) -> None:  # noqa: F811
+    mirror = shared_mod.Mirror(folder=lambda: None, link=lambda: None, session=lambda: None,
+                               state_path=tmp_path / "state.json", machine=lambda: "PC")
+    monkeypatch.setattr(shared_mod, "SYNC_SECONDS", 60.0)
+    rounds = []
+
+    async def one_round() -> None:
+        rounds.append(1)
+        if len(rounds) == 1:
+            mirror.poke()  # ("Copy now", or more left to copy)
+
+    monkeypatch.setattr(mirror, "run_once", one_round)
+    mirror.start()
+    try:
+        await wait_for(lambda: len(rounds) == 2)
+    finally:
+        await mirror.close()

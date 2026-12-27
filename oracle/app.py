@@ -3862,8 +3862,9 @@ class App:
         folder = self._shared_or_off()
         if caller:
             self._shared_seen[caller[:80]] = time.monotonic()
-        index = await asyncio.to_thread(self._shared_call, folder.index)
-        return {"files": index, "name": self.cluster.name()}
+        found = await asyncio.to_thread(self._shared_call, folder.scan)
+        return {"files": found.files, "name": self.cluster.name(), "folder": found.folder,
+                "unread": sorted(found.unread), "tooBig": sorted(found.too_big), "tooMany": found.too_many}
 
     def shared_file(self, rel: str) -> Path:
         folder = self._shared_or_off()

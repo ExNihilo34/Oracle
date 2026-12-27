@@ -16,6 +16,12 @@ file the mirror remembers the content (its SHA-256) both sides had when they las
   it as "name (conflict, <machine> <date>).ext", which then goes to the home like any new file.
   Nothing is ever lost: a file a sync deletes or replaces here is moved to Oracle's own
   ``shared/trash`` folder first (kept 30 days).
+* Only a file that is known to be gone counts as deleted. One that can't be read right now (open in
+  another program), in a folder that can't be listed, or beyond the limits below is left alone on
+  both sides (``Listing.unsure``).
+* What was agreed holds for one folder on each side. When either is another one (its place was
+  changed, or it was gone and made again: ``Folder.identify``), the two are compared afresh, so an
+  empty new folder is filled and never empties the other side.
 
 Every upload says which version it replaces (``base``): the home refuses it (409) when its file has
 changed since, so two machines can't overwrite each other unseen; the next round sorts it out.
@@ -42,9 +48,11 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import aiohttp
+
+from oracle.config import read_json, write_json_atomic
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +66,7 @@ SYNC_SECONDS = 10.0  # between two rounds of a mirror
 ROUND_BYTES = 2 * 1024 ** 3  # at most this much is copied in one round (the rest in the next)
 UPLOAD_IDLE_SECONDS = 3600  # an upload nobody finished is thrown away after this long
 TRASH_DAYS = 30
+HELD_SECONDS = 60.0  # a file that couldn't be replaced here (it is open) isn't tried again before this
 CALL_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=120)
 _UPLOAD_DIR = ".oracle-uploads"  # inside the folder (same disk: the finished file is moved, not copied)
 
@@ -133,6 +142,38 @@ def _file_sha(path: Path) -> str:
     return h.hexdigest()
 
 
+class Listing(NamedTuple):
+    """What one side of the shared folder holds, and what it can't say."""
+
+    files: dict[str, dict[str, Any]]  # rel -> {"size", "mtime" (seconds), "sha"}
+    unread: frozenset[str]  # there, but unreadable right now; a folder ends in "/" ("" is the whole folder)
+    too_big: frozenset[str]  # files over MAX_FILE_BYTES
+    too_many: bool  # there are more than MAX_FILES files: the rest isn't in ``files``
+    folder: str  # which folder this is (Folder.identify; "" from a home before Oracle 3.11.2)
+
+    @classmethod
+    def from_home(cls, data: dict[str, Any]) -> Listing:
+        """The home's answer to /api/shared/index (``files`` is already known to be a dict)."""
+        def names(key: str) -> frozenset[str]:
+            value = data.get(key)
+            return frozenset(n for n in value if isinstance(n, str)) if isinstance(value, list) else frozenset()
+
+        files = {k: v for k, v in data["files"].items() if isinstance(v, dict) and sha_ok(v.get("sha"))}
+        folder = data.get("folder")
+        return cls(files, names("unread"), names("tooBig"), data.get("tooMany") is True,
+                   folder if isinstance(folder, str) else "")
+
+    def unsure(self, rel: str, known: bool) -> bool:
+        """True when ``rel`` isn't listed but may well be there, so it must not count as deleted.
+        ``known``: both sides had it before."""
+        if rel in self.files:
+            return False
+        if rel in self.unread or rel in self.too_big or (known and self.too_many):
+            return True
+        parts = rel.split("/")
+        return any("".join(f"{part}/" for part in parts[:n]) in self.unread for n in range(len(parts)))
+
+
 class Folder:
     """The shared folder on this machine (``root``) and Oracle's own files about it (``data``:
     unfinished uploads' notes, the trash). Thread-safe; the file work runs in worker threads."""
@@ -149,7 +190,23 @@ class Folder:
     # -- reading ---------------------------------------------------------------------------------
 
     def ensure(self) -> None:
+        made = not self.root.is_dir()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.identify(made=made)
+
+    def identify(self, *, made: bool = False) -> str:
+        """An id for this very folder, kept in Oracle's own files. A new one when the folder is in
+        another place than before, or was ``made`` just now (the one before is gone)."""
+        path = self.data / "folder.json"
+        with self._lock:
+            raw = read_json(path, None)
+            if (not made and isinstance(raw, dict) and raw.get("root") == str(self.root)
+                    and isinstance(raw.get("id"), str) and raw["id"]):
+                return str(raw["id"])
+            new = uuid.uuid4().hex
+            self.data.mkdir(parents=True, exist_ok=True)
+            write_json_atomic(path, {"root": str(self.root), "id": new})
+            return new
 
     def path_of(self, rel: str) -> Path:
         """The file's place on disk, checked to be inside the folder (also through links)."""
@@ -166,19 +223,28 @@ class Folder:
         return path
 
     def index(self) -> dict[str, dict[str, Any]]:
-        """Every shared file: {rel: {"size", "mtime" (seconds), "sha"}}. Hashes are worked out only
-        for files whose size or time changed since the last time."""
+        """Every shared file: {rel: {"size", "mtime" (seconds), "sha"}}."""
+        return self.scan().files
+
+    def scan(self) -> Listing:
+        """Every shared file, and what couldn't be looked at. Hashes are worked out only for files
+        whose size or time changed since the last time."""
         out: dict[str, dict[str, Any]] = {}
         too_big: list[str] = []
-        self.too_many = False
+        unread: set[str] = set()
+        too_many = False
         if not self.root.is_dir():
             raise SharedError(MSG_MISSING, 404, "missing")
+        folder_id = self.identify()
         stack = [(self.root, "")]
         while stack:
             folder, prefix = stack.pop()
             try:
                 entries = sorted(os.scandir(folder), key=lambda e: e.name)
+            except FileNotFoundError:  # (deleted this moment)
+                continue
             except OSError:
+                unread.add(prefix)
                 continue
             for e in entries:
                 if skipped(e.name):
@@ -197,13 +263,16 @@ class Folder:
                     if not e.is_file(follow_symlinks=False):
                         continue
                     st = e.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
                 except OSError:
+                    unread.add(rel)
                     continue
                 if st.st_size > MAX_FILE_BYTES:
                     too_big.append(rel)
                     continue
                 if len(out) >= MAX_FILES:
-                    self.too_many = True
+                    too_many = True
                     break
                 with self._lock:
                     known = self._hashes.get(rel)
@@ -212,13 +281,16 @@ class Folder:
                 else:
                     try:
                         sha = _file_sha(Path(e.path))
-                    except OSError:
+                    except FileNotFoundError:
+                        continue
+                    except OSError:  # (Windows: open in a program that lets nobody else read it)
+                        unread.add(rel)
                         continue
                     with self._lock:
                         self._hashes[rel] = (st.st_size, st.st_mtime_ns, sha)
                 out[rel] = {"size": st.st_size, "mtime": int(st.st_mtime), "sha": sha}
-        self.too_big = too_big[:20]
-        return out
+        self.too_big, self.too_many = too_big[:20], too_many
+        return Listing(out, frozenset(unread), frozenset(too_big), too_many, folder_id)
 
     def sha(self, rel: str) -> Optional[str]:
         path = self.path_of(rel)
@@ -253,10 +325,24 @@ class Folder:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists():
             dest = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:6]}")
-        shutil.move(str(path), str(dest))
+        try:
+            shutil.move(str(path), str(dest))
+        except OSError:  # (it is open: moving may have copied it already, and it is tried again)
+            if path.exists():
+                self._drop_from_trash(dest)
+            raise
         with self._lock:
             self._hashes.pop(rel, None)
         self._prune_empty(path.parent)
+
+    def _drop_from_trash(self, kept: Path) -> None:
+        """A file that stays in the folder after all needs no copy in the trash."""
+        with contextlib.suppress(OSError):
+            kept.unlink(missing_ok=True)
+            for folder in kept.parents:
+                if folder == self.data / "trash":
+                    break
+                folder.rmdir()  # (only an empty folder goes)
 
     def _prune_empty(self, folder: Path) -> None:
         root = Path(os.path.realpath(self.root))
@@ -282,20 +368,26 @@ class Folder:
 
     # -- writing (both ends) -------------------------------------------------------------------
 
-    def place(self, rel: str, temp: Path, sha: str, *, base: Any, keep_old: bool = True) -> None:
+    def place(self, rel: str, temp: Path, sha: str, *, base: Any) -> None:
         """Put a finished file (``temp``, already checked to have ``sha``) at ``rel``, if the file
         there is still ``base`` ("" or None: there is none). The old one goes to the trash."""
         with self._lock:
             path = self.path_of(rel)
             self._check_base(rel, base)
-            if path.exists() and keep_old:
+            old: Optional[Path] = None
+            if path.exists():
                 old = self.data / "trash" / time.strftime("%Y%m%d-%H%M%S") / Path(*rel.split("/"))
                 old.parent.mkdir(parents=True, exist_ok=True)
                 if old.exists():
                     old = old.with_name(f"{old.name}.{uuid.uuid4().hex[:6]}")
                 shutil.copy2(path, old)
             path.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(temp, path)
+            try:
+                os.replace(temp, path)
+            except OSError:  # (Windows: the file is open in a program)
+                if old is not None:
+                    self._drop_from_trash(old)
+                raise
             st = path.stat()
             self._hashes[rel] = (st.st_size, st.st_mtime_ns, sha)
 
@@ -410,6 +502,7 @@ class Mirror:
         self._task: Optional[asyncio.Task] = None
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
+        self._held: dict[str, float] = {}  # rel -> when a file that is open here is tried again
         self.state = "off"
         self.text = ""
         self.last_sync = ""  # ISO time of the last round that finished without a problem
@@ -438,6 +531,7 @@ class Mirror:
 
     async def _run(self) -> None:
         while True:
+            self._wake.clear()  # (before the round: a poke during it starts the next one at once)
             try:
                 await self.run_once()
             except asyncio.CancelledError:
@@ -445,7 +539,6 @@ class Mirror:
             except Exception:  # noqa: BLE001 - tried again in the next round
                 log.exception("keeping the shared folder in step failed")
                 self._set("problem", "Something went wrong copying the shared folder. Oracle tries again.")
-            self._wake.clear()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), SYNC_SECONDS)
 
@@ -461,19 +554,25 @@ class Mirror:
 
     # -- the state file: what both sides last agreed on ------------------------------------------
 
-    def _load_base(self, home: str) -> dict[str, str]:
+    def _load_base(self, home: str, here: str, there: str) -> dict[str, str]:
+        """What was agreed with this ``home`` for these two folders (Folder.identify); nothing when
+        either is another folder now. A state file or a home from before Oracle 3.11.2 doesn't name
+        them: then it counts."""
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         if not isinstance(raw, dict) or raw.get("home") != home or not isinstance(raw.get("base"), dict):
             return {}
+        if any(raw.get(key) and now and raw[key] != now for key, now in (("here", here), ("there", there))):
+            return {}
         return {k: v for k, v in raw["base"].items() if isinstance(k, str) and sha_ok(v)}
 
-    def _save_base(self, home: str, base: dict[str, str]) -> None:
+    def _save_base(self, home: str, here: str, there: str, base: dict[str, str]) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": 1, "home": home, "base": base}), encoding="utf-8")
+        tmp.write_text(json.dumps({"version": 1, "home": home, "here": here, "there": there,
+                                   "base": base}), encoding="utf-8")
         os.replace(tmp, self._state_path)
 
     # -- talking to the home ---------------------------------------------------------------------
@@ -566,7 +665,7 @@ class Mirror:
         self.home = link.name
         try:
             await asyncio.to_thread(folder.ensure)
-            local = await asyncio.to_thread(folder.index)
+            mine = await asyncio.to_thread(folder.scan)
         except (OSError, SharedError) as exc:
             self._set("problem", f"Oracle can't read the shared folder here ({type(exc).__name__}).")
             return
@@ -576,17 +675,20 @@ class Mirror:
             if exc.code == "off":
                 self._set("homeoff", f"The shared folder is switched off on {link.name}. Switch it on there "
                                      "(Settings → Machines) to copy the files.")
+            elif exc.code == "missing":
+                self._set("problem", f"The shared folder isn't there any more on {link.name}. Switch it off and on "
+                                     "there (Settings → Machines) to make it again.")
             elif exc.status == 404:
                 self._set("old", f"Update Oracle on {link.name} to share a folder with it.")
             else:
                 self._set("offline", f"{link.name} can't be reached right now; the files are copied when it's back.")
             return
-        remote = theirs.get("files") if isinstance(theirs, dict) else None
-        if not isinstance(remote, dict):
+        if not isinstance(theirs, dict) or not isinstance(theirs.get("files"), dict):
             self._set("problem", f"{link.name} answered something Oracle didn't expect.")
             return
-        remote = {k: v for k, v in remote.items() if isinstance(v, dict) and sha_ok(v.get("sha"))}
-        base = self._load_base(link.id)
+        home = Listing.from_home(theirs)
+        local, remote = mine.files, home.files
+        base = self._load_base(link.id, mine.folder, home.folder)
         if self.state not in ("ok", "syncing"):
             self._set("syncing", f"Copying with {link.name}…")
         budget = ROUND_BYTES
@@ -606,8 +708,10 @@ class Mirror:
                 else:
                     base.pop(rel, None)
                 continue
+            if mine.unsure(rel, B is not None) or home.unsure(rel, B is not None):
+                continue  # (it may be there: neither deleted nor replaced)
             size = max(int(local.get(rel, {}).get("size") or 0), int(remote.get(rel, {}).get("size") or 0))
-            if budget <= 0:
+            if budget <= 0 or self._held.get(rel, 0.0) > time.monotonic():
                 left += 1
                 continue
             try:
@@ -623,13 +727,15 @@ class Mirror:
                 continue
             except (OSError, SharedError) as exc:
                 log.info("sharing %s: %r", rel, exc)
+                if isinstance(exc, OSError):  # (it is open here: not fetched again every round)
+                    self._held[rel] = time.monotonic() + HELD_SECONDS
                 left += 1
                 continue
             if done:
                 budget -= size
                 self.moved += 1
-            await asyncio.to_thread(self._save_base, link.id, base)
-        await asyncio.to_thread(self._save_base, link.id, base)
+            await asyncio.to_thread(self._save_base, link.id, mine.folder, home.folder, base)
+        await asyncio.to_thread(self._save_base, link.id, mine.folder, home.folder, base)
         self.files = sum(1 for _ in base)
         self.bytes = sum(int(v.get("size") or 0) for k, v in local.items() if k in base)
         self.waiting = left
@@ -639,13 +745,18 @@ class Mirror:
         self.last_sync = datetime.now().astimezone().isoformat(timespec="seconds")
         if left:
             self._set("syncing", f"Copying with {link.name}… ({left} to go)")
-            self._wake.set()  # (straight on with the rest)
+            if budget <= 0:
+                self._wake.set()  # (straight on with the rest)
         else:
             text = f"In step with {link.name}."
             if folder.too_big:
                 text += f" {len(folder.too_big)} file(s) over {MAX_FILE_BYTES // 1024 ** 3} GB stay on this machine."
             if folder.too_many:
                 text += f" Only the first {MAX_FILES:,} files are shared."
+            unread = len(mine.unread) + len(home.unread)
+            if unread:
+                text += (f" {unread} file(s) or folder(s) can't be read right now, maybe because another program has "
+                         "them open. They are left alone until they can be.")
             self._set("ok", text)
         self._changed()
 
@@ -665,19 +776,12 @@ class Mirror:
                 await asyncio.to_thread(self._trash_if, folder, rel, L)
                 base.pop(rel, None)
                 return False
-            temp = await self._download(link, folder, rel, R)
-            try:
-                await asyncio.to_thread(folder.place, rel, temp, R, base=L)
-            except SharedError:
-                with contextlib.suppress(OSError):
-                    temp.unlink()
-                raise
+            await self._fetch(link, folder, rel, R, base=L)
             base[rel] = R
             return True
         # Both changed it (or it is new on both sides with different content).
         if L is None:  # deleted here, changed there: the home's version comes back
-            temp = await self._download(link, folder, rel, str(R))
-            await asyncio.to_thread(folder.place, rel, temp, str(R), base=None)
+            await self._fetch(link, folder, rel, str(R), base=None)
             base[rel] = str(R)
             return True
         if R is None:  # deleted there, changed here: this version goes back
@@ -687,10 +791,18 @@ class Mirror:
         copy = conflict_name(rel, self._machine())
         await asyncio.to_thread(self._keep_conflict, folder, rel, copy, L)
         self.conflicts += 1
-        temp = await self._download(link, folder, rel, R)
-        await asyncio.to_thread(folder.place, rel, temp, R, base=None, keep_old=False)
+        await self._fetch(link, folder, rel, R, base=None)
         base[rel] = R
         return True  # (the conflict copy goes to the home in the next round, as a new file)
+
+    async def _fetch(self, link: Any, folder: Folder, rel: str, sha: str, *, base: Optional[str]) -> None:
+        """Bring the home's version here, if the file here is still ``base``."""
+        temp = await self._download(link, folder, rel, sha)
+        try:
+            await asyncio.to_thread(folder.place, rel, temp, sha, base=base)
+        finally:
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
 
     @staticmethod
     def _trash_if(folder: Folder, rel: str, expected: Optional[str]) -> None:

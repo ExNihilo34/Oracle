@@ -68,7 +68,10 @@ machine that shows the home's chats shows the home's jobs (where the replies are
 ### The mirror (every `SYNC_SECONDS`, or `poke()`)
 
 `state.json` (`<data>/shared/`) keeps `base`: per file, the SHA-256 both sides had when they last
-agreed, for one home (another home starts afresh). Each round: this side's index (L), the home's
+agreed, for one home (another home starts afresh) and for one folder on each side (`here`, `there`:
+`Folder.identify`, an id in `<data>/shared/folder.json` that changes when the folder's place changes
+or the folder had to be made again; then both sides are compared afresh, so an empty new folder is
+filled instead of emptying the other side; since 3.11.2). Each round: this side's index (L), the home's
 (R), and for every path:
 
 | L vs base | R vs base | What happens |
@@ -78,8 +81,15 @@ agreed, for one home (another home starts afresh). Each round: this side's index
 | same | changed | download R and put it in place if the file here is still L (or trash it here when R is gone) |
 | changed | changed | L gone: the home's comes back. R gone: this one goes back. Both there: this side's file is renamed `conflict_name(...)`, the home's is downloaded under the name; the conflict copy goes to the home in the next round as a new file. |
 
-A 409/422/404 for one file is left for the next round; a home that can't be reached ends the
-round. At most `ROUND_BYTES` are copied per round (the next round starts at once). States:
+A missing file counts as deleted only when it is known to be gone (3.11.2). `Folder.scan` also says
+what it could not read (`unread`: a file open in another program, a folder that can't be listed),
+what is over `MAX_FILE_BYTES` (`tooBig`) and whether there are more than `MAX_FILES` (`tooMany`);
+`Listing.unsure` leaves those paths alone on both sides. The home sends the same with its index; one
+before 3.11.2 doesn't, and is then believed as before.
+
+A file that can't be replaced here (Windows: it is open) is tried again after `HELD_SECONDS`, and
+leaves nothing in the trash. A 409/422/404 for one file is left for the next round; a home that can't be reached ends the
+round. At most `ROUND_BYTES` are copied per round (then the next round starts at once). States:
 `off`, `alone` (this machine shows its own chats), `syncing`, `ok`, `offline`, `homeoff` (404
 `off` from the home), `old` (the home has no such route), `problem`.
 

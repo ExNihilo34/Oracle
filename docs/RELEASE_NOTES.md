@@ -1,4 +1,30 @@
-# Oracle v3.11.1
+# Oracle v3.11.2
+
+**The shared folder no longer takes a file for deleted when it is only out of reach.**
+
+This is about **Oracle Shared**, the folder that Oracle keeps the same on all your computers (**Settings →
+Machines → Shared folder**). If you don't use it, nothing changes for you.
+
+* **A file that is open in another program stays on your other computers.** While a program such as Excel kept a
+  file to itself, Oracle couldn't read it, took it for deleted, and removed it from the other computers until it
+  was closed. The same could happen with a folder Oracle wasn't allowed to look into, with a file that grew past
+  4 GB, and with more than 10,000 files. Now such files are left alone, and the Machines page says how many wait.
+* **Choosing another place for the folder is safe.** The new, still empty folder looked as if you had deleted
+  everything, and Oracle removed the files on the other side too. Now the new folder is filled instead.
+* **Deleting the whole folder on one computer no longer empties the others.** It comes back with its files. To stop
+  sharing on a computer, switch **Shared folder** off there. Deleting single files still deletes them everywhere.
+* **No more piles of copies.** A changed file that was open on this computer was fetched again every ten seconds,
+  and each try left copies behind on the disk. Now Oracle tries once a minute and cleans up after itself.
+* **Large amounts go on without a pause** between one part and the next, and **Copy now** isn't lost when Oracle is
+  already comparing.
+* **A missing folder on your home computer is called that.** Oracle used to tell you to update the other computer.
+
+What was removed this way isn't lost at once: Oracle keeps it for 30 days in its own trash, the folder
+`shared/trash` in Oracle's data folder on the computer it disappeared from.
+
+Install this version on every computer that has the shared folder. Each one protects its own side.
+
+# What came in 3.11.1
 
 **Programs of any length, and far fewer permission questions in Auto and Bypass.**
 
@@ -1037,20 +1063,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.11.1.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.11.2.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.11.1-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.11.2-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.11.1-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.11.2-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.11.1-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.11.2-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →
