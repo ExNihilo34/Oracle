@@ -279,6 +279,7 @@ export function activeLabel(step) {
     if (asksOnStep(step)) return FOLDER_WAITING;
     // (A run on another machine's screen, Oracle 3.3: the answer is given in the chat.)
     if (isRemoteStep(step)) return remoteAnswers(step) ? FOLDER_WAITING : REACH.waiting(step.remote);
+    if (remoteAnswers(step)) return FOLDER_WAITING;
     return step.kind === 'screen' ? SCREEN_WAITING : 'Waiting for your answer on the bar…';
   }
   const title = str(step.title).trim() || 'Using a tool';
@@ -658,7 +659,7 @@ export function stepLine(step) {
     // On another machine's screen (Oracle 3.3) the person answers here, in the chat; the bar on
     // that machine's own screen works too.
     const answers = remoteAnswers(step);
-    kids.push(el('div', { class: 'step-ask step-wait' }, isRemoteStep(step) ? REACH.waiting(step.remote) : SCREEN_WAITING));
+    kids.push(el('div', { class: 'step-ask step-wait' }, isRemoteStep(step) ? REACH.waiting(step.remote) : answers ? REACH.waitingHere : SCREEN_WAITING));
     if (answers) kids.push(folderAsk(step, answers));
   }
   if (step.kind === 'folder') {

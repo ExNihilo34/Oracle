@@ -150,7 +150,8 @@ private struct StepLine: View {
     var controller: ChatController? = nil
     /// The open folds of the whole work row, each as "step id/title".
     @Binding var openFolds: Set<String>
-    @State private var answering = false
+    /// The question whose answer is on its way or sent. A step may ask again, with another id.
+    @State private var answered: String?
     @State private var confirmingUndo = false
 
     private var status: String { step.shownStatus }
@@ -243,7 +244,7 @@ private struct StepLine: View {
                     .padding(.leading, 26)
             }
             if status == "waiting" && step.kind == "screen" {
-                Text(verbatim: StepMerge.screenWaiting)
+                Text(verbatim: step.asksAboutScreen ? StepMerge.screenWaitingHere : StepMerge.screenWaiting)
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -366,10 +367,11 @@ private struct StepLine: View {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 ForEach(StepMerge.answers(for: step), id: \.answer) { item in
                     Button {
-                        guard !answering else { return }
-                        answering = true
+                        let question = step.askId
+                        guard answered != question else { return }
+                        answered = question
                         Task {
-                            if !(await controller.answerStep(step, item.answer)) { answering = false }
+                            if !(await controller.answerStep(step, item.answer)), answered == question { answered = nil }
                         }
                     } label: {
                         Text(item.label)
@@ -383,7 +385,7 @@ private struct StepLine: View {
                                 in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
                         .strokeBorder(item.answer == "allow" ? Color.clear : Theme.border))
-                    .disabled(answering)
+                    .disabled(answered == step.askId)
                 }
             }
             .padding(.leading, 26)

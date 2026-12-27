@@ -35,32 +35,13 @@ enum ProjectRoute: Hashable {
 
 /// One line describing the server and model state (toolbar, sidebar, composer).
 struct StatusSummary: Equatable {
-    enum Tone: Equatable {
-        case ready
-        case busy
-        case problem
-        case idle
-    }
-
     var text: String
-    var tone: Tone
+    /// What the logo next to the text shows.
+    var look: StatusLook
     var progress: Double? = nil
     /// Nothing the chat's title bar needs to add: the model is ready (or loads by itself when you
     /// send), or the composer / the reconnect banner already says it. The title then stays clean.
     var isQuiet = false
-
-    var color: Color {
-        switch tone {
-        case .ready:
-            return Theme.accent
-        case .busy:
-            return Theme.warning
-        case .problem:
-            return Theme.danger
-        case .idle:
-            return Theme.textTertiary
-        }
-    }
 }
 
 /// A group of chats in the sidebar (Starred, Today, Yesterday, ...).
@@ -1072,39 +1053,43 @@ final class AppModel {
     var statusSummary: StatusSummary {
         if connection == .reconnecting {
             // The banner under the navigation bar says this.
-            return StatusSummary(text: "Reconnecting…", tone: .busy, isQuiet: true)
+            return StatusSummary(text: "Reconnecting…", look: .retrying, isQuiet: true)
         }
         guard let status else {
             // Usually a split second at launch; if it lasts, the reconnect banner appears.
-            return StatusSummary(text: "Connecting…", tone: .idle, isQuiet: true)
+            return StatusSummary(text: "Connecting…", look: .starting, isQuiet: true)
         }
         if status.server.state == "error" {
-            return StatusSummary(text: "Oracle needs attention on your PC", tone: .problem)
+            return StatusSummary(text: "Oracle needs attention on your PC", look: .problem)
         }
         if status.firstRun || status.engine.state == "missing" {
-            return StatusSummary(text: "Finish setup on your PC", tone: .busy)
+            return StatusSummary(text: "Finish setup on your PC", look: .starting)
         }
         let model = status.model
         let name = model.displayName
         if name.isEmpty {
             // The composer says "Choose a model to start chatting."
-            return StatusSummary(text: "No model chosen", tone: .idle, isQuiet: true)
+            return StatusSummary(text: "No model chosen", look: .empty, isQuiet: true)
         }
+        // (A chat that waits for an answer has its own mark in the list: Oracle isn't at work then.)
+        let ready: StatusLook = chats.contains { $0.generating && !$0.asking } ? .working : .ready
         switch model.state {
         case "loading":
             // The composer shows the progress.
-            return StatusSummary(text: "Loading \(name) · \(Format.percent(model.progress))", tone: .busy, progress: model.progress, isQuiet: true)
+            return StatusSummary(text: "Loading \(name) · \(Format.percent(model.progress))", look: .starting, progress: model.progress, isQuiet: true)
         case "failed":
-            return StatusSummary(text: "\(name) didn't load", tone: .problem)
+            return StatusSummary(text: "\(name) didn't load", look: .problem)
         case "downloading":
-            return StatusSummary(text: "Downloading \(name)", tone: .busy)
+            return StatusSummary(text: "Downloading \(name)", look: .starting)
         case "unloaded" where !model.message.isEmpty:
             // Oracle had to unload it: a machine stopped lending its memory (Oracle 3.8.1).
-            return StatusSummary(text: "\(name) was unloaded", tone: .idle)
-        case "unloaded", "sleeping":
-            return StatusSummary(text: name, tone: .idle, isQuiet: true)
+            return StatusSummary(text: "\(name) was unloaded", look: ready)
+        case "unloaded" where ["stopped", "starting", "restarting"].contains(status.server.state):
+            // The moment after a start: llama.cpp isn't there yet.
+            return StatusSummary(text: name, look: .starting, isQuiet: true)
         default:
-            return StatusSummary(text: name, tone: .ready, isQuiet: true)
+            // Unloaded or sleeping counts as ready: the model loads by itself with the next message.
+            return StatusSummary(text: name, look: ready, isQuiet: true)
         }
     }
 

@@ -132,7 +132,7 @@ wake it up.
 The folder [`ios/`](../ios/README.md) contains a native iPhone app for chatting, switching
 models, web search, Projects (with files from the iPhone) and the Thinking level. Downloading
 models and the other settings stay in the Home Screen app or on the PC, so keep the Home Screen
-app too. Screen control is never offered on a phone. Building the native app needs a Mac with Xcode (free from the Mac
+app too. A phone can't switch screen control on, but once it is on, you can ask for it from there. Building the native app needs a Mac with Xcode (free from the Mac
 App Store). The full steps are in [ios/README.md](../ios/README.md); in short:
 
 * **Free**: sign in to Xcode with your Apple ID, plug in the iPhone, turn on *Developer Mode* on
@@ -188,7 +188,7 @@ there and it stops working at once.
   any device or key you no longer use; a device will need a new code to connect again.
 * **Changes only the PC can make**: connecting new devices, creating API keys, changing remote
   access, installing llama.cpp, adding model folders, the web search switches in Settings and
-  everything about screen control. Your iPhone can still chat, switch models, search the web in
+  the switch for screen control. Your iPhone can still chat, switch models, search the web in
   a chat, use Projects and change everyday settings.
 * **Where things are kept**: chats and settings in `%LOCALAPPDATA%\Oracle`, downloaded models in
   `%USERPROFILE%\.cache\huggingface`. To open one of these folders, paste its name into the
@@ -434,24 +434,26 @@ all eight kinds of lookup).
 [LIVE.md](LIVE.md) lists what can be looked up, every service behind it, what each one is sent,
 and how to switch it off.
 
-### 5b. Screen control (on the PC only)
+### 5b. Screen control
 
 The model can use the mouse and keyboard for short, simple jobs: open a program, change a setting
-in a dialog, fill in a short form. It is off until you switch it on, and it asks before every
-single action unless you chose Auto or Bypass under **+ → Permissions**.
+in a dialog, fill in a short form. It is off until you switch it on. Unless you chose Auto or Bypass under
+**+ → Permissions**, it asks once for each program in a chat, and every time before deleting, sending with
+Ctrl+Enter or typing a command. Trading, money and what is on your "Always ask about" list are asked about every
+time, in every mode.
 
 1. Load a large model that can see pictures (Oracle says which ones can).
 2. Open **Settings → Tools → Screen control** on the PC. Click **Check this PC** (it checks the
    screen and moves the pointer once), then **Test this model** (it asks the model nine
    questions about a picture and clicks nothing). Then switch **Screen control** on.
-3. In a chat, click **+** → **Screen control** and say what you want done.
-4. A bar at the top of the screen shows each action before it happens: `F8` allows it (for a
+3. In any chat, say what you want done: "open Notepad and write a shopping list". This also works from your phone.
+4. A bar at the top of the screen shows what the model does and what it asks: `F8` allows it (for a
    risky one, hold `F8` for one second), `F9` skips it, `Esc` stops everything and gives you the
-   mouse back. Only a key pressed on the PC's own keyboard counts; a phone, a web page or another
-   program can't say yes.
+   mouse back. Only a key pressed on the PC's own keyboard counts there. When you asked from your phone, you can
+   also answer in the chat on the phone. The model's own clicks can't say yes.
 
-It is slow (often 10 to 30 seconds per step), stops after 15 actions unless you change that, and
-sometimes clicks the wrong thing. Don't use it for banking, shopping, passwords or anything you
+It is slow (often 5 to 30 seconds per step) and sometimes clicks the wrong thing. Text on a web page could try to
+mislead the model, so watch it with anything that matters. Don't use it for banking, shopping, passwords or anything you
 could not easily undo. Oracle never lets it touch Oracle's own windows, password managers or
 programs running as administrator, blacks out the windows it may not touch in the screenshots
 the model sees, and hands over to you when Windows itself asks something (such as "Do you want

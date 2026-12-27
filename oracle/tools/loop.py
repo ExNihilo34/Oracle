@@ -57,6 +57,7 @@ WEB_MAX_ROUNDS = 14  # the same for a reply that may search the web: several sea
 PER_TOOL = {"web_search": 8, "read_page": 8, "search_files": 3, "read_file": 6}  # calls per reply
 MAX_SECONDS = 900.0  # one reply, not counting model loading (RunPlan.max_seconds)
 STEP_MAX_TOKENS = 8192  # max_tokens of one step, when that much is free
+SCREEN_TOOL = "computer"  # the tool whose older pictures are taken out (RunPlan.compact)
 SCREEN_STEP_MAX_TOKENS = 2048  # the same for a screen run (RunPlan.step_max_tokens)
 STEP_HEADROOM = 256  # tokens left free beside max_tokens
 FORCED_MAX_TOKENS = 512  # a forced first call: Qwen's grammar allows text before it ...
@@ -1200,6 +1201,8 @@ class _Run:
         started = self.clock()
         time_up = False
         try:
+            if tool.spec.name != SCREEN_TOOL and hasattr(plan.session, "rest"):
+                await plan.session.rest()  # (the screen is the person's again while another tool works)
             result = await _within(self.timer, tool.run(args, ctx))
             if not isinstance(result, ToolResult):
                 raise TypeError("a tool must return a ToolResult")
@@ -1262,8 +1265,9 @@ class _Run:
         # The text the model wrote before the call stays in the visible reply, but it is not
         # sent back: Gemma's template would replay it after the tool result, as if it were the
         # answer. The thinking of this step is sent back (both vendors ask for that).
+        said = plan.call_content if isinstance(plan.call_content, str) and (self.screen or name == SCREEN_TOOL) else ""
         call_message: dict[str, Any] = {
-            "role": "assistant", "content": plan.call_content if isinstance(plan.call_content, str) else "",
+            "role": "assistant", "content": said,
             "tool_calls": [{"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}]}
         if self.turn_reasoning.strip():
             call_message["reasoning_content"] = self.turn_reasoning
@@ -1303,11 +1307,11 @@ class _Run:
         self._replace(shot.index, {**self.run[shot.index], "content": content})
 
     def _compact(self) -> None:
-        """Screen runs: when one picture more than ``plan.keep_images`` is in the run, the two
+        """Pictures of a screen: when one more than ``plan.keep_images`` is in the run, the two
         oldest are taken out and the thinking of the steps before the ones that are kept goes
         with them. Done in pairs, so the part of the prompt llama.cpp has cached changes only at
         every second step."""
-        live = [s for s in self.shots if not s.removed]
+        live = [s for s in self.shots if not s.removed and (self.screen or s.name == SCREEN_TOOL)]
         keep = max(1, self.plan.keep_images)
         if len(live) <= keep:
             return

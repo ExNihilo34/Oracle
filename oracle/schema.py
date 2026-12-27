@@ -1089,6 +1089,7 @@ class Settings(TypedDict, total=False):
     shareFolders: bool
     shareScreen: bool
     shareCommands: bool  # Oracle 3.7: ... may run commands here, each after a yes
+    shareCommandsWith: list[str]  # Oracle 3.12: ... and which of them may: their id and when each was paired (default none)
     # Oracle 3.5: a free machine writes a reply when the chat's model's machine is busy ("off",
     # "same": only a copy of the same model, "any": any model loaded there; oracle.dispatch), and
     # the shared folder (oracle.sharedfolder): on or off, and its place here ("" = ~/Oracle Shared).
@@ -1486,6 +1487,9 @@ class Backend(Protocol):
         """Empty normally. While a screen run is active: the sentence for HTTP 423 (MSG_LOCKED_PC
         for the PC itself, MSG_LOCKED_DEVICE for everyone else). Called for every unsafe request,
         so it must be quick."""
+    def answer_locked_reason(self, *, from_pc: bool) -> str:
+        """The same for answering a reply's question (POST .../steps/{step}/answer), which is locked only
+        for the PC itself and only while a step is being carried out on its screen."""
     async def confirm_native(self, what: str) -> bool:
         """Ask the person at the PC with a native Yes/No question before a guarded action
         (``what`` is one of NATIVE_CONFIRMATIONS). True at once while the setting screenControl

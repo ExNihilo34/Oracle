@@ -10,9 +10,9 @@ import { h, icon, switchControl, keepFocus } from './dom.js';
 import { state, notify, on } from './store.js';
 import { confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
-import { addToolRow, addToolPill, toolRow } from './toolsmenu.js';
-import { screenArmed } from './screenstate.js';
-import { T, hasReach, reachMachines, remoteScreen, screenBlocked } from './reachstate.js';
+import { addToolRow, addToolPill, toolRow, toolInfo } from './toolsmenu.js';
+import { screenArmed, screenAnywhere } from './screenstate.js';
+import { T, hasReach, reachMachines, commandMachines, noCommands, remoteScreen, screenBlocked } from './reachstate.js';
 
 /** Switch the open chat on for that machine's screen ('' switches it off). */
 export async function setRemoteScreen(machineId) {
@@ -39,18 +39,29 @@ export async function setRemoteScreen(machineId) {
 function screenRows() {
   if (!hasReach()) return null;
   const machines = reachMachines().filter((m) => m.screen || m.shares);
-  if (!machines.length) return null;
+  const runs = commandMachines();
+  const why = runs.length ? '' : noCommands();
+  if (!machines.length && !runs.length && !why) return null;
   const chat = state.chat;
   const draft = !chat || !!chat._draft;
   const mine = remoteScreen(chat);
-  const rows = [h('div', { class: 'menu-sep', role: 'separator' }), h('div', { class: 'menu-heading', role: 'presentation' }, T.heading)];
+  const rows = [h('div', { class: 'menu-sep', role: 'separator' })];
+  if (machines.length || runs.length) rows.push(h('div', { class: 'menu-heading', role: 'presentation' }, T.heading));
   for (const m of machines) {
     const on_ = mine?.id === m.id;
+    if (screenAnywhere() && !on_) {
+      rows.push(...toolInfo({ id: `rscreen-${m.id}`, iconName: 'monitor', label: T.row(m.name), help: T.just(m.name), blocked: screenBlocked(m) }));
+      continue;
+    }
     const blocked = on_ ? null : screenBlocked(m, { draft, localScreen: screenArmed() });
     rows.push(...toolRow({
       id: `rscreen-${m.id}`, iconName: 'monitor', label: T.row(m.name), help: T.help, checked: on_, blocked,
       onToggle: (next) => setRemoteScreen(next ? m.id : ''),
     }));
+  }
+  if (why) rows.push(...toolInfo({ id: 'rcommands', iconName: 'terminal', label: T.noCommands, blocked: { text: `${why}.` } }));
+  for (const m of runs) {
+    rows.push(...toolInfo({ id: `rcommands-${m.id}`, iconName: 'terminal', label: T.commands(m.name), help: T.commandsHelp(m.name), blocked: m.away ? { text: T.commandsAway(m.name) } : null }));
   }
   return rows;
 }
@@ -79,7 +90,10 @@ const ST = Object.freeze({
   screen: 'Use this screen',
   screenHelp: 'A chat on another of your machines can use the mouse and keyboard here. The permissions of that chat decide whether it asks before an action. A bar on this screen shows what is happening, and Esc stops it.',
   commands: 'Run commands here',
-  commandsHelp: 'A chat on another of your machines can run terminal commands here and start programs that keep running. The permissions of that chat decide whether it asks before a command.',
+  commandsHelp: 'A chat on the machines you choose can run terminal commands here and start programs that keep running. The permissions of that chat decide whether it asks before a command. Trading, money and what is on either machine’s “Always ask about” list are always asked about. Switching a machine off stops what it is running here.',
+  commandsFor: (name) => `Chats on ${name}`,
+  commandsNone: 'No machine may run commands here yet. Switch on the ones that may.',
+  commandsNoMachine: 'No other machine is paired with this one yet.',
   commandsOff: 'Also switch on “Run programs and commands” under Settings → Tools on this machine.',
   none: 'No folders yet. Add the folders your other machines may use.',
   add: 'Add a folder',
@@ -181,6 +195,15 @@ export function shareGroup({ row, group, selectControl, saveSettings }, pc) {
     }
     if ('shareCommands' in view) {
       rows.push(row({ label: ST.commands, desc: ST.commandsHelp, control: pc ? switchControl(!!view.shareCommands, save('shareCommands'), ST.commands) : value(view.shareCommands) }));
+      const mine = Array.isArray(view.commandMachines) ? view.commandMachines : [];
+      if (view.shareCommands) {
+        for (const m of mine) {
+          const pick = (v, el) => saveSettings({ shareCommandsWith: mine.filter((x) => (x.id === m.id ? v : x.on)).map((x) => x.key) })
+            .then(load).catch(() => el.setAttribute('aria-checked', String(!v)));
+          rows.push(row({ label: ST.commandsFor(m.name), control: pc ? switchControl(!!m.on, pick, ST.commandsFor(m.name)) : value(m.on) }));
+        }
+        if (!mine.some((m) => m.on)) rows.push(h('div', { class: 'row' }, h('div', { class: 'row-text' }, h('div', { class: 'row-desc' }, mine.length ? ST.commandsNone : ST.commandsNoMachine))));
+      }
       if (view.shareCommands && !view.codeRun) rows.push(h('div', { class: 'row' }, h('div', { class: 'row-text' }, h('div', { class: 'row-desc' }, ST.commandsOff))));
     }
     const screen = view.screen || {};

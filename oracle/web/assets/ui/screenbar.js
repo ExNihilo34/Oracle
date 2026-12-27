@@ -11,10 +11,10 @@ import { state, set, on, notify } from './store.js';
 import { openModal, closePopover } from './overlay.js';
 import { toast } from './toasts.js';
 import { onPC } from './access.js';
-import { addToolRow, addToolPill, toolRow } from './toolsmenu.js';
+import { addToolRow, addToolPill, toolRow, toolInfo } from './toolsmenu.js';
 import { setShotSource } from './steps.js';
 import {
-  T, hasScreen, screenStatus, screenArmed, whyOff, screenReason, coverShown, bannerShown, shotUrl, secondsLine, honestNote,
+  T, hasScreen, screenStatus, screenArmed, whyOff, screenReason, coverShown, bannerShown, shotUrl, secondsLine, honestNote, HONEST_ANYWHERE, screenAnywhere,
   rememberAppWindow,
 } from './screenstate.js';
 
@@ -71,9 +71,13 @@ export async function setScreen(next) {
 }
 
 function screenRow({ close, openModelPicker }) {
-  if (!hasScreen() || !onPC(state.auth)) return null; // paired devices never see the row
+  if (!hasScreen()) return null;
   const armed = screenArmed();
   const blocked = armed ? null : screenReason();
+  if (screenAnywhere() && !armed) {
+    return toolInfo({ id: 'screen', iconName: 'monitor', label: T.row, help: T.just, blocked, onLink: () => { close(); openModelPicker?.(); } });
+  }
+  if (!onPC(state.auth)) return null; // paired devices never see the switch
   const rows = toolRow({
     id: 'screen', iconName: 'monitor', label: T.row, help: T.help, checked: armed, blocked,
     onToggle: (next) => setScreen(next),
@@ -163,6 +167,7 @@ export function openShot(src) {
 
 const CHECK_HELP = 'Oracle moves the mouse a little, types into its own test window and takes a screenshot, to see whether screen control can work here. It takes a few seconds.';
 const SWITCH_HELP = 'Lets the model use the mouse and keyboard of this PC in chats where you switch it on.';
+const SWITCH_HELP_ANYWHERE = 'Lets the model use the mouse and keyboard of this PC when you ask for it, in any chat.';
 const TEST_HELP = 'Uses live screen settings on a test picture. The model must hit at least 7 of 9 buttons. Nothing is clicked.';
 const ACTIONS = [10, 15, 20, 30];
 const MINUTES = [5, 10, 15, 20];
@@ -221,7 +226,7 @@ export function screenSettings(ctx, kit) {
       sw.setAttribute('aria-disabled', 'true');
       sw.disabled = true;
     }
-    const swDesc = h('div', {}, h('div', { class: 'row-desc' }, SWITCH_HELP),
+    const swDesc = h('div', {}, h('div', { class: 'row-desc' }, screenAnywhere() ? SWITCH_HELP_ANYWHERE : SWITCH_HELP),
       !s.checked && st.screenControl !== true ? h('div', { class: 'row-desc screen-result is-muted' }, 'Check this PC first.') : null);
 
     const testBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-focus-key': 'screen-test' }, 'Test this model');
@@ -254,14 +259,14 @@ export function screenSettings(ctx, kit) {
     }));
 
     const seconds = secondsLine(); // (the note already says "Oracle asks you before every action.")
-    const note = h('div', { class: 'group-note screen-note' }, h('p', {}, honestNote(st.screenMaxActions)), seconds ? h('p', { class: 'screen-seconds' }, seconds) : null);
+    const note = h('div', { class: 'group-note screen-note' }, h('p', {}, screenAnywhere() ? HONEST_ANYWHERE : honestNote(st.screenMaxActions)), seconds ? h('p', { class: 'screen-seconds' }, seconds) : null);
     box.replaceChildren(kit.group(label, [
       kit.row({ label: 'Check this PC', desc: checkDesc, control: checkBtn, cls: 'wrap-control' }),
       kit.row({ label: 'Screen control', desc: swDesc, control: sw }),
       kit.row({ label: 'Test this model', desc: testDesc, control: testBtn, cls: 'wrap-control' }),
-      kit.row({ label: 'Stop after', desc: 'A run ends at whichever comes first.', control: h('div', { class: 'screen-limits' }, actions, minutes), cls: 'wrap-control' }),
+      screenAnywhere() ? null : kit.row({ label: 'Stop after', desc: 'A run ends at whichever comes first.', control: h('div', { class: 'screen-limits' }, actions, minutes), cls: 'wrap-control' }),
       kit.row({ label: 'Keep screenshots', desc: 'The screenshots the model saw, shown with each step on this PC.', control: h('div', { class: 'screen-limits' }, keep, del), cls: 'wrap-control' }),
-    ], { note }));
+    ].filter(Boolean), { note }));
   }
 
   let key = '';

@@ -74,7 +74,8 @@ from oracle import workfolders as folders_mod
 from oracle import extract as extract_mod
 from oracle.config import (
     CHOICES, INT_RANGES, MAX_IDLE_UNLOAD_MINUTES, MAX_LOCATION_PLACE, MAX_SEARXNG_URL, SCREEN_KEEP_DAYS, ConfigStore,
-    Paths, ToolState, clean_always_ask, clean_location_place, clean_searxng_url, default_settings,
+    Paths, ToolState, clean_always_ask, clean_location_place, clean_machine_ids,
+    clean_searxng_url, default_settings,
 )
 from oracle.risks import MAX_LIST_CHARS
 from oracle.schema import (
@@ -225,6 +226,17 @@ SEARCH_SNIPPET_CHARS = 160
 MSG_REMINDER_GONE = "This reminder isn't in the list any more."
 
 _SETTINGS_KEYS = set(default_settings().keys())
+NO_COMMANDS_OFF = "“Run programs and commands” is off on {name}, where this chat runs. Switch it on there: Settings → Tools"
+NO_COMMANDS_OTHER = (", or let {name} use another computer: on that one, Settings → Machines → “Run commands here”")
+NO_COMMANDS_AWAY = ("The commands of this chat run on {name}, which is off, asleep or not connected. "
+                    "They work again when it is on and Oracle is open there")
+
+
+def _pairing_key(user: cluster_mod.User) -> str:
+    """A machine in the setting shareCommandsWith: it holds for this pairing, not for a later one."""
+    return f"{user.id}@{user.paired_at}"
+
+
 _SETTING_LABELS = {
     "openAs": "Open chats in", "remoteMode": "Remote access", "engineBackend": "The llama.cpp version",
     "startAtLogin": "Open at login" if sys.platform == "darwin" else "Start with Windows",
@@ -258,6 +270,7 @@ _SETTING_LABELS = {
     "chatsHome": "Show the chats of", "shareChats": "Share this machine's chats",
     "shareFolders": "Let my other machines use these folders", "shareScreen": "Let my other machines use this screen",
     "shareCommands": "Let my other machines run commands here",
+    "shareCommandsWith": "Which machines may run commands here",
     "lendMemory": "Lend this computer's memory too",
     "shareWork": "Share the work", "sharedFolder": "Shared folder", "sharedFolderPath": "Where the shared folder is",
     "smartSplit": "Use my other machines sparingly",
@@ -588,6 +601,9 @@ class App:
             commands_on=self._commands_shared,
             shell_kit=lambda machine: self._shell_kit(owner=machine))
         self.toolkit.reach = self.reach
+        self.toolkit.no_commands = self._no_commands
+        self.toolkit.machine_name = lambda: self.cluster.name()
+        self.toolkit.writes_from = self._writes_from
         # Oracle 2.6: Oracle's own tools (searching earlier chats, the memory, running a program,
         # reminders), the text of chats for searching, and the reminders with what shows them.
         self.chat_texts = chatsearch_mod.ChatTexts(self.chat_store.load_file)
@@ -663,7 +679,7 @@ class App:
                                            if self._rpc_installing else None,
                                            problem=self._rpc_problem, router=self._own_router,
                                            home=self._home_for_machine, home_forget=self._home_forget,
-                                           reach=self._reach_gate.offer, reach_forget=self._reach_gate.forget),
+                                           reach=self._reach_gate.offer, reach_forget=self._reach_forget),
             settings=lambda: self.config.get()["settings"], on_change=self._pool_changed, on_status=self._emit)
         self.cluster.on_reach = self._reach_changed
         self.cluster.on_lost = self._lender_lost
@@ -961,7 +977,7 @@ class App:
             # Oracle 3.3: the paired machines and what each lets this one use, and the chats
             # switched on for another machine's screen ("screens") or using one now ("running").
             "reach": {"machines": self.reach.machines(), "screens": self.reach.armed_all(),
-                      "running": self.reach.active()},
+                      "running": self.reach.active(), "noCommands": self._no_commands()},
             "reminders": {"version": self.reminder_store.version, "unseen": len(self.reminder_store.unseen())},
             "approvals": self.autopilot.status(),
             "threads": self.threads.status(),
@@ -986,7 +1002,8 @@ class App:
         return [name for name, part in parts if part is not None] + [
             "effort", "queue", "artifacts", "memory", "threads", "appUpdate", "voice", "talk", "messages", "council",
             "context", "folders", "ownTools", "lessons", "monitor", "reach", "live", "google", "approvals", "commands",
-            "branch", "temporary", "speed", "separateSearch"]
+            "branch", "temporary", "speed", "separateSearch",
+            "screenAnywhere"]  # (Oracle 3.12: a reply in any chat uses the screen when it is asked to)
 
     # -- screen control: the parts the status and the toolkit read --------------------------
 
@@ -3864,8 +3881,9 @@ class App:
         folder = self._shared_or_off()
         if caller:
             self._shared_seen[caller[:80]] = time.monotonic()
-        index = await asyncio.to_thread(self._shared_call, folder.index)
-        return {"files": index, "name": self.cluster.name()}
+        found = await asyncio.to_thread(self._shared_call, folder.scan)
+        return {"files": found.files, "name": self.cluster.name(), "folder": found.folder,
+                "unread": sorted(found.unread), "tooBig": sorted(found.too_big), "tooMany": found.too_many}
 
     def shared_file(self, rel: str) -> Path:
         folder = self._shared_or_off()
@@ -4553,14 +4571,19 @@ class App:
                 return await self._own_remember(scope, subject, note, chat)
             kit.remember = remember
             kit.recall = lambda scope, room, query: asyncio.to_thread(self.memory_store.block, scope, room, query)
-        if settings.get("codeRun") is True:
+        here = settings.get("codeRun") is True
+        if here:
             kit.run_code = self._run_code
             kit.asks = self.folder_asks
             kit.auto = self.autopilot
             kit.code_folder = str(self.paths.code_dir)
-            shell = self._shell_kit()
-            shell.machines, shell.closed = self.reach.command_machines(shell.name)
-            shell.remote, shell.auto = self.reach.run_command_tool, kit.auto
+        # (Another machine that lets this one run commands: also while nothing may be run here, Oracle 3.12.)
+        shell = self._shell_kit()
+        shell.here = here
+        shell.machines, shell.closed = self.reach.command_machines(shell.name)
+        shell.away, shell.shells = self.reach.commands_away(shell.name), self.reach.shells(shell.name)
+        shell.remote, shell.auto = self.reach.run_command_tool, self.autopilot
+        if here or shell.machines:  # (none answers: the model is told why instead, ``_no_commands``)
             kit.shell = make_shell_tools(shell)
         if settings.get("reminders") is True:
             kit.reminders = self.reminder_store
@@ -4571,15 +4594,36 @@ class App:
     def _commands_allowed(self) -> bool:
         return self.config.get()["settings"].get("codeRun") is True
 
-    def _commands_shared(self) -> bool:
-        """The person's other machines may run commands here: both switches are on."""
-        return self._commands_allowed() and self.config.get()["settings"].get("shareCommands") is True
+    def _no_commands(self) -> str:
+        """Why a chat can run no command at all now, and what would change that; "" when it can.
+        The model is told this, and the page shows it (Oracle 3.12)."""
+        own = clean_name(self.cluster.name(), 60) or "this computer"
+        if self._commands_allowed() or self.reach.command_machines(own)[0]:
+            return ""
+        away = " and ".join(self.reach.commands_away(own))
+        if away:
+            return NO_COMMANDS_AWAY.format(name=away)
+        return NO_COMMANDS_OFF.format(name=own) + (NO_COMMANDS_OTHER.format(name=own) if self.cluster.links else "")
+
+    def _commands_shared(self, machine: str) -> bool:
+        """That machine (its id) may run commands here: both switches are on, and the person chose it."""
+        settings, user = self.config.get()["settings"], self.cluster.store.users.get(machine)
+        return self._commands_allowed() and settings.get("shareCommands") is True and user is not None \
+            and _pairing_key(user) in settings.get("shareCommandsWith", [])
+
+    def _reach_forget(self, user: cluster_mod.User) -> None:
+        """A machine was removed here: its way in goes, and it isn't one that may run commands any more."""
+        self._reach_gate.forget(user)
+        if any(m.startswith(user.id) for m in self.config.get()["settings"]["shareCommandsWith"]):
+            self.config.update(lambda c: c["settings"].__setitem__(
+                "shareCommandsWith", [m for m in c["settings"]["shareCommandsWith"] if not m.startswith(user.id)]))
 
     def _shell_kit(self, owner: str = "") -> ShellKit:
         """This computer's kit for the terminal tools; ``owner``: the paired machine it is for."""
         return ShellKit(name=clean_name(self.cluster.name(), 60) or "this computer", commands=self.commands,
                         asks=self.folder_asks, owner=owner, folders=self.folder_store.list,
-                        allowed=self._commands_shared if owner else self._commands_allowed)
+                        allowed=(lambda: self._commands_shared(owner)) if owner else self._commands_allowed,
+                        listed=self.autopilot.listed if owner else ())
 
     async def programs(self) -> dict:
         """GET /api/programs: what a model started here and left running, the newest first."""
@@ -4915,6 +4959,9 @@ class App:
                 "lending": settings.get("lendMachine") is True,
                 "folders": await self.own_folders(),
                 "users": [u.name for u in self.cluster.store.users.values()],
+                "commandMachines": [{"id": u.id, "name": u.name, "key": _pairing_key(u),
+                                     "on": _pairing_key(u) in settings.get("shareCommandsWith", [])}
+                                    for u in sorted(self.cluster.store.users.values(), key=lambda u: u.name.lower())],
                 "usedBy": self._reach_gate.used_by(),
                 "screen": {"has": screen is not None and screen.backend is not None,
                            "enabled": settings.get("screenControl") is True,
@@ -4961,8 +5008,15 @@ class App:
         "allow-all" or "deny". ``ask_id``: the question's Step.askId (see ``Asks.answer``)."""
         if answer not in folders_mod.ANSWERS:
             raise UserError("“answer” must be “allow”, “allow-all” or “deny”.", 400)
-        if not self.folder_asks.answer(chat_id, step_id, answer, ask_id):
+        if not self.folder_asks.answer(chat_id, step_id, answer, ask_id) \
+                and not self.screen.answer(chat_id, ask_id, "skip" if answer == "deny" else "allow"):
             raise UserError("This question isn't waiting for an answer any more.", 409)
+
+    def _writes_from(self, chat: Chat) -> str:
+        """The id of the machine in whose Oracle the chat's newest message was written ("" = this one, a
+        phone, or not known): it shows this machine's chats, signed in as a device of its own."""
+        via = screen_mod.newest_user_via(chat)
+        return next((u.id for u in self.cluster.store.users.values() if via and u.home_device == via), "")
 
     async def set_approvals(self, mode: Optional[str] = None, always_ask: Optional[str] = None) -> dict:
         """Ask, Auto or bypass (Oracle 3.7 and 3.8). Holds from the next action on: a question that is
@@ -5599,6 +5653,12 @@ class App:
             return ""
         return MSG_LOCKED_PC if from_pc else MSG_LOCKED_DEVICE
 
+    def answer_locked_reason(self, *, from_pc: bool) -> str:
+        """The same for the answer to a reply's question (Oracle 3.12). A reply may ask while its screen run is
+        open: about a file or a command, or about the screen when the person is somewhere else. Only a page on
+        this screen can't answer while a step is being carried out on it: it might be the model's click."""
+        return MSG_LOCKED_PC if from_pc and self.screen.locked() and self.screen.acting() else ""
+
     async def confirm_native(self, what: str) -> bool:
         """The question on the PC itself before a guarded action (schema.NATIVE_CONFIRMATIONS),
         while screen control is switched on in Settings: True only for Yes. True at once while
@@ -5694,6 +5754,8 @@ class App:
             self._reshare()
         if old.get("shareScreen") is True and new.get("shareScreen") is not True:
             self._reach_gate.forget_runs()  # (a run another machine has on this screen ends now)
+        if any(new.get(k) != old.get(k) for k in ("codeRun", "shareCommands", "shareCommandsWith")):
+            self._reach_gate.end_commands()  # (what a machine runs here that may not any more)
         if any(new.get(k) != old.get(k) for k in ("sharedFolder", "sharedFolderPath", "chatsHome")):
             await asyncio.to_thread(self._shared_setup)
             self.mirror.poke()
@@ -5751,6 +5813,12 @@ class App:
                 if cleaned is None:
                     raise UserError(f"The list of what Oracle always asks about must be text of at most {MAX_LIST_CHARS:,} characters.")
                 v = cleaned
+            elif key == "shareCommandsWith":
+                v = clean_machine_ids(v)
+                users = self.cluster.store.users
+                if v is None or not {m[:32] for m in v} <= set(users):
+                    raise UserError("Which machines may run commands here must be a list of machines paired with this one.")
+                v = [m for m in v if m == _pairing_key(users[m[:32]])]  # (not one that was paired again since)
             elif key == "locationPlace":
                 v = clean_location_place(v)
                 if v is None:

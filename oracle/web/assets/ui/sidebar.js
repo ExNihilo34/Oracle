@@ -11,6 +11,8 @@ import { api } from '../api.js';
 import { ownSupported, searchable, searchPlan, SEARCH_DELAY_MS } from './ownstate.js';
 import { createMonitor } from './monitor.js';
 import { monitorSupported } from './monitorstate.js';
+import { createStatusMark } from './statusmark.js';
+import { statusMark } from './statusmarkstate.js';
 
 /** "NVIDIA GeForce RTX 4070 (12 GB) · 32 GB RAM" → "RTX 4070 (12 GB) · 32 GB RAM" (fits the row). */
 function shortHardware(text) {
@@ -108,11 +110,11 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   const list = h('nav', { class: 'chat-list scroll', 'aria-label': 'Chat history' });
 
   // Bottom: model status + account
-  const statusDot = h('span', { class: 'dot' });
+  const logo = createStatusMark();
   const statusName = h('span', {});
   const statusHw = h('span', { class: 'status-hw' });
   const statusRow = h('button', { type: 'button', class: 'status-row', 'aria-haspopup': 'dialog', 'data-tip': 'Choose a model' },
-    h('span', { class: 'status-text' }, h('span', { class: 'status-model' }, statusDot, statusName), statusHw),
+    h('span', { class: 'status-text' }, h('span', { class: 'status-model' }, logo.el, statusName), statusHw),
     icon('chevronUp', 16));
   statusRow.addEventListener('click', () => openModelPicker(statusRow, { placement: 'top-start' }));
 
@@ -347,21 +349,15 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   function renderStatus() {
     const st = state.status;
     const m = st?.model || {};
-    let dot = '';
-    let name = m.name || 'No model selected';
-    // The banner over the conversation explains connection problems; here only the dot changes.
-    if (state.connection === 'reconnecting') dot = 'warn pulse';
-    else if (state.connection === 'offline') dot = 'err';
-    else if (!m.id) dot = '';
-    else if (m.state === 'loaded') dot = 'ok';
-    else if (m.state === 'loading') { dot = 'warn pulse'; name = `${m.name} · ${Math.round((m.progress || 0) * 100)}%`; }
-    else if (m.state === 'failed') dot = 'err';
-    else if (m.state === 'downloading') dot = 'warn';
-    statusDot.className = `dot ${dot}`.trim();
+    let name = m.name || (st ? 'No model selected' : 'Connecting…');
+    if (m.state === 'loading') name = `${m.name} · ${Math.round((m.progress || 0) * 100)}%`;
+    // The banner over the conversation explains connection problems; here only the logo changes.
+    const { look, words } = statusMark(state);
+    logo.set(look);
     statusName.textContent = name;
     statusHw.textContent = shortHardware(st?.hardware?.text || '');
-    const conn = state.connection === 'reconnecting' ? ' Reconnecting to your PC.' : state.connection === 'offline' ? ' Can’t reach your PC.' : '';
-    statusRow.setAttribute('aria-label', `Model: ${name}.${conn} Choose a model`);
+    statusRow.dataset.tip = `${words} Choose a model`;
+    statusRow.setAttribute('aria-label', `Model: ${name}. ${words} Choose a model`);
   }
 
   function renderAccount() {
@@ -375,7 +371,7 @@ export function createSidebar({ openModelPicker, toggleSidebar, closeDrawer }) {
   on('chats chatsLoaded route search projects', renderList);
   on('search', searchText);
   on('route status', renderNav);
-  on('status connection', renderStatus);
+  on('status connection chats', renderStatus);
   on('settings', renderAccount);
   renderList();
   renderNav();

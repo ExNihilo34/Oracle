@@ -187,6 +187,28 @@ async def test_an_unknown_context_size_is_taken_as_8192_for_tools() -> None:
 
 
 @pytest.mark.oracle26
+async def test_a_reply_that_can_run_nothing_is_told_why_and_so_is_the_person() -> None:
+    why = "“Run programs and commands” is off on Mac mini, where this chat runs. Switch it on there: Settings → Tools"
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
+    kit.no_commands = lambda: why
+    chat = _chat(web=False)
+    chat["messages"] = [{"role": "user", "content": "Is the server on my PC running? Do this for me."}]
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert why in plan.house_text and "Never write that you will run or try it" in plan.house_text
+    line = f"Nothing was run for this reply. {why}."
+    for said in ("I'll run it for you now. I just tried it.", "I don't have a tool to run commands here.",
+                 "I tried to run the check, and it timed out."):
+        assert line in plan.check(said, []), said
+    for fine in ("Paris is the capital of France.", "You can start it with the button on the left."):
+        assert line not in plan.check(fine, []), fine
+    kit.no_commands = lambda: ""
+    kit.own = lambda chat: [FakeTool("run_command")]
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert names(plan) == ["run_command"]
+    assert "# Running things" not in plan.house_text and line not in plan.check("I just tried it.", [])
+
+
+@pytest.mark.oracle26
 async def test_a_model_without_room_for_oracles_tools_is_told_why() -> None:
     kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192), settings={"codeRun": True})
     kit.own = lambda chat: [FakeTool("run_python")]
@@ -202,7 +224,8 @@ async def test_a_model_without_room_for_oracles_tools_is_told_why() -> None:
     for caps, on in ((ModelCaps(tools=True, n_ctx=8_192), False), (ModelCaps(tools=False, n_ctx=8_192), True)):
         kit = make_toolkit(caps, settings={"codeRun": on})
         plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
-        assert plan.notices == [] and texts.NO_RUN_NOTE in plan.house_text
+        note = texts.NO_RUN_NOTE if caps.tools else texts.NO_RUN_WHY_NOTE.format(why=toolkit_mod.NO_RUN_MODEL)
+        assert plan.notices == [] and note in plan.house_text
     # With room, the tool is there and nothing is said.
     kit = make_toolkit(ModelCaps(tools=True, n_ctx=16_384), settings={"codeRun": True})
     kit.own = lambda chat: [FakeTool("run_python")]
@@ -847,22 +870,71 @@ async def test_sampling_the_person_changed_is_left_alone(tmp_path: Path) -> None
     assert (await kit.plan(_chat(), from_pc=True, model_id=MODEL)).step_extra == {"presence_penalty": 0}
 
 
-@pytest.mark.parametrize("case", ["device", "untested", "failed", "blind", "no-tools", "not-armed"])
+@pytest.mark.parametrize("case", ["untested", "failed", "blind", "no-tools"])
 async def test_a_reply_that_may_not_use_the_screen_is_an_ordinary_one(tmp_path: Path, case: str) -> None:
     from oracle import screen as screen_mod
 
     kit, fake, _ = screen_toolkit(tmp_path, model={"untested": "", "failed": "fail"}.get(case, "pass"),
                                   sees=case != "blind",
                                   caps=ModelCaps(tools=False, n_ctx=32_768) if case == "no-tools" else None)
-    if case != "not-armed":
-        kit.screen.arm("c0ffee01")
-    plan = await kit.plan(_chat(via="" if case == "device" else "pc"), from_pc=case != "device", model_id=MODEL)
+    kit.screen.arm("c0ffee01")
+    plan = await kit.plan(_chat(via="pc"), from_pc=True, model_id=MODEL)
     assert "computer" not in names(plan) and plan.session is None
     assert fake.calls == [] or set(fake.names_called()) <= {"problem", "display"}
-    if case == "not-armed":
-        assert not any(n.startswith("Screen control") for n in plan.notices)
-    else:
-        assert any(n.startswith(screen_mod.SKIPPED_NOTICE.split("{")[0]) for n in plan.notices), plan.notices
+    assert any(n.startswith(screen_mod.SKIPPED_NOTICE.split("{")[0]) for n in plan.notices), plan.notices
+    why = {"untested": screen_mod.SKIP_UNTESTED, "failed": screen_mod.SKIP_FAILED, "blind": screen_mod.SKIP_SEE,
+           "no-tools": screen_mod.SKIP_TOOLS}[case]
+    assert f"but not in this reply: {why}." in plan.house_text  # (and the model can say so)
+
+
+async def test_every_ordinary_reply_can_use_the_screen(tmp_path: Path) -> None:
+    """Oracle 3.12: nothing to switch on in the chat, beside the other tools, from any device, and in a chat
+    that has web pages."""
+    kit, fake, _ = screen_toolkit(tmp_path)
+    kit.machine_name = lambda: "Desk"
+    for via, from_pc in (("pc", True), (DEVICE, False)):
+        plan = await kit.plan(_chat(via=via), from_pc=from_pc, model_id=MODEL)
+        assert names(plan) == ["web_search", "read_page", "computer"]
+        assert plan.max_actions is None and plan.shares and plan.compact and plan.session is plan.tools[-1]
+        assert "The screen is the one of “Desk”." in plan.system_text and "can't use" not in plan.system_text
+        assert "with the computer tool" in plan.house_text and plan.notices == []
+        assert [p.name for p in plan.session.places] == ["Desk"]
+    assert fake.inputs == [] and not kit.screen.locked()  # (nothing runs before the first call)
+
+
+@pytest.mark.parametrize("text, told", [("What is a mouse?", False), ("Take a screenshot please", True),
+                                        ("Can you control my computer?", True)])
+async def test_switched_off_the_model_can_say_so(tmp_path: Path, text: str, told: bool) -> None:
+    from oracle import screen as screen_mod
+
+    kit, _, _ = screen_toolkit(tmp_path, settings={"screenControl": False})
+    plan = await kit.plan(_chat(text), from_pc=True, model_id=MODEL)
+    assert "computer" not in names(plan) and plan.session is None
+    assert (screen_mod.SKIP_OFF in plan.house_text) is told
+
+
+async def test_the_screen_of_the_computer_the_person_writes_from_comes_first(tmp_path: Path) -> None:
+    class Machines:
+        problems = {"m1": "", "m2": ""}
+
+        def gate(self, chat): return "", ""
+        def armed(self, chat_id): return False
+        def screen_problem(self, m): return self.problems[m["id"]]
+        def machines(self):
+            return [{"id": "m1", "name": "Laptop", "screen": True}, {"id": "m2", "name": "Studio", "screen": True}]
+
+    kit, _, _ = screen_toolkit(tmp_path)
+    kit.machine_name, kit.reach = (lambda: "Desk"), Machines()
+    kit.writes_from = lambda chat: "m2"
+    plan = await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)
+    assert [(p.name, p.machine) for p in plan.session.places] == [("Studio", "m2"), ("Desk", ""), ("Laptop", "m1")]
+    assert "Without “machine” you use the screen of “Studio”" in plan.system_text
+    Machines.problems["m2"] = "it doesn't answer right now"
+    plan = await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)
+    assert [p.name for p in plan.session.places] == ["Desk", "Laptop"]
+    assert "writing from another computer, whose screen you can't use. Studio: it doesn't answer" in plan.system_text
+    plan = await kit.plan(_chat(), from_pc=True, model_id=MODEL)
+    assert plan.session.places[0].name == "Desk"
 
 
 @pytest.mark.parametrize("kind", ["thread", "project-chat"])
@@ -879,16 +951,17 @@ async def test_a_thread_or_project_chat_never_gets_the_screen(tmp_path: Path, ki
     assert names(await kit.plan(chat, from_pc=True, model_id=MODEL)) == ["computer"]
 
 
-async def test_the_owed_notice_reaches_a_reply_to_a_device(tmp_path: Path) -> None:
+async def test_the_owed_notice_reaches_a_reply_that_has_no_screen(tmp_path: Path) -> None:
     from oracle import screen as screen_mod
 
     owed = screen_mod.SKIPPED_NOTICE.format(reason=screen_mod.SKIP_NOT_PC)
-    kit, fake, _ = screen_toolkit(tmp_path, owed=owed)  # the device's message switched the chat off already
+    kit, fake, _ = screen_toolkit(tmp_path, owed=owed, model="")  # the device's message switched the chat off already
     plan = await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)
     assert plan.notices == [owed] and names(plan) == ["web_search", "read_page"]
-    plan = await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)  # once
-    assert plan.notices == []
+    assert (await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)).notices == []  # once
     assert fake.inputs == []
+    kit, _, _ = screen_toolkit(tmp_path, owed=owed)  # (it can use the screen all the same: nothing to say)
+    assert (await kit.plan(_chat(via=DEVICE), from_pc=False, model_id=MODEL)).notices == []
 
 
 def test_availability_says_why_screen_control_is_greyed(tmp_path: Path) -> None:

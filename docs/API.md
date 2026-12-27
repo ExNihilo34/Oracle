@@ -121,7 +121,7 @@ screenshots of a screen run, and text that was typed during one. See
 | GET | `/api/jobs` | Oracle 3.5. The replies being written now: `{"jobs": [{"chatId", "title", "model", "modelName", "machine", "state": "waiting"\|"writing", "seconds", "council", "routedFrom", "routedFromMachine"}], "shareWork", "machine"}`. `routedFrom`: the chat's own model when a free machine wrote the reply (docs/dev/CLUSTER.md). A machine that shows another one's chats passes this to the home. |
 | GET | `/api/shared` | Oracle 3.5. The shared folder here: `{"on", "shareWork", "path", "default", "custom", "maxGb", "role": "off"\|"home"\|"copy"}`; `home` adds `files`, `bytes`, `copiedBy: [{"name", "seconds"}]` (or `missing`); `copy` adds `mirror: {"state": "off"\|"alone"\|"syncing"\|"ok"\|"offline"\|"homeoff"\|"old"\|"problem", "text", "lastSync", "files", "bytes", "conflicts", "moved", "waiting", "home"}`. |
 | POST | `/api/shared/sync` | Oracle 3.5. `{}`: compare the copy with the home's now. Answers like `GET /api/shared`. |
-| GET | `/api/shared/index` | Oracle 3.5. Every shared file: `{"files": {"<path with />": {"size", "mtime", "sha"}}, "name"}`. 404 `{"code": "off"}` while the folder is off here. |
+| GET | `/api/shared/index` | Oracle 3.5. Every shared file: `{"files": {"<path with />": {"size", "mtime", "sha"}}, "name"}`. 404 `{"code": "off"}` while the folder is off here, `missing` when it is gone. Since 3.12 also `"folder"` (an id that changes when the folder is another one), and what `files` leaves out though it is there: `"unread": ["<path>", "<folder>/"]`, `"tooBig": ["<path>"]`, `"tooMany"`. |
 | GET | `/api/shared/file?path=` | Oracle 3.5. One file's bytes (`application/octet-stream`). 400 for a path outside the folder. |
 | POST | `/api/shared/upload` | Oracle 3.5. `{"path", "base", "size", "sha"}` → 201 `{"upload"}`. `base`: the SHA-256 of the version it replaces ("" = none); 409 `{"code": "changed"}` when the file here isn't that version any more. Then `POST /api/shared/upload/{upload}` `{"offset", "data"}` (base64, at most 8 MB a piece, in order) and `POST /api/shared/upload/{upload}/done` `{}` → `{"sha"}` (422 `broken` when the bytes don't match `sha`). |
 | POST | `/api/shared/delete` | Oracle 3.5. `{"path", "base"}`: into Oracle's trash, if the file is still `base` (409 `changed` otherwise). |
@@ -150,7 +150,8 @@ New in `Status` with Oracle 2.0 (all absent on a 1.0.x PC):
   `"context"` (the Context button, [Context size](#context-size-24)). Oracle 2.6 adds
   `"ownTools"` (searching the text of chats, reminders, running programs and the date and time,
   [Oracle's own tools](#oracles-own-tools-26)). Oracle 2.9 adds `"machines"`
-  ([Machines](#machines-29)).
+  ([Machines](#machines-29)). Oracle 3.12 adds `"screenAnywhere"`: a reply in any chat uses the screen
+  when it is asked to, so no chat needs a switch for it (`tools.screen` still works, for older apps).
 * `model.tools`: present once the loaded model was asked whether it can use tools; absent = not
   known yet (leave the switches usable; the PC decides when a message is sent).
   `model.contextSize`: the real context size of the loaded model. `model.contextSetting` (2.4):
@@ -613,18 +614,26 @@ doesn't follow it (`loop`).
 How it works: [docs/dev/REACH.md](dev/REACH.md). `features` has `"reach"`. Settings:
 `shareFolders` and `shareScreen` (bool, default false, PC-only): the machines paired with this one
 may work in its folders / use its screen. `shareCommands` (3.7, the same) lets them run commands here,
-while `codeRun` is on too.
+while `codeRun` is on too. Since 3.12 only the machines in `shareCommandsWith` may (a list of the
+`key`s in `GET /api/reach`, default `[]`, PC-only; 400 for a machine that isn't paired): none may until one is chosen. A
+key holds for one pairing, so a machine that is paired again starts without it. Taking it away, or removing the machine,
+stops what it is running here.
 
 `Status.reach` (from the home while this machine shows another one's chats):
 
 ```json
 "reach": { "machines": [{"id": "<machine id>", "name": "Gaming PC", "online": true, "shares": true,
-                         "folders": 1, "screen": true, "screenWhy": "", "commands": false}],
-           "screens": {"<chat id>": "<machine id>"}, "running": {"<chat id>": "Gaming PC"} }
+                         "folders": 1, "screen": true, "screenWhy": "", "commands": false,
+                         "commandsAway": false}],
+           "screens": {"<chat id>": "<machine id>"}, "running": {"<chat id>": "Gaming PC"},
+           "noCommands": "" }
 ```
 
 `machines`: the machines this one uses, and what each lets it use. `screens`: the chats switched
-on for another machine's screen. `running`: the runs under way.
+on for another machine's screen. `running`: the runs under way. Since 3.12 `commandsAway` says that a machine
+let this one run commands when it last answered, but doesn't answer now, and `noCommands` why no chat can run a
+command at all now and what would change that (`""` when one can). The model is told the same, and a reply that
+speaks of running something then has it among its `notices`.
 
 `GET /api/workfolders` lists, after this machine's own folders, the folders on those machines:
 `{"id": "<machine id>.<folder id there>", "name": "Notes on Gaming PC", "access", "remote":
@@ -634,7 +643,7 @@ their own machine. `Status.workFolders.version` changes when they do.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "shareCommands", "codeRun", "lending", "folders": [WorkFolder], "users": [names], "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
+| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "shareCommands", "codeRun", "lending", "folders": [WorkFolder], "users": [names], "commandMachines": [{"id", "name", "key", "on"}] (3.12: the paired machines, and which may run commands here), "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
 | POST / PATCH / DELETE | `/api/reach/folders`, `/api/reach/folders/{id}` | The same as `/api/workfolders…`, for this machine's own list (always this machine). |
 | POST | `/api/chats/{id}/screen-machine` | `{"machine": "<machine id>"}` switches the chat on for that machine's screen, `{"machine": ""}` off → `{"machine"}`. Any paired device may. `409` with the reason when that machine isn't paired, doesn't answer, doesn't share its screen, or the loaded model can't run a screen. |
 
@@ -1078,7 +1087,7 @@ is `"waiting"` with `ask` (the question) and `diff` (a unified diff of the chang
 characters); a client shows both with the three answers. The question waits until
 somebody answers it or the reply is stopped (since 3.7; before, 10 minutes without an answer meant no). A step that changed something has `change` (the id for Undo) and `diff`.
 `stepsSummary` adds `Looked in your folders`, `Changed 2 files`, `Moved a file`, `Deleted a file`.
-A folder is never used while screen control is on in the chat, or by council seats.
+A folder is never used in a chat that is switched on for the screen alone (`tools.screen`), or by council seats.
 
 ## Permissions: Ask, Auto or Bypass
 
@@ -1500,16 +1509,22 @@ stays unavailable (`Status.screen.available` and the 409 sentences say why).
 | DELETE | `/api/screen/shots` | PC only. → `{"ok":true}`: deletes every stored screenshot now. |
 | POST | `/api/diagnose` | PC only. `{}` → `{"path":"...","message":"Saved to your Desktop: Oracle test report 2026-12-05.txt"}`. The request stays open while the checks run (minutes). 409 while a reply is being written, a run is active or a report is already being made. |
 
-There is **no route that approves an action**. An action is allowed on the PC's own bar (a key or
-a click there) and nowhere else, so a web page, a paired device and a program that talks to this
-API can approve nothing.
+**Who approves an action.** At the PC itself: only its own bar (a key or a click there); no web page or
+program on the PC can approve anything, since that could be the model's own click. When the person wrote
+from another device (Oracle 3.12) or the reply runs on another machine (3.3), the waiting step also has `askId`
+and `askKind` (`"screen"`: Allow / Skip, `"pause"`: Continue / Stop) and
+`POST /api/chats/{id}/steps/{step}/answer {"answer": "allow" | "deny", "askId"}` from a paired device answers it.
+In the mode Ask, a reply asks once for each program in a chat (until screen control is switched off or
+Oracle restarts); deleting, sending with Ctrl+Enter and typing commands are asked about each time. Trading,
+money, what can't be seen into and the person's own list are asked about every time in every mode.
 
 ### 423 Locked
 
 While a screen run is active, these are answered `423` for every caller, the PC included:
 
 * every `POST`, `PUT`, `PATCH` and `DELETE` to `/api/*`, except `POST /api/chats/{id}/stop`,
-  `POST /api/screen/stop`, `POST /api/logout` and `POST /api/pair`;
+  `POST /api/screen/stop`, `POST /api/logout` and `POST /api/pair`; and `POST …/steps/{step}/answer`, which
+  is locked only for the PC itself while a step is being carried out on its screen (3.12);
 * every `POST`, `PUT`, `PATCH` and `DELETE` to `/v1/*`;
 * every request, reads included, to the classic llama.cpp page on port 8485 (it talks to
   llama-server with Oracle's own key).

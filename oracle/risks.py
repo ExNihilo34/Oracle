@@ -25,10 +25,13 @@ import builtins
 import os
 import re
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import unquote
 
-from oracle import starts
+from oracle import startnames, starts
+from oracle.shortcuts import read_shortcut
 
 # The risk -> how the question explains itself ("Oracle is asking because ..."). The word travels
 # between two machines (``oracle.reach``); a machine that doesn't know a word asks.
@@ -101,7 +104,7 @@ _MONEY = re.compile(
     r"(?<![_-])budget(?:[_ -]?(?:usd|dollars?)|[\"']?\s*[=:]\s*[\"']?\$?\d)|(?:daily|monthly|trade|spending)[_ -]budget"
     r")(?![a-z])|(?<!\S)--(?:live|real|no-(?:dry-run|paper))(?![\w-])", re.I)
 _MONEY_WINDOW = re.compile(
-    r"(?<![a-z])(?:bank(?:ing)?|pay(?:ment|ments|ing)?|checkout|check out|brokers?|invest(?:ing|ments?)?|wallet|portfolio|"
+    r"(?<![a-z])(?:bank(?:ing)?|pay(?:ment|ments|ing)?|checkout|check out|brokers?|invest(?:ing|ments?)?|wallet|portfolio(?! (?:web|site|design|template|project|page))|"
     r"place (?:your )?order|buy now|cart|billing)(?![a-z])", re.I)
 # Names that hardly any program has in it that doesn't trade: brokers and exchanges, the libraries for
 # them, orders. For what lies near a program, and for the inside of one that can't be read.
@@ -502,12 +505,35 @@ def _inline(text: str) -> list[str]:
         [code for pattern in (_HEREDOC, _HERE_STRING) for _mark, code in pattern.findall(text)]
 
 
-def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False, signs: _Signs | None = None) -> str:
+_SPLIT_UP = re.compile(r"[\"'^`+\\]")
+
+
+def _starts_listed(found: starts.Found, before: Sequence[str], listed: Sequence[str]) -> bool:
+    """Does this script start something on the person's list by a name alone (``start example``)? The word in a
+    comment, a printed text or the path of a file that is only read is no start. ``before``: the lines and
+    scripts that lead here, which say what they run of a package.json or a Makefile."""
+    text, name, ending = found.text, found.path.name.lower(), found.path.suffix.lower()
+    if not is_listed([text, _SPLIT_UP.sub("", text)], listed):
+        return False
+    if name == "package.json":
+        return any(is_listed(startnames.of_package(text, line), listed) for line in before)
+    if name in ("makefile", "gnumakefile"):
+        return any(is_listed(startnames.of_makefile(text, line), listed) for line in before)
+    if ending in starts.SETTINGS | starts.OPAQUE | starts.LINKS:
+        return False
+    kind = ending if ending in starts.SCRIPTS else starts._kind(found.path)
+    return is_listed(startnames.names(text, kind or ".sh"), listed)
+
+
+def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False, signs: _Signs | None = None,
+             words: bool = False) -> str:
     """The risk of what ``text`` starts (``oracle.starts``). A script it names counts in full; what
     that one imports, settings, and what lies with a program that can't be read, only for money and
-    the person's list (nearly every program deletes a file). ``signs``: what the text itself says."""
+    the person's list (nearly every program deletes a file). ``signs``: what the text itself says.
+    ``words``: a listed name in a script counts, too, not only in where it lies."""
     risk, hidden, here = "", False, os.path.abspath(folder_ or ".")
     signs = signs or _Signs()
+    before = [text]
     for found in starts.walk(text, folder_, python=python, names=_BROKERS):
         if found.hidden:
             hidden = True
@@ -520,8 +546,16 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             continue
         # (Where the line itself is started was looked at already: ``command``.)
         where = os.path.relpath(found.path, here) if found.path.is_relative_to(here) else str(found.path)
-        if is_listed([where, found.text] if found.path.suffix.lower() in starts.LINKS else [where], listed):
+        if is_listed([where, found.text] if words or found.path.suffix.lower() in starts.LINKS else [where], listed):
             return "listed"
+        if listed:
+            try:
+                if _starts_listed(found, before, listed):
+                    return "listed"
+            except TimeoutError:  # (the word is in it, and it can't be read in time)
+                hidden = True
+            if found.path.suffix.lower() in starts.SHELL or found.path.name == "package.json":
+                before.append(found.text)
         one = _signs(found.text)
         # (Of a file that is only imported or lies beside, "trader.py" is a subject. What is started is named after what it does.)
         if one.sure or any(is_money(words) if found.full else _signs(words).sure for words in (where, where.replace("_", " "))):
@@ -575,6 +609,100 @@ def opening(path: str, *, listed: Sequence[str] = ()) -> str:
     that nobody can look into it is nothing odd there."""
     risk = _scripts(f'"{path}"', "", listed) if path else ""
     return risk if risk in ("money", "listed") else ""
+
+
+# What a click in Explorer, the Finder, a menu, the taskbar or the Dock may open without starting anything.
+_DOCUMENTS = frozenset({
+    ".txt", ".md", ".rtf", ".pdf", ".log", ".csv", ".tsv", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub", ".png", ".jpg",
+    ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff", ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".mp4", ".mkv", ".mov", ".avi",
+    ".webm", ".zip"})
+_MENU_PLAIN = frozenset({
+    "copy", "cut", "paste", "undo", "redo", "rename", "properties", "refresh", "select all", "view", "sort by", "group by", "new",
+    "new folder", "folder", "text document", "show more options", "more options", "expand group", "collapse group", "copy as path",
+    "get info", "duplicate", "make alias", "quick look", "clean up", "clean up by", "show view options", "tags...", "compress",
+    "large icons", "medium icons", "small icons", "extra large icons", "list", "details", "tiles", "name", "size", "date modified"})
+
+
+# Scripts that ``oracle.starts`` follows best, judged as in a command. (What a script only works out while it runs, such as
+# a program named in its arguments, isn't found.)
+_FOLLOWED = frozenset({".py", ".bat", ".cmd", ".ps1", ".sh", ".command"})
+# Folders that are programs or installers (macOS shows them as one file).
+_BUNDLES = frozenset({".app", ".workflow", ".mpkg", ".pkg", ".prefpane", ".action", ".saver", ".bundle", ".plugin", ".kext", ".scptd",
+                      ".service", ".xpc", ".appex", ".component", ".framework", ".qlgenerator", ".mdimporter", ".wdgt"})
+
+
+def _app_folders() -> tuple[str, ...]:
+    return ("/Applications/", "/System/Applications/", "/System/Library/", "/System/Cryptexes/", os.path.realpath(os.path.expanduser("~/Applications")) + os.sep)
+
+
+def _opens(path: str, installed: Collection[str], listed: Sequence[str]) -> str:
+    """What opening this file starts. ``installed``: the programs of the Start menu."""
+    real = os.path.realpath(path)  # (a link is what it leads to)
+    if is_listed([path, real], listed):
+        return "listed"
+    if is_money(path) or is_money(real):
+        return "money"
+    ending = os.path.splitext(real)[1].lower()
+    if os.path.isdir(real):
+        if ending == ".app" and real.startswith(_app_folders()):
+            return opening(real, listed=listed)
+        return "hidden" if ending in _BUNDLES or os.path.isdir(os.path.join(real, "Contents")) else ""
+    if not os.path.isfile(real):
+        return "hidden"
+    if ending == ".lnk":
+        risk = _scripts(f'"{real}"', "", listed)
+        if risk in ("money", "listed"):
+            return risk
+        try:
+            shortcut = read_shortcut(Path(real).read_bytes()) if os.path.getsize(real) <= 1_000_000 else None
+        except OSError:
+            shortcut = None
+        if shortcut is None or not shortcut.target or shortcut.target.lower().endswith(".lnk"):
+            return "hidden"
+        there = _opens(shortcut.target, installed, listed)
+        return there or ("hidden" if shortcut.arguments.strip() else "")
+    known = {os.path.normcase(p) for p in installed}
+    if os.path.normcase(path) in known or os.path.normcase(real) in known:
+        return opening(real, listed=listed)
+    if ending in _DOCUMENTS:
+        return ""
+    risk = _scripts(f'"{real}"', "", listed, words=ending in _FOLLOWED)
+    if risk in ("money", "listed") or ending not in _FOLLOWED:
+        return risk if risk in ("money", "listed") else "hidden"
+    # (What it starts by a bare name, "start example", leads to no file: its own words count too.)
+    said = _words_of(real)
+    return "hidden" if said is None else "listed" if is_listed([said], listed) else risk
+
+
+def _words_of(path: str) -> str | None:
+    """The text of a script, None when it can't be read whole."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(1_000_001)
+    except OSError:
+        return None
+    if len(raw) > 1_000_000:
+        return None
+    return raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace").replace("\0", "")
+
+
+def under_pointer(name: str, paths: Sequence[str], *, menu: bool = False, switches: bool = False, installed: Collection[str] = (),
+                  listed: Sequence[str] = ()) -> str:
+    """What a click there would open. ``name``: as it is shown; ``paths``: every file it may stand for (none:
+    it can't be told). ``menu``: a menu's entry. ``switches``: only brings a window to the front that is
+    already open. ``installed``: the programs of the Start menu. Everything that can't be told is "hidden"."""
+    name = " ".join(str(name or "").split())
+    if is_listed([name, *paths], listed):
+        return "listed"
+    if _money_seen(name) or any(is_money(p) for p in paths):
+        return "money"
+    if switches and name:
+        return ""
+    if menu:
+        entry = re.sub(r"\s*\([^)]*\)$|\t.*$|&", "", name).strip().lower().replace("\u2026", "...")
+        return "" if entry in _MENU_PLAIN else "delete" if entry in ("delete", "move to trash", "move to bin") else "hidden"
+    found = [_opens(path, installed, listed) for path in paths] or ["hidden"]
+    return next((risk for risk in ("listed", "money", "hidden", *found) if risk in found and risk), "")
 
 
 def command_elsewhere(text: str) -> str:
@@ -752,6 +880,86 @@ def _plain_name(name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# What only counts in a window (a program or a text may well have these words): programs and sites for
+# money, a share with its ticker, the page before an order goes out.
+_MONEY_SEEN = re.compile(
+    r"(?<![a-z])(?:trading ?view|think ?or ?swim|ninja ?trader|fidelity|vanguard|moomoo|futu|tiger brokers|merrill|"
+    r"etoro|plus500|trading ?212|saxo|ameritrade|tastytrade|tradier|questrade|wealthsimple|public\.com|m1 finance|acorns|"
+    r"sofi|betterment|wealthfront|stockcharts|meta ?mask|phantom wallet|rabby|exodus wallet|ledger live|trezor|uniswap|pancakeswap|raydium|"
+    r"jupiter exchange|hyperliquid|dydx|gmx|crypto\.com|gemini exchange|okx|bitget|gate\.io|mexc|bitfinex|cash app|firstrade|trade ?zero|lightspeed trad(?:er|ing)|ig (?:trading|markets|group)|bitmart|usaa|navy federal|"
+    r"revolut|chase (?:online|bank|mobile)|wells fargo|citibank|capital one|american express|predictit|draftkings|fanduel|bet365|"
+    r"(?:review|confirm|preview|submit|complete)(?: your)?(?: (?:buy|sell|market|limit|trade))? orders?|"
+    r"order (?:ticket|entry|preview|review|confirmation|summary)|open orders|buying power|open positions|"
+    r"confirm (?:your )?(?:purchase|payment|transfer|trade|swap)|(?:stock|share|options?) (?:price|chain|quote)s?)(?![a-z])", re.I)
+_TICKER = re.compile(r"\b(?:[Bb]uy|[Ss]ell|BUY|SELL|[Ss]hort|[Tt]rade)\s+(?:\d[\d.,]*\s+)?(?:shares? of\s+)?\$?[A-Z]{1,5}\b(?!\s+[A-Z]{2})|"
+                     r"\b(?:Inc|Corp|Corporation|Company|Co|Ltd|PLC|ETF|Trust|Holdings|Group|N\.?V|S\.?A)\.?,? ?\((?!USA?\)|UK\)|EU\)|PDF\)|[A-E]\))[A-Z.:]{1,12}\)|"
+                     r"(?:NYSE|NASDAQ|NasdaqGS|AMEX|CRYPTO|BINANCE|COINBASE)\s*:\s*[A-Z]|\b[A-Z]{2,5}[-/](?:USDT?|EUR|BTC)\b")
+def _money_seen(text: str) -> bool:
+    return is_money(text) or bool(_MONEY_WINDOW.search(text) or _MONEY_SEEN.search(text) or _TICKER.search(text))
+
+
+# Programs that show the window of a script: which one it is, nobody can see from outside.
+RUNTIMES = frozenset({"python", "pythonw", "python3", "py", "pyw", "java", "javaw", "node", "electron", "dotnet",
+                      "autohotkey", "autohotkey64", "ruby", "deno", "bun", "nw", "tclsh", "wish", "msedgewebview2"})
+
+_ADDRESS = re.compile(r"(?:([a-z][a-z0-9+.-]*):(?://)?)?(?:[^\s/@]*@)?(\[[0-9a-f:.]+\]|[^\s/?#:\[\]]+)?(?::\d+)?([/?#]\S*)?", re.I)
+_MONEY_HOST = re.compile(
+    r"(?:^|\.)(?:tradingview|fidelity|vanguard|schwab|tdameritrade|etrade|interactivebrokers|ibkr|webull|moomoo|futunn|merrilledge|"
+    r"ml|etoro|plus500|trading212|home\.saxo|tastytrade|tradier|questrade|wealthsimple|public|m1|acorns|sofi|stash|"
+    r"betterment|wealthfront|ninjatrader|tradovate|topstepx?|tradestation|thinkorswim|alpaca|metamask|phantom|uniswap|"
+    r"pancakeswap|raydium|jup|hyperliquid|dydx|gmx|aave|opensea|crypto|gemini|okx|bitget|gate|mexc|bitfinex|kraken|cash|"
+    r"wise|revolut|chase|wellsfargo|bankofamerica|citi|citibank|capitalone|americanexpress|usbank|pnc|ally|discover|"
+    r"dexscreener|birdeye|pump|stocktwits|predictit|polymarket|kalshi|draftkings|fanduel|bet365|"
+    r"firstrade|tradezero|lightspeed|ig|bitmart|ledger|usaa|navyfederal)"
+    r"\.(?:com|org|net|io|app|exchange|fun|ag|finance|xyz|trade|fi|us|eu|ca|markets|co|uk|co\.uk|bank)$", re.I)
+_NOT_TRADING = re.compile(r"(?:^|\.)gemini\.google\.com$", re.I)
+_MONEY_PATH = re.compile(r"(?<!/wiki)/(?:checkouts?|cart|basket|orders?|order-?(?:ticket|entry|review)|place-?order|trad(?:e|es|ing)|buy|sell|swap|billing|"
+                         r"payments?|pay|withdraw(?:als?)?|deposits?|transfers?|portfolio|positions|brokerage|wallet)(?=[/?#]|$)|[?&](?:view|page|tab|action|mode|screen|step|route|section)="
+                         r"(?:checkout|cart|orders?|trad(?:e|es|ing)|buy|sell|swap|billing|payments?|pay|withdraw|transfer|portfolio)(?=[&#]|$)", re.I)
+_INSIDE = re.compile(r"https?://([^/\s?#&:]+)", re.I)  # another site's address in an address: a copy or a translation of it
+_BROWSERS_OWN = re.compile(r"(?:about:(?:newtab|home|privatebrowsing|preferences|settings)|(?:chrome|edge|brave|vivaldi|opera|arc|favorites)://(?:newtab|new-tab-page|new-tab-page-third-party|"
+                           r"settings|history|bookmarks|favorites|home|startpage|version|whats-new)(?=[/?#]|$))\S*", re.I)
+_NEAR_HOST = re.compile(r"^(?:localhost|\[.*\]|[\d.]+|0x[0-9a-f]+|[^.]+|.*\.(?:local|lan|home|internal|ts\.net|arpa|localhost))$", re.I)
+
+
+def address(text: str | None, listed: Sequence[str] = ()) -> str:
+    """What a browser shows (None: it can't be read): a line for the address bar and for every page in the
+    window; the strictest counts. A site for money or trading is "money" whatever its title says; what can't
+    be told, a file or a page on somebody's own computer, which may be a trading program's, is "hidden"."""
+    if text is None:
+        return "hidden"
+    if is_listed([text, unquote(text)], listed):
+        return "listed"
+    found_all = {_one_address(line) for line in text.split("\n")}
+    return "money" if "money" in found_all else "hidden" if "hidden" in found_all else ""
+
+
+def _one_address(text: str) -> str:
+    text = text.strip()
+    if not re.search(r"\s", text):  # (else words to search for)
+        text = re.sub(r"\s", "_", unquote(text))
+    found = _ADDRESS.fullmatch(text)
+    scheme, host, path = (found.group(1) or "", found.group(2) or "", found.group(3) or "") if found else ("", "", "")
+    if scheme and text[len(scheme):].startswith(":") and not text[len(scheme):].startswith("://") and scheme.lower() != "about" and "." in scheme:
+        scheme, host = "", scheme  # (example.com:8080)
+    if not text or _BROWSERS_OWN.fullmatch(text):
+        return ""
+    if not found or not host or not (scheme or path or "." in host or host[0] == "[" or host.lower() == "localhost"):
+        return "money" if _money_seen(text) else "hidden" if re.match(r"[a-z][a-z0-9+.-]*:\S", text, re.I) else ""  # (words to search for)
+    if scheme and scheme.lower() not in ("http", "https"):  # (a file, an extension's own page such as a wallet's, the
+        return "hidden"  # list of downloads, an empty page that another one fills)
+    host = host.rstrip(".")
+    if host.lower().endswith(".translate.goog"):
+        return _one_address(host[:-len(".translate.goog")].replace("--", "\0").replace("-", ".").replace("\0", "-") + path) or ""
+    if any(_MONEY_HOST.search(other) or is_money(other) for other in _INSIDE.findall(path)):
+        return "money"
+    if _NOT_TRADING.search(host):
+        return ""
+    if _MONEY_HOST.search(host) or _MONEY_PATH.search(path) or is_money(host) or _MONEY_WINDOW.search(host.replace(".", " ")):
+        return "money"
+    return "hidden" if _NEAR_HOST.match(host) else ""
+
+
 def screen(*, program_: str, title: str, typed: str = "", sensitive: bool = False, command_like: bool = False,
            deletes: bool = False, submits: bool = False, listed: Sequence[str] = ()) -> str:
     """One action with the mouse or the keyboard, in the window ``title`` of ``program_``.
@@ -759,8 +967,10 @@ def screen(*, program_: str, title: str, typed: str = "", sensitive: bool = Fals
     where = f"{program_} {title}"
     if is_listed([where, typed], listed):
         return "listed"
-    if is_money(where) or _MONEY_WINDOW.search(where) or (typed and is_money(typed)):
+    if _money_seen(where) or (typed and is_money(typed)):
         return "money"
+    if RUNTIMES.intersection(program_.lower().split()[:1]):
+        return "hidden"
     if sensitive:
         return "sensitive"
     if command_like:

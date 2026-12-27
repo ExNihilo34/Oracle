@@ -843,7 +843,8 @@ keep the chat's model), `notice(choice, own_name, chat_model_name)`. `MODES`, `D
 ## oracle/sharedfolder.py  (3.5)
 
 One shared folder on every machine ([CLUSTER.md](CLUSTER.md)). `Folder(root, data)`: `ensure()`,
-`path_of(rel)`, `index()`, `sha(rel)`, `place(rel, temp, sha, base=)`, `delete(rel, base)`,
+`identify()`, `path_of(rel)`, `scan()` (a `Listing`: `files`, `unread`, `too_big`, `too_many`, `folder`,
+`unsure(rel, known)`), `index()`, `sha(rel)`, `place(rel, temp, sha, base=)`, `delete(rel, base)`,
 `to_trash(rel)`, `begin_upload` / `add_chunk` / `finish_upload`, `clean_trash()`,
 `clean_uploads_folder()`. `Mirror(folder=, link=, session=, state_path=, machine=, changed=)`:
 `start()`, `close()`, `poke()`, `run_once()`, `view()`. Pure helpers: `clean_rel`, `skipped`,
@@ -984,6 +985,14 @@ It finds what an ordinary project does, not what a program hides on purpose: `al
 the person knows. `tests/test_risks.py` has the cases, for both sides; the long lists are in
 `tests/fixtures/commands`: `start_a_bot.txt` (every line must be asked about in every mode) and `everyday.txt` (none
 may be, in a project without trading). A new way to write a command belongs in one of them first.
+
+### oracle/startnames.py
+The person's "Always ask about" list for programs that a script starts by a name alone (`start example`, `open -a Example`,
+`subprocess.run([APP])`, `& (Join-Path $d "example.exe")`, `tmux new example`): `names(text, kind)` -> what the script starts, without the words in comments, printed texts and the
+paths of files that are only read. `of_package` and `of_makefile` read only the scripts and targets that the line runs.
+`risks._starts_listed` calls it, and only when a word of the list is somewhere in the script. Not found: a name from an
+argument, a file or another program, one put together from letters, the arguments of an unknown launcher. When it takes over
+two seconds, Oracle asks (`hidden`).
 
 ## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
 Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
@@ -1440,6 +1449,29 @@ def self_test(self) -> list[str]
 ```
 `on_answer(key, down, physical, repeat, at)`: "allow" / "skip" from F8 / F9 or the bar's buttons.
 
+Since Oracle 3.12: `masked_parts` / `visible_parts` (a hidden window is black only where it can be seen),
+`zoom`, `drag`, `mouse_move`, `hold_key`, more clicks and sideways scrolling, `screens()` and `capture(screen)`
+(the picture follows the active window to another screen), `session(..., mixed=, chat_answers=)`,
+`app_allowed` / `allow_app` (once for each program), `answer(chat_id, ask_id, value)`, `use_problem`, `here_problem`.
+
+**Trading and money** are asked about in every mode, and not only by a window's title: `risks.screen` (names of
+programs, a share with its ticker, order pages, windows of a script's runtime), the person's own
+list "Always ask about" (names of their own programs belong there, not in this public code), `risks.address` (the
+strictest of all pages in the browser's window and its address bar; what can't be read for sure, a file or a page on
+somebody's own computer is asked about), code editors (`EDITORS`: a click, Enter and most shortcuts may run something), `starts_something` (whatever could start a program in Explorer, a menu,
+the taskbar, the Finder or the Dock; for a click `thing_at` reads what is under the pointer and
+`risks.under_pointer` judges it, so a folder, a document or an installed harmless program needs no question in Bypass, and what
+can't be read does). Between the parts of one action `_still_there` compares the window, before
+Enter and Space also the address, and the rest isn't sent when it changed (`MOVED_ON`). Backends give
+`address(win)`: `oracle/uia.py` (UI Automation) on Windows, `find_mac_address` (Accessibility) on macOS; neither
+enters the page itself, so a page can't show a false address bar.
+
+## oracle/screenuse.py  (the screen beside the other tools of a reply, Oracle 3.12)
+`ScreenUse(places, session, coords=, image_role=, idle=)` is both the `computer` tool of an ordinary reply and
+its `RunPlan.session`. A run starts with the first call and ends with the reply, when another tool has its turn
+(`rest`, called by the loop) or after `IDLE_SECONDS`; the next call starts another. `Toolkit._computer` decides
+who gets it and which computers it may use, and says in the system message why not when it can't.
+
 ## oracle/winscreen.py  (screen control on Windows)
 `WinScreen`, the `ScreenBackend` for Windows, in plain `ctypes` (no pywin32, no UI Automation).
 It imports on every system: the structures use fixed-width types (`sizeof(INPUT) == 40` on any
@@ -1469,6 +1501,10 @@ to stop but not approve.
 desktop, screen metrics, capture size and black share, the pointer, elevation, `available()`)
 and runs `WinScreen.run_checks()`. It reports and never fails (exit code 0); the Windows CI job
 runs it as a step with `continue-on-error`. It moves the pointer and types into its own window.
+
+`python tools/screen_desk_test.py` tries screen control on a real Windows desktop with fixed steps (no model, no
+server, no data folder): the browsers that are installed, Explorer and the Calculator, only in windows it opens
+itself. It waits until nobody used the PC for 15 minutes and stops at the first touch. `--look` only reads.
 `python tools/pointing_test.py --model ID [--url http://127.0.0.1:8484/v1] [--key KEY]` runs
 "Test this model" against any OpenAI-compatible server (`--picture FILE` only writes the picture);
 exit 0 pass, 1 fail, 2 server not reachable.

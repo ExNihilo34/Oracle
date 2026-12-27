@@ -150,7 +150,7 @@ private struct ChatTitleView: View {
             app.showModelPicker = true
         } label: {
             HStack(spacing: 6) {
-                StatusDot(color: summary.color, size: 6)
+                StatusMark(look: summary.look, size: 14)
                 Text(summary.text)
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
@@ -205,7 +205,7 @@ private struct ChatTitleView: View {
             }
             if !summary.isQuiet {
                 HStack(spacing: 4) {
-                    StatusDot(color: summary.color, size: 5)
+                    StatusMark(look: summary.look, size: 11)
                     Text(summary.text)
                         .font(.caption2)
                         .monospacedDigit()

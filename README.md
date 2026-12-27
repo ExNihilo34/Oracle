@@ -40,9 +40,8 @@ sent to an AI company.
 * **Works with other apps.** Oracle offers the standard OpenAI-style API, so other chat apps, code
   editors and scripts can use your local models too, each with its own API key.
 * **Tools, like the Claude app.** The model can search the web and read pages (with numbered
-  sources you can open), answer from your own files in **Projects**, and, on the PC only and when
-  you switch it on, use the mouse and keyboard for short jobs, asking you before every single
-  action. Everything stays free: no accounts, no keys, nothing to pay.
+  sources you can open), answer from your own files in **Projects**, and, when you switch it on, use the
+  computer's mouse and keyboard, asking you before it uses a program. Everything stays free: no accounts, no keys, nothing to pay.
 * **Live information, like the Claude app (3.4).** Ask about the weather, a café or pharmacy
   near you, the news, directions, an exchange rate, a share price, last night's score or the
   time in Tokyo: the model looks it up straight from free public services and cites where the
@@ -207,7 +206,7 @@ are listed under **Paired devices**, where you can remove one at any time.
 | Remove a message | The **trash can** (on the iPhone: press and hold → **Delete**). Your message goes with Oracle's reply to it |
 | Let several models answer together | The **Council** button in the message box: pick a style for this chat. **Settings → Council** sets each style's seats and models |
 | Give the model your files and instructions | **Projects** in the sidebar → **New project**, then add files (PDF, Word, text and more) and start a chat in it |
-| Let the model use the mouse and keyboard (PC only) | First **Settings → Tools → Screen control**: **Check this PC**, **Test this model**, then switch it on. Then **+** → **Screen control** in a chat |
+| Let the model use the mouse and keyboard | First, on the computer itself, **Settings → Tools → Screen control**: **Check this PC**, **Test this model**, then switch it on. Then just ask, in any chat: "open Notepad and …" |
 | Quit Oracle | Right-click the tray icon (bottom-right of the screen) → **Quit Oracle** |
 
 ### Artifacts, threads and memory (2.1)
@@ -302,10 +301,12 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
   mistakes with mail: read what Oracle shows you before you press **Allow**.
 * **Projects** keep files and instructions together. When everything fits in the model's memory
   it reads all of it; otherwise it looks up the parts it needs. The files stay on your PC.
-* **Screen control** is off until you switch it on in Settings, works only on the PC itself (a
-  phone or another device can never start it or say yes to an action) and, unless you chose Auto or Bypass, asks before every
-  action: a bar at the top of the screen shows what the model wants to do, `F8` allows it, `F9`
-  skips it, `Esc` stops everything. It is slow (often 10 to 30 seconds per step), it works best
+* **Screen control** is off until you switch it on in Settings, on the computer whose screen is used.
+  Then a message in any chat can use it, also one from your paired phone. Unless you chose Auto or Bypass, it asks
+  once for each program in a chat, and every time before deleting, sending with Ctrl+Enter or typing a command.
+  Trading, money and what is on your "Always ask about" list are asked about every time, in every mode. A bar at the
+  top of the screen shows what the model wants to do: `F8` allows it, `F9` skips it, `Esc` stops everything. A question
+  that came from your phone can be answered there. It is slow (often 5 to 30 seconds per step), it works best
   with large models, and it is not for banking, shopping, passwords or anything you could not
   easily undo.
 
@@ -326,9 +327,9 @@ Step by step: [docs/SETUP.md](docs/SETUP.md#5a-5-the-council-new-in-23).
   Afterwards, look at **Paired devices** in **Settings → Connect iPhone** and remove anything
   you don't recognise. Paired devices and API keys can be removed there at any time.
 * Some things can only be done on the PC itself: connecting new devices, creating API keys,
-  changing remote access, installing llama.cpp, adding model folders and anything to do with
-  screen control. While the model controls the screen, Oracle accepts no changes from anywhere
-  (only **Stop**).
+  changing remote access, installing llama.cpp, adding model folders and switching screen
+  control on. While the model does something on the screen, the page on that computer accepts only **Stop**, so
+  that the model can't press Oracle's own buttons.
 * Remote access uses Tailscale's private network (never "Funnel", which would make it public).
 
 ## Troubleshooting

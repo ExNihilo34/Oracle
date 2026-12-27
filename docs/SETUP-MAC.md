@@ -38,7 +38,7 @@ macOS asks before an app may use some things. Oracle asks only when you use the 
 
 * **Microphone**: voice typing and voice conversations.
 * **Accessibility** and **Screen Recording**: screen control only (System Settings → Privacy &
-  Security). Screen control stays off until you switch it on, and asks before every action.
+  Security). Screen control stays off until you switch it on, and asks before it uses a program.
 * **Local Network**: talking to your other computers running Oracle (Settings → Machines,
   see [MACHINES.md](MACHINES.md)). macOS may also ask whether Oracle may accept incoming
   network connections when you let your other machines use this Mac: allow it.

@@ -84,8 +84,9 @@ can conflict: there is one copy of each chat, on the home, and every device look
 * The iPhone and Android apps ask for the chat list every 20 seconds (and when they open), so a
   chat made on another machine shows up there within 20 seconds; a browser page asks at once.
   An open chat's reply streams live everywhere.
-* Screen control and running programs act on the machine that writes the reply (the home), so
-  screen control isn't offered on a machine that shows another one's chats.
+* Running programs acts on the machine that writes the reply (the home). Screen control (since 3.12) uses the
+  screen of the machine the person writes from, when that machine shares it with the home (Settings →
+  Machines → "Use this screen", see REACH.md), else the home's own.
 * The iPhone app's offline (on-phone model) chats are not moved home yet; they stay on the phone.
 * Nothing was tested on real machines in the cloud session: the tests run two gateways, the
   tunnel and the follower on one computer.

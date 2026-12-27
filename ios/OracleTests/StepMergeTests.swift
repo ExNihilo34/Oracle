@@ -354,6 +354,19 @@ final class StepMergeTests: XCTestCase {
          "askId": "0123456789abcdef", "diff": " To: ann@example.org\n \n Hi Ann"}
         """#.utf8))
         XCTAssertEqual(StepMerge.answers(for: mail).map(\.label), ["Allow", "Don’t allow"])
+        // A computer's screen (Oracle 3.12): buttons only when the step names its question.
+        let click = try JSONDecoder().decode(ToolStep.self, from: Data(#"""
+        {"id": "s4", "kind": "screen", "status": "waiting", "ask": "Let Oracle use Notepad in this chat?",
+         "askId": "0123456789abcdef", "askKind": "screen"}
+        """#.utf8))
+        XCTAssertTrue(click.asksOnStep)
+        XCTAssertEqual(StepMerge.activeLabel(click), StepMerge.folderWaiting)
+        XCTAssertEqual(StepMerge.answers(for: click).map(\.label), ["Allow", "Skip"])
+        var pause = click
+        pause.askKind = "pause"
+        XCTAssertEqual(StepMerge.answers(for: pause).map(\.label), ["Continue", "Stop"])
+        pause.askId = ""
+        XCTAssertFalse(pause.asksOnStep)
         XCTAssertEqual(StepMerge.askText(mail.diff), "To: ann@example.org\n\nHi Ann")
 
         let done = try JSONDecoder().decode(ToolStep.self, from: Data(#"""

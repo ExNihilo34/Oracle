@@ -3634,7 +3634,7 @@ class ChatManager:
         the person's newest message (after any project passages), and the role of the seat that
         answers (Review, Route) in the system message. A screen run gets none of it."""
         delib = gen.delib
-        if delib is None or plan.session is not None:
+        if delib is None or plan.max_actions is not None:
             return
         notes = delib.notes(plan.n_ctx)
         if notes:

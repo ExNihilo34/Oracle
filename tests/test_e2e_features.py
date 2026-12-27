@@ -37,6 +37,11 @@ async def served(make_app, tmp_path: Path, monkeypatch) -> tuple[Any, int, list]
         return [{"id": "startpage", "name": "Startpage", "status": 200, "results": 5}]
 
     monkeypatch.setattr(app.toolkit.search, "probe", probe)
+
+    async def check_pc() -> dict:  # (the real one moves the pointer, types and looks at the screen: never in a test)
+        return {"ok": True, "problems": [], "message": "This PC is ready for screen control.", "scaling": 125}
+
+    monkeypatch.setattr(app.screen, "check_pc", check_pc)
     app.threads.start()  # (as App.start() does: threads work by themselves)
     port = free_port()
     runner = web.AppRunner(create_app(app, port=port, devices_path=tmp_path / "devices.json", web_dir=WEB_DIR,

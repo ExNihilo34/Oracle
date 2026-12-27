@@ -94,6 +94,7 @@ ROUTE_PAIR = "public:pair"
 ROUTE_LOGOUT = "logout"
 ROUTE_CHAT_STOP = "chat-stop"
 ROUTE_SCREEN_STOP = "screen-stop"
+ROUTE_STEP_ANSWER = "step-answer"  # (locked in fewer cases: Backend.answer_locked_reason)
 # Requests that change something and are still answered while Oracle controls the screen
 # (everything else gets 423): the two ways to stop it, and pairing and signing out.
 NEVER_LOCKED = frozenset({ROUTE_PAIR, ROUTE_LOGOUT, ROUTE_CHAT_STOP, ROUTE_SCREEN_STOP})
@@ -155,6 +156,7 @@ PC_ONLY_SETTINGS = {
     "shareFolders": "Letting your other machines use this machine's folders",
     "shareScreen": "Letting your other machines use this machine's screen",
     "shareCommands": "Letting your other machines run commands on this machine",
+    "shareCommandsWith": "Which of your machines may run commands on this machine",
     # Oracle 3.5: which machine writes a reply when this one is busy, and the shared folder here.
     "shareWork": "Sharing the work between your machines",
     "sharedFolder": "The shared folder",
@@ -451,7 +453,8 @@ async def _auth_middleware(request: web.Request, handler: Callable) -> web.Strea
     if request.method not in SAFE_METHODS and name not in NEVER_LOCKED:
         # Oracle is controlling the screen: nothing may change until that has ended. Asked
         # after the checks above, so a stranger learns nothing from the answer.
-        reason = state.backend.locked_reason(from_pc=result.from_pc)
+        locked = state.backend.answer_locked_reason if name == ROUTE_STEP_ANSWER else state.backend.locked_reason
+        reason = locked(from_pc=result.from_pc)
         if reason:
             raise UserError(reason, 423)
     if result.ok and linked_mod.shared(request.method, request.path):
@@ -526,22 +529,28 @@ async def _next(it: AsyncIterator[Any]) -> Any:
 async def _pump(request: web.Request, resp: web.StreamResponse, items: Any,
                 encode: Callable[[Any], bytes], on_error: Optional[Callable[[str], bytes]] = None) -> None:
     """Copy ``items`` to an SSE response. Sends a ``: ping`` comment whenever
-    nothing happened for SSE_PING_SECONDS, ends when the source ends, the
+    nothing was sent for SSE_PING_SECONDS (a source may keep giving items that ``encode`` leaves
+    out: the reader must hear something all the same, and a reader that is gone is only noticed
+    by writing to it), ends when the source ends, the
     client goes away or the client's device is revoked. Only asks the source
     for the next item after the previous one was written (backpressure)."""
     auth = request.app[STATE_KEY].auth
     result: AuthResult = request[AUTH_RESULT]
     it = items.__aiter__()
     pending: Optional[asyncio.Task] = None
+    clock = asyncio.get_running_loop().time
+    sent = clock()  # when something was last written
     try:
         while True:
             if pending is None:
                 pending = asyncio.ensure_future(_next(it))
-            done, _ = await asyncio.wait({pending}, timeout=SSE_PING_SECONDS)
+            done, _ = await asyncio.wait({pending}, timeout=max(0.0, sent + SSE_PING_SECONDS - clock()))
             if not auth.still_valid(result):
                 break
-            if not done:
+            if clock() - sent >= SSE_PING_SECONDS:
                 await resp.write(b": ping\n\n")
+                sent = clock()
+            if not done:
                 continue
             task, pending = pending, None
             if task.cancelled():
@@ -561,6 +570,7 @@ async def _pump(request: web.Request, resp: web.StreamResponse, items: Any,
                 break
             if data:
                 await resp.write(data)
+                sent = clock()
     except ConnectionError:
         pass  # the client went away
     finally:
@@ -2591,7 +2601,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_patch("/api/reach/folders/{folder}", api.update_own_folder)
     r.add_delete("/api/reach/folders/{folder}", api.remove_own_folder)
     r.add_post("/api/chats/{id}/screen-machine", api.screen_machine)
-    r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step)
+    r.add_post("/api/chats/{id}/steps/{step}/answer", api.answer_step, name=ROUTE_STEP_ANSWER)
     r.add_put("/api/approvals", api.set_approvals)
     r.add_get("/api/programs", api.programs)
     r.add_post("/api/programs/{program}/stop", api.stop_program)

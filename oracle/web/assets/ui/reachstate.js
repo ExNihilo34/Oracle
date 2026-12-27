@@ -9,7 +9,12 @@ import { state } from './store.js';
 export const T = Object.freeze({
   row: (name) => `Screen of ${name}`,
   help: 'Asks you here before each action',
+  just: (name) => `Just ask: “on ${name}, open …”`,
   heading: 'Other machines',
+  commands: (name) => `Commands on ${name}`,
+  commandsHelp: (name) => `This chat can run commands on ${name}. Each step says on which computer it ran.`,
+  noCommands: 'Commands can’t run in this chat',
+  commandsAway: (name) => `${name} is off, asleep or not connected, so no command can run on it now.`,
   pill: (name) => `Screen: ${name}`,
   draft: 'Send a first message in this chat, then switch this on.',
   offline: (name) => `${name} doesn’t answer right now.`,
@@ -17,6 +22,7 @@ export const T = Object.freeze({
   why: (name, why) => `${name} can’t be used right now: ${why}.`,
   withLocal: 'Not while screen control of this machine is on in this chat.',
   allow: 'Allow', skip: 'Skip', cont: 'Continue', stop: 'Stop',
+  waitingHere: 'Answer here, or on the bar at the bottom of that computer’s screen.',
   waiting: (name) => `Answer here, or on the bar at the bottom of ${name}’s screen.`,
   elsewhere: 'On your other machines',
   elsewhereNote: 'These folders are on another machine, which lets this one use them. They are added, changed and removed on that machine, in its Settings → Machines.',
@@ -44,6 +50,18 @@ export function reachMachines(status = state.status) {
   return Array.isArray(list) ? list.filter((m) => m && typeof m.id === 'string' && typeof m.name === 'string') : [];
 }
 
+/** The machines that let the chats run commands on them, also those that don't answer now ({..., away}). */
+export function commandMachines(status = state.status) {
+  return reachMachines(status).filter((m) => m.commands === true || m.commandsAway === true)
+    .map((m) => ({ ...m, away: m.commands !== true }));
+}
+
+/** Why no chat can run a command now ('': one can, or the machine that keeps the chats is older than 3.12). */
+export function noCommands(status = state.status) {
+  const why = hasReach(status) ? status?.reach?.noCommands : '';
+  return typeof why === 'string' ? why : '';
+}
+
 /** The machine whose screen this chat is switched on for: {id, name} or null. */
 export function remoteScreen(chat = state.chat, status = state.status) {
   if (!chat || chat._draft || typeof chat.id !== 'string' || !hasReach(status)) return null;
@@ -69,8 +87,11 @@ export function isRemoteStep(step) {
   return !!step && step.kind === 'screen' && typeof step.remote === 'string' && !!step.remote;
 }
 
-/** The buttons of a remote screen step that waits (null: it has none). */
+/**
+ * The buttons of a screen step that waits (null: it has none). A step gets them when the person is not
+ * at the computer whose screen it is: another machine's (Oracle 3.3), or this one from a phone (3.12).
+ */
 export function remoteAnswers(step) {
-  if (!isRemoteStep(step) || step.status !== 'waiting' || typeof step.askId !== 'string' || !step.askId) return null;
+  if (!step || step.kind !== 'screen' || step.status !== 'waiting' || typeof step.askId !== 'string' || !step.askId) return null;
   return step.askKind === 'pause' ? PAUSE_ANSWERS : SCREEN_ANSWERS;
 }
