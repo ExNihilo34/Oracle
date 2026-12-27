@@ -987,7 +987,7 @@ may be, in a project without trading). A new way to write a command belongs in o
 
 ### oracle/startnames.py
 The person's "Always ask about" list for programs that a script starts by a name alone (`start example`, `open -a Example`,
-`subprocess.run([APP])`): `names(text, kind)` -> what the script starts, without the words in comments, printed texts and the
+`subprocess.run([APP])`, `& (Join-Path $d "example.exe")`, `tmux new example`): `names(text, kind)` -> what the script starts, without the words in comments, printed texts and the
 paths of files that are only read. `of_package` and `of_makefile` read only the scripts and targets that the line runs.
 `risks._starts_listed` calls it, and only when a word of the list is somewhere in the script. Not found: a name from an
 argument, a file or another program, one put together from letters, the arguments of an unknown launcher. When it takes over
