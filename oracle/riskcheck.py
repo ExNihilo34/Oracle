@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -120,6 +121,9 @@ def main(argv: Sequence[str]) -> int:
             args = args[1:]
         if len(args) != 2:
             return 2
+        if hasattr(signal, "SIGALRM"):  # (when Oracle was killed, nobody else ends this. Python's own
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)  # handlers can't run in the middle of a long search.)
+            signal.alarm(int(CHECK_SECONDS) + 5)
         asked = json.loads(Path(args[0]).read_text(encoding="utf-8"))
         starts.SECONDS = STARTS_SECONDS
         risk = risks.program(asked["code"], asked["folder"], listed=tuple(asked["listed"]))

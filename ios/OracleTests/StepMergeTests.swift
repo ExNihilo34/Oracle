@@ -365,5 +365,7 @@ final class StepMergeTests: XCTestCase {
         XCTAssertEqual(CodePieces.of("a\n\nb"), ["a\n\nb"])
         let endless = String(repeating: "x", count: 9_000)
         XCTAssertEqual(CodePieces.of(endless).joined(), endless)
+        XCTAssertEqual(CodePieces.of(String(repeating: "x", count: 4_000)).count, 1)
+        XCTAssertEqual(CodePieces.of("a\r\nb"), ["a\nb"])
     }
 }

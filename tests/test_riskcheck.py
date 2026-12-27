@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -99,3 +102,14 @@ async def test_a_long_program_is_shown_whole_and_runs(places) -> None:
 def test_the_mode_of_the_program(tmp_path: Path) -> None:
     assert main_mod.CHECK_FLAG == riskcheck.FLAG
     assert main_mod.main([riskcheck.FLAG, "only-one"]) == 2
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="on Windows the job object ends it with Oracle")
+def test_a_check_whose_oracle_was_killed_ends_by_itself(tmp_path: Path) -> None:
+    question = tmp_path / "q.json"
+    question.write_text(json.dumps({"code": "import os\nx = '''" + "\n" * 20_000 + "'''\nos.system('echo')\n",
+                                    "folder": str(tmp_path), "listed": []}), encoding="utf-8")
+    code = "import sys; from oracle import riskcheck as c; c.CHECK_SECONDS = -4; sys.exit(c.main(sys.argv[1:]))"
+    done = subprocess.run([sys.executable, "-c", code, str(question), str(tmp_path / "r.json")], timeout=30,
+                          env=riskcheck._child_env())
+    assert done.returncode == -signal.SIGALRM and not (tmp_path / "r.json").exists()

@@ -347,6 +347,9 @@ enum SafeLink {
 enum CodePieces {
     static let maxLines = 80
     static let maxCharacters = 4_000
+    /// Up to here every piece is laid out at once. A lazy stack guesses its height, and a jump to the end
+    /// then shows an empty box; only an enormous text is worth that.
+    static let maxAtOnce = 100
 
     static func of(_ text: String) -> [String] {
         var pieces: [String] = []
@@ -358,12 +361,12 @@ enum CodePieces {
             lines = []
             size = 0
         }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             var rest = line
-            while rest.count > maxCharacters {  // (one endless line)
-                close()
-                pieces.append(String(rest.prefix(maxCharacters)))
-                rest = rest.dropFirst(maxCharacters)
+            while let end = rest.index(rest.startIndex, offsetBy: maxCharacters, limitedBy: rest.endIndex), end < rest.endIndex {
+                close()  // (one endless line)
+                pieces.append(String(rest[..<end]))
+                rest = rest[end...]
             }
             if lines.count >= maxLines || size + rest.count > maxCharacters { close() }
             lines.append(rest)

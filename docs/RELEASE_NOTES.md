@@ -8,6 +8,7 @@
   own memory (the context size) is the limit now. The whole program is still shown on its step.
 * **A long program is checked to its last line**, in a helper of its own, so Oracle never stands still over it. If the
   check can't finish in half a minute, Oracle asks you.
+* **On the iPhone**, a button below a program copies all of it.
 * **Two gaps are closed.** A trading program started from a very long line, or from a program with thousands of
   texts, could go unnoticed.
 * **With web search on, one step may be as long as without it.** Before, a long program was cut off in the middle.
