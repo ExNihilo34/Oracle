@@ -101,8 +101,8 @@ final class StepMergeTests: XCTestCase {
 
     /// The PC keeps the newest 300 steps of a reply; the phone keeps those it has shown (Oracle 3.12).
     func testAFinishedLongReplyKeepsTheStepsOnScreen() {
-        let have = (1...1_000).map { step("s\($0)", status: $0 == 1_000 ? "running" : "done", at: $0) }
-        let fresh = (702...1_001).map { step("s\($0)", at: $0) }
+        let have = (1...1_000).map { (n: Int) in step("s\(n)", status: n == 1_000 ? "running" : "done", at: n) }
+        let fresh = (702...1_001).map { (n: Int) in step("s\(n)", at: n) }
         let kept = StepMerge.keepingEarlier(have, with: fresh)
         XCTAssertEqual(kept.map(\.id), (1...1_001).map { "s\($0)" })
         XCTAssertEqual(kept[999].status, "done")
