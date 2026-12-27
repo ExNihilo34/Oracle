@@ -1227,3 +1227,13 @@ def test_a_shortcut_is_judged_by_its_target(tmp_path, monkeypatch):
 def test_a_person_s_own_folder_is_not_the_systems():
     assert not "/System/Volumes/Data/Users/x/Desktop/Loose.app".startswith(r._app_folders())
     assert "/System/Cryptexes/App/System/Applications/Safari.app".startswith(r._app_folders())
+
+
+@pytest.mark.parametrize("name, text", [
+    ("go.bat", "start larkbot"), ("go.cmd", '@echo off\r\nstart "" LarkBot'), ("go.ps1", "Start-Process larkbot"),
+    ("go.command", "open -a LarkBot"), ("go.py", "import os\nos.system('start larkbot')"), ("wide.ps1", "Start-Process larkbot")])
+def test_a_script_that_starts_a_listed_program_by_its_bare_name_asks(tmp_path, name, text):
+    file = tmp_path / name
+    file.write_bytes(text.encode("utf-16") if name == "wide.ps1" else text.encode())
+    assert r.under_pointer(name, [str(file)], listed=("larkbot",)) == "listed"
+    assert r.under_pointer(name, [str(file)]) == ""

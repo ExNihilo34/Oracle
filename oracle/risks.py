@@ -636,7 +636,23 @@ def _opens(path: str, installed: Collection[str], listed: Sequence[str]) -> str:
     if ending in _DOCUMENTS:
         return ""
     risk = _scripts(f'"{real}"', "", listed)
-    return risk if ending in _FOLLOWED or risk in ("money", "listed") else "hidden"
+    if risk in ("money", "listed") or ending not in _FOLLOWED:
+        return risk if risk in ("money", "listed") else "hidden"
+    # (What it starts by a bare name, "start example", leads to no file: its own words count too.)
+    said = _words_of(real)
+    return "hidden" if said is None else "listed" if is_listed([said], listed) else risk
+
+
+def _words_of(path: str) -> str | None:
+    """The text of a script, None when it can't be read whole."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(1_000_001)
+    except OSError:
+        return None
+    if len(raw) > 1_000_000:
+        return None
+    return raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace").replace("\0", "")
 
 
 def under_pointer(name: str, paths: Sequence[str], *, menu: bool = False, switches: bool = False, installed: Collection[str] = (),

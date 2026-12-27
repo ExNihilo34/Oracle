@@ -301,6 +301,13 @@ class Desk:
             await self.pause(0.2)
         return None
 
+    def to_front(self, hwnd: int) -> None:
+        """Put a window of its own above the others (a new one may open behind them)."""
+        if hwnd in self.ws.mine:
+            place = ctypes.windll.user32.SetWindowPos  # type: ignore[attr-defined]
+            for where in (-1, -2):  # (on top of everything, then an ordinary window again)
+                place(ctypes.c_void_p(hwnd), ctypes.c_void_p(where), 0, 0, 0, 0, 0x0013)  # no move, no size, no focus
+
     def pid_of(self, hwnd: int) -> int:
         pid = winscreen.DWORD()
         winscreen._api().user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -443,6 +450,8 @@ async def open_browser(desk: Desk, name: str, path: str, url: str, title: str) -
         return None
     desk.pids.add(pid)
     await desk.pause(1.5)
+    desk.to_front(win.hwnd)
+    await desk.pause(0.7)
     return desk.everything().get(win.hwnd)
 
 
@@ -538,7 +547,7 @@ async def explorer(desk: Desk) -> None:
     files = desk.folder / "desk-check-files"
     (files / "inside").mkdir(parents=True)
     (files / "notes.txt").write_text("test", encoding="utf-8")
-    (files / "harmless.bat").write_text("@rem does nothing\n", encoding="utf-8")
+    (files / "harmless.bat").write_text('@start "" "C:\\no-such-folder\\unknown-tool.exe"\n', encoding="utf-8")
     before = set(desk.everything())
     launch([str(Path(os.environ["WINDIR"]) / "explorer.exe"), str(files)])
     win = await desk.new_window(before, title=files.name, cls="CabinetWClass", exe="explorer", seconds=12)
