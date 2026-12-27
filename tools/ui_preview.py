@@ -314,6 +314,7 @@ PC_ONLY_SETTINGS = {
     "shareFolders": "Letting your other machines use this machine's folders",
     "shareScreen": "Letting your other machines use this machine's screen",
     "shareCommands": "Letting your other machines run commands on this machine",
+    "shareCommandsWith": "Which of your machines may run commands on this machine",
     "shareWork": "Sharing the work between your machines",
     "sharedFolder": "The shared folder",
     "sharedFolderPath": "Where the shared folder is",
@@ -2492,7 +2493,7 @@ def add_folder_routes(routes: web.RouteTableDef, fake: Any, *, from_pc: Any, pc_
             "shareFolders": fake.settings.get("shareFolders") is True, "shareScreen": fake.settings.get("shareScreen") is True,
             "shareCommands": fake.settings.get("shareCommands") is True, "codeRun": fake.settings.get("codeRun") is True,
             "lending": fake.settings.get("lendMachine") is True, "folders": copy.deepcopy(fake.work_folders),
-            "users": [], "usedBy": [],
+            "users": [], "usedBy": [], "commandMachines": [],
             "screen": {"has": "screen" in fake.features, "enabled": screen.get("enabled") is True,
                        "checked": screen.get("checked") is True, "available": "", "checkMessage": ""}})
 
@@ -3032,6 +3033,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "shareFolders": False,  # Oracle 3.3 (oracle.reach)
             "shareScreen": False,
             "shareCommands": False,  # Oracle 3.7 (oracle.commands)
+            "shareCommandsWith": [],
             "shareWork": "same",  # Oracle 3.5 (oracle.dispatch, oracle.sharedfolder)
             "sharedFolder": True,
             "sharedFolderPath": "",

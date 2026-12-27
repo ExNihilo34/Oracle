@@ -1030,14 +1030,21 @@ class Toolkit:
             log.exception("Planning a thread's part failed")
             return role_text
 
+    def _no_commands_now(self) -> str:
+        """``no_commands``, or "" when it can't be told: a reason must never cost the reply."""
+        try:
+            return self.no_commands() if self.no_commands is not None else ""
+        except Exception:  # noqa: BLE001
+            log.exception("Asking why nothing can be run failed")
+            return ""
+
     def _may_run(self) -> bool:
         """May a reply run commands at all: here, or on another machine that lets this one?"""
-        return self._setting("codeRun") is True or (self.no_commands is not None and not self.no_commands())
+        return self._setting("codeRun") is True or (self.no_commands is not None and not self._no_commands_now())
 
     def _why_no_run(self, can_call: bool) -> str:
         """The exact reason why this reply can run nothing, "" when there is none to give."""
-        why = self.no_commands() if self.no_commands is not None else ""
-        return why or (NO_RUN_MODEL if not can_call and self._may_run() else "")
+        return self._no_commands_now() or (NO_RUN_MODEL if not can_call and self._may_run() else "")
 
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
                remember_tool: bool = False, away: bool = False, runs: bool = False, no_room: str = "",
