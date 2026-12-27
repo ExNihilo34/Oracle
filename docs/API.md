@@ -614,18 +614,24 @@ doesn't follow it (`loop`).
 How it works: [docs/dev/REACH.md](dev/REACH.md). `features` has `"reach"`. Settings:
 `shareFolders` and `shareScreen` (bool, default false, PC-only): the machines paired with this one
 may work in its folders / use its screen. `shareCommands` (3.7, the same) lets them run commands here,
-while `codeRun` is on too.
+while `codeRun` is on too. Since 3.12 only the machines in `shareCommandsWith` may (a list of the ids of
+paired machines, default `[]`, PC-only; 400 for any other id): none may until one is chosen.
 
 `Status.reach` (from the home while this machine shows another one's chats):
 
 ```json
 "reach": { "machines": [{"id": "<machine id>", "name": "Gaming PC", "online": true, "shares": true,
-                         "folders": 1, "screen": true, "screenWhy": "", "commands": false}],
-           "screens": {"<chat id>": "<machine id>"}, "running": {"<chat id>": "Gaming PC"} }
+                         "folders": 1, "screen": true, "screenWhy": "", "commands": false,
+                         "commandsAway": false}],
+           "screens": {"<chat id>": "<machine id>"}, "running": {"<chat id>": "Gaming PC"},
+           "noCommands": "" }
 ```
 
 `machines`: the machines this one uses, and what each lets it use. `screens`: the chats switched
-on for another machine's screen. `running`: the runs under way.
+on for another machine's screen. `running`: the runs under way. Since 3.12 `commandsAway` says that a machine
+let this one run commands when it last answered, but doesn't answer now, and `noCommands` why no chat can run a
+command at all now and what would change that (`""` when one can). The model is told the same, and a reply that
+speaks of running something then has it among its `notices`.
 
 `GET /api/workfolders` lists, after this machine's own folders, the folders on those machines:
 `{"id": "<machine id>.<folder id there>", "name": "Notes on Gaming PC", "access", "remote":
@@ -635,7 +641,7 @@ their own machine. `Status.workFolders.version` changes when they do.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "shareCommands", "codeRun", "lending", "folders": [WorkFolder], "users": [names], "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
+| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "shareCommands", "codeRun", "lending", "folders": [WorkFolder], "users": [names], "commandMachines": [{"id", "name", "on"}] (3.12: the paired machines, and which may run commands here), "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
 | POST / PATCH / DELETE | `/api/reach/folders`, `/api/reach/folders/{id}` | The same as `/api/workfolders…`, for this machine's own list (always this machine). |
 | POST | `/api/chats/{id}/screen-machine` | `{"machine": "<machine id>"}` switches the chat on for that machine's screen, `{"machine": ""}` off → `{"machine"}`. Any paired device may. `409` with the reason when that machine isn't paired, doesn't answer, doesn't share its screen, or the loaded model can't run a screen. |
 

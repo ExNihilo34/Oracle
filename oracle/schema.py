@@ -1089,6 +1089,7 @@ class Settings(TypedDict, total=False):
     shareFolders: bool
     shareScreen: bool
     shareCommands: bool  # Oracle 3.7: ... may run commands here, each after a yes
+    shareCommandsWith: list[str]  # Oracle 3.12: ... and which of them may: their machine ids (default none)
     # Oracle 3.5: a free machine writes a reply when the chat's model's machine is busy ("off",
     # "same": only a copy of the same model, "any": any model loaded there; oracle.dispatch), and
     # the shared folder (oracle.sharedfolder): on or off, and its place here ("" = ~/Oracle Shared).

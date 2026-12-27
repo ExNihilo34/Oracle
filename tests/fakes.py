@@ -1260,6 +1260,7 @@ class FakeBackend:
                 "shareScreen": self._settings.get("shareScreen") is True, "lending": False,
                 "shareCommands": self._settings.get("shareCommands") is True, "codeRun": self._settings.get("codeRun") is True,
                 "folders": [dict(f) for f in self.work_folder_list], "users": [], "usedBy": [],
+                "commandMachines": [],
                 "screen": {"has": False, "enabled": False, "checked": False, "available": "", "checkMessage": ""}}
 
     async def programs(self) -> dict[str, Any]:

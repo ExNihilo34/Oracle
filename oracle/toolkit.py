@@ -85,6 +85,8 @@ NOTICE_WEB_SWITCHED = "Web search was switched on from {device}."
 NOTICE_FOLDERS_NO_TOOLS = "Your folders weren't used: this model can't use tools."
 NOTICE_FOLDERS_NO_ROOM = ("Your folders weren't used: there isn't enough context size left in this chat. Start a new "
                           "chat, or load {model} with a larger context size.")
+NO_RUN_MODEL = "The model of this chat can't use tools. Choose another model for it"
+NOTICE_NO_RUN = "Nothing was run for this reply. {why}."
 NOTICE_SMALL_CONTEXT = "Oracle can't run commands or use its other tools in this chat. {why}"
 OWN_PER_TOOL = {**OWN_TOOL_LIMITS, **SHELL_PER_TOOL}
 FOLDER_MAX_ROUNDS = 24  # tool steps of a reply that works in folders (reading, then changing, takes many)
@@ -513,6 +515,8 @@ class Toolkit:
         # Oracle 3.3: the oracle.reach.Reach (the screens of the person's other machines). Set by
         # the app; None: a reply can only use this machine's own screen.
         self.reach: Any = None
+        # Why no reply can run a command now, and what helps ("": it can). None: the general words.
+        self.no_commands: Callable[[], str] | None = None
         # Oracle 3.12: this machine's name, and writes_from(chat) -> the id of the machine whose Oracle the
         # newest message was written in ("" = this one, or a phone). Set by the app.
         self.machine_name: Callable[[], str] = lambda: "This computer"
@@ -726,7 +730,7 @@ class Toolkit:
         # Allowed, and the model could: then it is the context size that keeps it from running anything.
         no_room = ""
         if can_call and not seat and not chat.get("kind") and not wanted_tests and known_ctx \
-                and self._setting("codeRun") is True:
+                and self._may_run():
             no_room = self.no_room(model_id, known_ctx)
             if known_ctx < OWN_MIN_CTX and (model_id, known_ctx) not in self._told_no_room:
                 self._told_no_room.add((model_id, known_ctx))
@@ -738,6 +742,7 @@ class Toolkit:
         if not seat and not chat.get("kind") and not wanted_tests:
             computer, no_screen = self._computer(chat, from_pc=from_pc, model_id=model_id, caps=caps, text=newest_text)
 
+        no_run = "" if seat or chat.get("kind") or no_room else self._why_no_run(can_call)
         block = project.block if project is not None else ""
         prefix = project.prefix if project is not None else ""
         user = _user_tokens(newest) + (texts.MESSAGE_TOKENS + est_tokens(prefix) if prefix else 0)
@@ -747,7 +752,7 @@ class Toolkit:
         folders_on = folder_list if any(t.spec.kind == "folder" for t in tools) else []
         away = not from_pc
         house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock, away=away,
-                            no_room=no_room, no_screen=no_screen or (texts.NO_SCREEN_ROOM if computer else ""))
+                            no_room=no_room, no_run=no_run, no_screen=no_screen or (texts.NO_SCREEN_ROOM if computer else ""))
         own_only = own_offered = False
         live_names: set[str] = set()
         google_names: set[str] = set()
@@ -768,7 +773,7 @@ class Toolkit:
             only = not tools  # nothing but Oracle's own and the live tools: an ordinary reply that may use them
             trial_house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
                                       remember_tool=any(t.spec.name == "remember" for t in extra), away=away,
-                                      runs=any(t.spec.name == "run_python" for t in extra), no_room=no_room,
+                                      runs=any(t.spec.name in ("run_python", "run_command") for t in extra), no_room=no_room, no_run=no_run,
                                       screen=computer is not None and computer.use in extra,
                                       no_screen=no_screen or (texts.NO_SCREEN_ROOM if computer else ""))
             names = [t.spec.name for t in extra]
@@ -808,7 +813,7 @@ class Toolkit:
                 role_text = self._role_without_tools(chat, role_text)
             tools = []
             house = self._house(chat, n_ctx=n_ctx, newest_text=newest_text, role_text=role_text, clock=clock,
-                                away=away, no_room=no_room,
+                                away=away, no_room=no_room, no_run=no_run,
                                 no_screen=no_screen or (texts.NO_SCREEN_ROOM if computer else ""))
             budget = texts.budgets(n_ctx, fixed=self._fixed(chat, project, _both(persona, house), ()), user=user,
                                    tools_on=False, plain=project is None)
@@ -824,7 +829,7 @@ class Toolkit:
         if project is not None:
             plan.sources = list(project.sources)
         if not seat:
-            self._hold_to_its_word(plan, chat, folders=bool(folder_list))
+            self._hold_to_its_word(plan, chat, folders=bool(folder_list), no_run=no_run)
         if tools:
             plan.per_tool = dict(loop_mod.PER_TOOL)
             if web and not force_tool:
@@ -950,7 +955,7 @@ class Toolkit:
         except Exception:  # noqa: BLE001
             return False
 
-    def _hold_to_its_word(self, plan: RunPlan, chat: Chat, *, folders: bool) -> None:
+    def _hold_to_its_word(self, plan: RunPlan, chat: Chat, *, folders: bool, no_run: str = "") -> None:
         """Oracle 2.7.4: a reply that says it did something has to have done it
         (``oracle.claims``). Sets the calls the tool loop asks for when the reply only speaks of
         them (``RunPlan.promises``) and the check of the finished reply (``RunPlan.check``)."""
@@ -1005,6 +1010,9 @@ class Toolkit:
                 made = bool(artifacts_mod.parse(text)) if "artifact" in watch and "artifact" in text.lower() else False
                 lines += [claim.notice for claim in claims_mod.unmet(text, steps, watch=watch, recent=recent,
                                                                      has_artifact=made)]
+                if no_run and not kind and not {"run_command", "run_python"} & offered \
+                        and claims_mod.speaks_of_running(text, asked):
+                    lines.append(NOTICE_NO_RUN.format(why=no_run))  # (Oracle 3.12: the person reads the reason too)
                 return lines
 
             plan.check = check
@@ -1022,9 +1030,25 @@ class Toolkit:
             log.exception("Planning a thread's part failed")
             return role_text
 
+    def _no_commands_now(self) -> str:
+        """``no_commands``, or "" when it can't be told: a reason must never cost the reply."""
+        try:
+            return self.no_commands() if self.no_commands is not None else ""
+        except Exception:  # noqa: BLE001
+            log.exception("Asking why nothing can be run failed")
+            return ""
+
+    def _may_run(self) -> bool:
+        """May a reply run commands at all: here, or on another machine that lets this one?"""
+        return self._setting("codeRun") is True or (self.no_commands is not None and not self._no_commands_now())
+
+    def _why_no_run(self, can_call: bool) -> str:
+        """The exact reason why this reply can run nothing, "" when there is none to give."""
+        return self._no_commands_now() or (NO_RUN_MODEL if not can_call and self._may_run() else "")
+
     def _house(self, chat: Chat, *, n_ctx: int, newest_text: str, role_text: str = "", clock: bool = False,
                remember_tool: bool = False, away: bool = False, runs: bool = False, no_room: str = "",
-               screen: bool = False, no_screen: str = "") -> str:
+               screen: bool = False, no_screen: str = "", no_run: str = "") -> str:
         """Oracle's own words for the system message of an ordinary reply (``RunPlan.house_text``):
         what the chat is when it is a project chat or a thread, that the user's messages say
         when they were sent (``clock``, Oracle 2.6), where the user is (Oracle 3.4; ``away``: the
@@ -1042,7 +1066,8 @@ class Toolkit:
         if self._setting("artifacts") is True and artifacts_mod.GUIDE:
             parts.append(artifacts_mod.GUIDE)
         if not runs and not chat.get("kind"):  # (Oracle 3.7: said plainly, or a model makes it up)
-            note = texts.NO_ROOM_NOTE.format(why=no_room) if no_room else texts.NO_RUN_NOTE
+            note = texts.NO_ROOM_NOTE.format(why=no_room) if no_room else \
+                texts.NO_RUN_WHY_NOTE.format(why=no_run) if no_run else texts.NO_RUN_NOTE
             parts.append(f"{note} {texts.SCREEN_THOUGH}" if screen else note)
         if no_screen and not screen:
             parts.append(texts.NO_SCREEN_NOTE.format(why=no_screen))

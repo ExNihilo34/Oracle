@@ -209,7 +209,7 @@ def test_what_a_machine_offers_is_sealed_and_cleaned() -> None:
 async def test_the_other_machines_folders_are_listed_under_a_name_of_their_own(two: Two) -> None:
     link = await two.start()
     assert two.reach.machines() == [{"id": PC_ID, "name": "Gaming PC", "online": True, "shares": True, "folders": 1,
-                                     "screen": False, "screenWhy": "", "commands": False}]
+                                     "screen": False, "screenWhy": "", "commands": False, "commandsAway": False}]
     (listed,) = two.reach.folders()
     assert listed == {"id": f"{PC_ID}.{two.folder['id']}", "name": "Notes on Gaming PC", "access": "edit",
                       "remote": PC_ID, "machine": "Gaming PC", "there": "Notes", "path": ""}

@@ -41,7 +41,7 @@ from oracle.config import MAX_IDLE_UNLOAD_MINUTES, ConfigStore, Paths
 from oracle.llamasrv import RouterClient
 from oracle.models import LocalModel
 from oracle.schema import NotFound, UserError
-from oracle.tools.prompt import NO_RUN_NOTE
+from oracle.tools.prompt import NO_RUN_WHY_NOTE
 from tests.test_llamasrv import KEY, MOCK_PATH, free_port, mockllama
 
 CACHE = mockllama.CACHE_MODEL_ID
@@ -1446,7 +1446,7 @@ async def test_a_chat_with_a_picture_goes_on_with_a_text_only_model(make_app, tm
         second = await reply_of(app, chat["id"])
         assert second["type"] == "done" and second["message"]["content"].strip(), second
         # (Oracle 2.8: the personality is the system message, oracle.persona)
-        assert sent[-1][0] == {"role": "system", "content": persona_mod.text(app.config.get()["settings"]) + "\n\n" + NO_RUN_NOTE}
+        assert sent[-1][0] == {"role": "system", "content": persona_mod.text(app.config.get()["settings"]) + "\n\n" + NO_RUN_WHY_NOTE.format(why=app._no_commands())}
         assert sent[-1][1] == {"role": "user", "content": "What is in this picture?\n\n[picture]"}
         assert all(isinstance(m["content"], str) for m in sent[-1])
         await app.send_message(chat["id"], "One more, please.")
@@ -2236,7 +2236,7 @@ async def test_a_chat_whose_project_is_gone_is_an_ordinary_chat(make_app, tmp_pa
     assert done["type"] == "done" and "sources" not in done["message"]
     # (no project block: only the personality, Oracle 2.8, and that nothing can be run, 3.7)
     assert router.last_request["messages"][0] == {
-        "role": "system", "content": persona_mod.text(app.config.get()["settings"]) + "\n\n" + NO_RUN_NOTE}
+        "role": "system", "content": persona_mod.text(app.config.get()["settings"]) + "\n\n" + NO_RUN_WHY_NOTE.format(why=app._no_commands())}
     assert router.last_request["messages"][1]["role"] == "user"
     # The next change of the chat clears the old id.
     assert app.chat_store.ids_in_project(project_id) == [chat["id"]]

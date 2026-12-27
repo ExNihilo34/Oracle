@@ -38,11 +38,16 @@ B's *own* tools:
   which is what the model writes paths with) and runs the tool. So path checks, the history for
   Undo and the "ask before" setting are B's.
 * `POST /commands/run {tool, args, chat, step, run}` (3.7): `run_command` or `running_programs`, only
-  while B's `shareCommands` and `codeRun` are on. The question shows in the chat on A with the whole
+  while B's `shareCommands` and `codeRun` are on, and only for the machines in B's `shareCommandsWith` (3.12:
+  a list of ids, empty until the person chooses). A needs no `codeRun` of its own: with it off, the chat's
+  tools offer B alone (`ShellKit.here`). `listed` in the body carries A's "Always ask about" words; B looks for
+  those and its own, so what a command starts on B is found by either list. The question shows in the chat on A with the whole
   command. B says how risky it is (`risk` on the step, a word of `oracle/risks.py`, since 3.8) and A, whose
   chat it is, decides by its own mode whether the person is asked. A question from an older B, without
   `risk`, is read on A; what that command starts can't be seen from A, so A asks unless it only shows
-  something. "Allow all" never answers it, and A sees only the programs it started itself.
+  something. Whoever may write in a chat on A uses A's right, so also a phone or another machine that shows A's
+  chats. A remembers which machines let it (`remote-commands.json`), to say that one is off; a "no" counts
+  only after 30 seconds (`COMMANDS_NO_SECONDS`), because a machine that is shutting down says no for a moment. "Allow all" never answers it, and A sees only the programs it started itself.
 * `POST /changes/{change}/undo`: B's own Undo.
 * `POST /screen/open`, `/screen/step`, `GET /screen/wait`, `POST /screen/close`: one
   `ScreenSession` of B's own `ScreenController` (`remote=<A's name>`), with B's blocked programs,

@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from oracle import app as app_mod
 from oracle import chats as chats_mod
+from oracle import cluster as cluster_mod
 from oracle import memory as memory_mod
 from oracle import reminders as reminders_mod
 from oracle.schema import NotFound, UserError
@@ -57,6 +59,27 @@ async def test_the_settings_decide_which_of_oracles_own_tools_a_chat_gets(make_a
     _set(app, codeRun=False)
     assert app._own_tools(chat) == []
     assert app.toolkit.own == app._own_tools
+    # Oracle 3.12: another machine that lets this one run commands is used while nothing may run here.
+    link = SimpleNamespace(helper=SimpleNamespace(id="b" * 32, name="Gaming PC", os="windows", enabled=True), online=True,
+                           reach={"commands": True}, reaches=lambda: link.online)
+    app.reach._links = lambda: [link]
+    assert _names(app._own_tools(chat)) == ["run_command", "running_programs"] and app._no_commands() == ""
+    link.online = False
+    assert app._own_tools(chat) == [] and "Gaming PC, which is off, asleep" in app._no_commands()
+    app.reach._links = lambda: []
+    assert "“Run programs and commands” is off on " in app._no_commands()
+    # ... and this one lets only the machines the person chose, which must be paired.
+    _set(app, codeRun=True)
+    user = app.cluster.store.users["c" * 32] = cluster_mod.User(id="c" * 32, name="Mac mini", secret=b"s" * 32)
+    with pytest.raises(UserError):
+        await app.update_settings({"shareCommandsWith": ["d" * 32]})
+    await app.update_settings({"shareCommands": True})
+    assert not app._commands_shared("c" * 32)  # (none until one is chosen)
+    await app.update_settings({"shareCommandsWith": ["c" * 32]})
+    assert app._commands_shared("c" * 32) and not app._commands_shared("d" * 32)
+    assert (await app.reach_view())["commandMachines"] == [{"id": "c" * 32, "name": "Mac mini", "on": True}]
+    app._reach_forget(user)
+    assert app.config.get()["settings"]["shareCommandsWith"] == [] and not app._commands_shared("c" * 32)
 
 
 async def test_the_new_settings_have_their_defaults_and_take_only_true_or_false(make_app) -> None:
