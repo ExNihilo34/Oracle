@@ -1028,7 +1028,7 @@ chat's system message.
   that stays, `programs`, `get`, `stop`, `close`. `tools/shell.py`: `ShellKit` and the tools
   `run_command` and `running_programs`; the Windows app knows their three questions word for word.
 * `riskcheck.py` (3.11.1): `await program(code, folder, listed=)` → what `risks.program` says, for a program of any
-  length. A long one is looked at in a child (`Oracle.exe --check-program`), because some texts take the patterns
+  length, and `command(...)` the same for a command, which can carry a whole file (`commands.fits`: what each system starts). A long one is looked at in a child (`Oracle.exe --check-program`), because some texts take the patterns
   minutes and Oracle would stand still. No answer in 30 seconds, or a child that fails, is `"hidden"`: the person is asked.
   `sweep()` (3.12) removes, at Oracle's start, the folders of looks that a killed Oracle left behind.
 * `coderun.py`: `run_code(code, workdir=, temp_dir=, timeout=)` → `CodeResult(output, error,

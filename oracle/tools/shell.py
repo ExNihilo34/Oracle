@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from oracle import commands as commands_mod
-from oracle import risks
+from oracle import riskcheck, risks
 from oracle import workfolders as wf
 from oracle.autopilot import Autopilot
 from oracle.coderun import hidden_characters
@@ -54,6 +54,9 @@ MSG_OFF = "Running commands was switched off on this computer (Settings → Tool
 MSG_READ_ONLY = "The folder {name} is shared for reading only, so no command can be run in it."
 MSG_HIDDEN = ("That command has a character in it that can't be seen or that changes how text is shown ({char}), so the "
               "user could not read all of it. It can be run when it has plain characters only.")
+MSG_TOO_LONG = ("That command is too long ({n:,} characters; about {limit:,} fit), so nothing was run. Send it in parts: write "
+                "the beginning of the file with one command, and add each next part to the file with another.")
+STEP_TOO_LONG = "The command was too long for this computer, so it wasn't run"
 STEP_HIDDEN = "The command had invisible characters in it, so it wasn't shown or run"
 MSG_NOT_SHARED = ("{name} doesn't let this computer run commands on it. The user can switch that on there: in Oracle on "
                   "{name}, Settings → Machines → “Run commands here”.")
@@ -128,6 +131,11 @@ def _first_line(command: str) -> str:
     return " ".join(defang(next((line for line in command.split("\n") if line.strip()), "")).split())[:100].rstrip()
 
 
+def _room(shells: Sequence[str]) -> int:
+    """How long a command may be, as the model is told."""
+    return commands_mod.WINDOWS_ROOM if "PowerShell" in shells else commands_mod.MAX_COMMAND_CHARS
+
+
 def _flag(args: Any, name: str) -> bool:
     value = args.get(name) if isinstance(args, dict) else None
     return value is True or (isinstance(value, str) and value.strip().lower() in ("true", "yes", "1"))
@@ -188,8 +196,8 @@ class _ShellTool:
         ask_id = wf.new_ask_id()
         why: dict[str, Any] = {}
         if kit.auto is None or kit.auto.on:
-            risk = "" if stops else await asyncio.to_thread(
-                risks.command, command, folder, listed=kit.auto.listed if kit.auto is not None else kit.listed)
+            risk = "" if stops else await riskcheck.command(
+                command, folder, listed=kit.auto.listed if kit.auto is not None else kit.listed)
             if kit.auto is None:  # (for another machine, whose own mode decides: oracle.reach)
                 why = {"risk": risk or "none"}
             else:
@@ -222,7 +230,8 @@ class RunCommandTool(_ShellTool):
                          f"The user may be asked first. It must end by itself within {minutes} minutes and can't be typed "
                          "into. For a server or another program that keeps going, set keep_running."),
             parameters={"type": "object", "properties": {
-                "command": {"type": "string", "description": "The command, exactly as it would be typed." + (
+                "command": {"type": "string", "description": "The command, exactly as it would be typed. It may have many lines and hold "
+                                           f"the whole text of a file (up to {_room([kit.shell, *kit.shells.values()]):,} characters)." + (
                     # (A model that wraps it in one more PowerShell loses every $variable to the outer one.)
                     " PowerShell runs it already: don't write powershell -Command around it."
                     if shell == "PowerShell" else "")},
@@ -260,6 +269,9 @@ class RunCommandTool(_ShellTool):
         return "", ("folder must be a full path, or a shared folder's name with the path inside it. Leave it out for "
                     "Oracle's own work folder.")
 
+    def _too_long(self, command: str) -> ToolResult:
+        return _failed(MSG_TOO_LONG.format(n=len(command), limit=_room([self.kit.shell])), invalid=True, step=STEP_TOO_LONG)
+
     async def run(self, args: dict, ctx: ToolContext) -> ToolResult:
         kit = self.kit
         raw = next((args[k] for k in ("command", "cmd", "code", "script") if isinstance(args.get(k), str)), "") \
@@ -267,10 +279,8 @@ class RunCommandTool(_ShellTool):
         command = _strip_fence(raw.replace("\r\n", "\n").replace("\r", "\n")).strip()
         if not command:
             return _failed('run_command needs the command, for example {"command": "python --version"}.', invalid=True)
-        if len(command) > commands_mod.MAX_COMMAND_CHARS or command.count("\n") >= commands_mod.MAX_COMMAND_LINES:
-            return _failed(f"That command is too long (the limit is {commands_mod.MAX_COMMAND_CHARS:,} characters and "
-                           f"{commands_mod.MAX_COMMAND_LINES} lines). Write a longer script to a file first, then run it.",
-                           invalid=True)
+        if len(command) > commands_mod.MAX_COMMAND_CHARS:
+            return self._too_long(command)
         hidden = hidden_characters(command)
         if hidden:  # (the person must be able to read exactly what they allow)
             return _failed(MSG_HIDDEN.format(char=hidden), invalid=True, step=STEP_HIDDEN)
@@ -279,6 +289,8 @@ class RunCommandTool(_ShellTool):
             return elsewhere
         if not kit.allowed():
             return _failed(MSG_OFF)
+        if not commands_mod.fits(command):
+            return self._too_long(command)
         folder, problem = self._folder(_text(args, "folder", "cwd", "directory", "path"))
         if problem:
             return _failed(problem, invalid=True)

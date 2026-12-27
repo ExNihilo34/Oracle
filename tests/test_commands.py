@@ -226,11 +226,48 @@ async def test_switched_off_while_the_question_waited_runs_nothing(commands) -> 
 async def test_what_the_person_could_not_read_in_full_is_never_asked(commands) -> None:
     kit = kit_of(commands)
     me = Person(kit.asks, "allow")
-    for command in ("", "echo a\u202eb", "x" * (cm.MAX_COMMAND_CHARS + 1), "a\n" * cm.MAX_COMMAND_LINES + "b"):
+    for command in ("", "echo a\u202eb", "x" * (cm.MAX_COMMAND_CHARS + 1)):
         assert (await RunCommandTool(kit).run({"command": command}, me.ctx)).invalid
     for folder in ("/a/../b", "relative/x", "\\\\server\\share", "/" + "x" * 200):
         assert (await RunCommandTool(kit).run({"command": "echo", "folder": folder}, me.ctx)).invalid, folder
     assert me.asked == []
+
+
+def test_what_each_system_can_start() -> None:
+    for platform in ("darwin", "linux"):
+        assert cm.fits("x" * cm.MAX_COMMAND_CHARS, platform) and not cm.fits("x" * (cm.MAX_COMMAND_CHARS + 1), platform)
+        assert not cm.fits("\u4e2d" * 50_000, platform)  # (characters of three bytes)
+    assert cm.fits("x" * cm.WINDOWS_ROOM, "win32") and not cm.fits("x" * cm.MAX_WINDOWS_LINE, "win32")
+    assert not cm.fits('"' * cm.WINDOWS_ROOM, "win32")  # (each is written as two)
+
+
+async def test_a_whole_file_is_written_with_one_command(commands) -> None:
+    lines = [f"line {i}: 'a' \"b\" $HOME" for i in range(700)]
+    text = "\n".join(lines)
+    assert 6_000 < len(text) < cm.WINDOWS_ROOM and len(lines) > 150
+    command = f"@'\n{text}\n'@ | Set-Content -Encoding utf8 story.txt" if sys.platform == "win32" else f"cat > story.txt <<'EOF'\n{text}\nEOF"
+    kit = kit_of(commands, auto=Autopilot(lambda: "auto"))
+    me = Person(kit.asks, "deny")
+    got = await RunCommandTool(kit).run({"command": command}, me.ctx)
+    assert got.ok and me.asked == [] and got.step["code"] == command
+    assert (commands.folder / "story.txt").read_text(encoding="utf-8-sig").split("\n")[:700] == lines
+
+
+async def test_a_risk_at_the_end_of_a_long_command_is_found(commands) -> None:
+    kit = kit_of(commands, auto=Autopilot(lambda: "auto", lambda: "Ledger"))
+    me = Person(kit.asks, "deny")
+    text = "\n".join(f"line {i} of the story" for i in range(2_000))
+    for end in ("rm -rf build", "python Ledger.py --go", "echo x > LIVE_TRADING"):
+        assert (await RunCommandTool(kit).run({"command": f"cat > a.txt <<'EOF'\n{text}\nEOF\n{end}"}, me.ctx)).refused
+    assert [a["autoWhy"] for a in me.asked] == [risks.WHY[r] for r in ("delete", "listed", "money")]
+    assert me.asked[0]["code"].endswith("rm -rf build") and not commands.folder.exists()
+
+
+async def test_a_command_that_is_too_long_is_told_how_to_go_on(commands) -> None:
+    got = await RunCommandTool(kit_of(commands)).run({"command": "x" * (cm.MAX_COMMAND_CHARS + 1)}, Person(wf.Asks(), "allow").ctx)
+    assert got.invalid and "in parts" in got.text and got.error == shell.STEP_TOO_LONG
+    about = lambda name: RunCommandTool(kit_of(commands, shell=name)).spec.parameters["properties"]["command"]["description"]  # noqa: E731
+    assert "100,000 characters" in about("zsh") and "25,000 characters" in about("PowerShell")
 
 
 async def test_a_shared_folder_is_known_by_its_name(commands, tmp_path) -> None:  # noqa: F811

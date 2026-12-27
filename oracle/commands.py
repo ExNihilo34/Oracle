@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -42,8 +43,12 @@ log = logging.getLogger(__name__)
 
 __all__ = ["Commands", "CommandResult", "Program", "shell_name"]
 
-MAX_COMMAND_CHARS = 6_000  # a longer one is refused: the person must be able to read it before the OK
-MAX_COMMAND_LINES = 150
+MAX_COMMAND_CHARS = 100_000  # a whole file can be written with one command (6,000 and 150 lines up to Oracle 3.12.0)
+# What the systems take: Windows a command line of 32,767 characters with every quote written as two, Linux 131,072
+# bytes for one argument, macOS more than that.
+MAX_WINDOWS_LINE = 32_000
+MAX_UNIX_BYTES = 120_000
+WINDOWS_ROOM = 25_000  # what a model is told for PowerShell, which leaves room for the quotes
 COMMAND_SECONDS = 600.0  # then a command that should end by itself is stopped
 HEAD_CHARS, TAIL_CHARS = 12_000, 12_000  # what is kept of the output of a command
 MAX_RUNNING = 8  # programs that keep running
@@ -81,6 +86,15 @@ def shell_args(command: str, platform: str = sys.platform) -> list[str]:
     if platform == "darwin":
         return ["/bin/zsh", "-l", "-c", command]  # (-l: finds what the person installed, e.g. with Homebrew)
     return ["/bin/bash", "-c", command]
+
+
+def fits(command: str, platform: str = sys.platform) -> bool:
+    """Is it short enough for this computer to start it?"""
+    if len(command) > MAX_COMMAND_CHARS:
+        return False
+    if platform == "win32":
+        return len(subprocess.list2cmdline(shell_args(command, platform))) <= MAX_WINDOWS_LINE
+    return len(command.encode("utf-8", "replace")) <= MAX_UNIX_BYTES
 
 
 def _in_the_older_set(error: UnicodeError) -> tuple[str, int]:

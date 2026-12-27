@@ -1137,7 +1137,7 @@ A reply that only has these tools is an ordinary reply: no `notices`, the model'
 the whole context. Its steps have `kind` `"chats"`, `"memory"`, `"code"` or `"reminder"`.
 
 **Commands (3.7).** `features` has `"commands"`. A `run_command` step is a code step too: `code` is the
-command (at most 6,000 characters and 150 lines) and `ask` names the computer and the folder: `Run this
+command (at most 100,000 characters, about 25,000 on Windows; 6,000 and 150 lines up to 3.12.0) and `ask` names the computer and the folder: `Run this
 command on <name>, in <folder>?`, `Start this program on <name>, in <folder>, and keep it running?`; for
 `running_programs`: `Stop this program on <name>, in <folder>?`. Since 3.8 Auto answers them when nothing in
 the command, or in a script it starts, is risky.
