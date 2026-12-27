@@ -53,6 +53,9 @@ computers from a chat. And its logo now shows what it is doing.**
   asks first.
 * **Oracle says plainly when it can't run something**, and what would change that, instead of the model claiming
   that it tried.
+* **A computer that shows another one's chats stays connected.** Before, its connection broke off again and again while
+  nothing changed. The old connections piled up on the other computer until the chats couldn't be shown at all. The
+  computer that keeps the chats needs this version.
 * **On Windows, a command only runs in a group that Oracle can end as a whole.** If Windows doesn't allow that, Oracle
   doesn't run it, or stops it at once, and says why.
 
