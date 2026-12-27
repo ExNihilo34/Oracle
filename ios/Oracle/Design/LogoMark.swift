@@ -215,7 +215,18 @@ private final class StatusMotion {
     private var place = StatusLook.Place()
     private var last: Date?
 
-    func frame(for look: StatusLook, at date: Date) -> StatusLook.Frame {
+    /// Held (the closed drawer), it goes on later exactly where it stood. With Reduce Motion, and in a
+    /// state that stands still, it starts again from upright.
+    func frame(for look: StatusLook, at date: Date, held: Bool, upright: Bool) -> StatusLook.Frame {
+        if upright || look.motion == nil {
+            place = StatusLook.Place()
+            last = nil
+            return look.frame(at: place)
+        }
+        if held {
+            last = nil
+            return look.frame(at: place)
+        }
         place = look.advance(place, by: last.map { date.timeIntervalSince($0) } ?? 0)
         last = date
         return look.frame(at: place)
@@ -235,7 +246,7 @@ struct StatusMark: View {
         let fps = look.motion?.fps ?? 1
         let paused = reduceMotion || !isVisible || look.motion == nil
         TimelineView(.animation(minimumInterval: 1 / fps, paused: paused)) { timeline in
-            let frame = reduceMotion ? look.frame(at: StatusLook.Place()) : movement.frame(for: look, at: timeline.date)
+            let frame = movement.frame(for: look, at: timeline.date, held: !isVisible, upright: reduceMotion)
             Canvas { context, canvasSize in
                 StatusMark.draw(in: context, size: canvasSize, look: look, frame: frame, isSmall: size < 14)
             }
