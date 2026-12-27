@@ -11,6 +11,10 @@ export const T = Object.freeze({
   help: 'Asks you here before each action',
   just: (name) => `Just ask: “on ${name}, open …”`,
   heading: 'Other machines',
+  commands: (name) => `Commands on ${name}`,
+  commandsHelp: (name) => `This chat can run commands on ${name}. Each step says on which computer it ran.`,
+  noCommands: 'Commands can’t run in this chat',
+  commandsAway: (name) => `${name} is off, asleep or not connected, so no command can run on it now.`,
   pill: (name) => `Screen: ${name}`,
   draft: 'Send a first message in this chat, then switch this on.',
   offline: (name) => `${name} doesn’t answer right now.`,
@@ -44,6 +48,18 @@ export function hasReach(status = state.status) {
 export function reachMachines(status = state.status) {
   const list = hasReach(status) ? status?.reach?.machines : null;
   return Array.isArray(list) ? list.filter((m) => m && typeof m.id === 'string' && typeof m.name === 'string') : [];
+}
+
+/** The machines that let the chats run commands on them, also those that don't answer now ({..., away}). */
+export function commandMachines(status = state.status) {
+  return reachMachines(status).filter((m) => m.commands === true || m.commandsAway === true)
+    .map((m) => ({ ...m, away: m.commands !== true }));
+}
+
+/** Why no chat can run a command now ('': one can, or the machine that keeps the chats is older than 3.12). */
+export function noCommands(status = state.status) {
+  const why = hasReach(status) ? status?.reach?.noCommands : '';
+  return typeof why === 'string' ? why : '';
 }
 
 /** The machine whose screen this chat is switched on for: {id, name} or null. */

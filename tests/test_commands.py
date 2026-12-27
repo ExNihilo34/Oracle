@@ -11,6 +11,7 @@ import shlex
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -286,9 +287,10 @@ async def two(tmp_path: Path):  # noqa: F811
     t = Two(tmp_path)
     t.commands = cm.Commands(tmp_path / "pc-data" / "code")
     t.settings["shareCommands"] = True
-    t.gate._commands_on = lambda: t.settings["shareCommands"]
+    t.pc_list = ()  # what is on the PC's own "Always ask about" list
+    t.gate._commands_on = lambda machine: t.settings["shareCommands"] and machine == t.user.id
     t.gate._shell_kit = lambda user: ShellKit(name="Gaming PC", commands=t.commands, asks=t.pc_asks, owner=user,
-                                              folders=t.pc_store.list, allowed=lambda: t.settings["shareCommands"])
+                                              folders=t.pc_store.list, allowed=lambda: t.settings["shareCommands"], listed=t.pc_list)
     yield t
     await t.reach.close()
     await t.gate.stop()
@@ -333,6 +335,81 @@ async def test_a_machine_that_does_not_allow_commands_runs_none(two) -> None:
     ctx = two.answering("allow")
     got = await two.reach.run_command_tool(link.helper.id, "run_command", {"command": "echo x"}, ctx)
     assert not got.ok and "Run commands here" in got.text and ctx.steps == []
+
+
+async def test_the_lists_of_both_machines_count_in_every_mode(two) -> None:
+    """Harmless stand-ins: nothing here is or starts a real program of that name."""
+    two.pc_list = ("ledger",)
+    link = await two.start()
+    (two.notes / "falcon_bot.py").write_text("print('f')", encoding="utf-8")
+    (two.notes / "ledger_bot.py").write_text("print('l')", encoding="utf-8")
+    (two.notes / "start.py").write_text("import subprocess, sys\nsubprocess.run([sys.executable, 'falcon_bot.py'])\n", encoding="utf-8")
+    run = f"& '{sys.executable}' " if WINDOWS else f"{shlex.quote(sys.executable)} "
+    for mode in ("ask", "auto", "bypass"):
+        two.reach.auto = Autopilot(lambda mode=mode: mode, lambda: "Falcon")
+        for command, asks in (("falcon_bot.py", True), ("ledger_bot.py", True), ("start.py", True), ("-c 'print(6*7)'", mode == "ask")):
+            ctx = two.answering("deny")
+            got = await two.reach.run_command_tool(link.helper.id, "run_command",
+                                                   {"command": run + command, "folder": "Notes on Gaming PC"}, ctx)
+            waited = [s for s in ctx.steps if s.get("status") == "waiting"]
+            assert bool(waited) is asks and got.refused is asks, (mode, command, got.text)
+            if mode != "ask" and asks:
+                assert waited[0]["autoWhy"] == risks.WHY["listed"], (mode, command)
+
+
+async def test_only_the_machines_the_person_chose_may_run_commands(two) -> None:
+    link = await two.start()
+    air = SimpleNamespace(id="a" * 32, name="MacBook Air")
+    assert two.gate.offer(two.user)["commands"] is True and two.gate.offer(air)["commands"] is False
+    body = {"tool": "run_command", "args": {"command": "echo x"}, "chat": "c0ffee00", "step": "s1", "run": "0123456789ab"}
+    async with aiohttp.ClientSession() as s:  # (it knows the way in, for the folders, and asks anyway)
+        async with s.post(f"http://127.0.0.1:{two.gate.port}/commands/run", json=body,
+                          headers={"Authorization": f"Bearer {two.gate.offer(air)['token']}"}) as r:
+            assert r.status == 403
+    assert link.online
+
+
+async def test_a_machine_that_is_off_is_still_known_as_the_one_that_runs_commands(two, tmp_path) -> None:  # noqa: F811
+    link = await two.start()
+    link.reach = {**link.reach, "commands": True}
+    assert two.reach.command_machines()[0] and two.reach.commands_away() == {}
+    link.online = False
+    assert two.reach.command_machines() == ({}, ["Gaming PC"]) and two.reach.commands_away() == {"Gaming PC": link.helper.id}
+    again = reach_mod.Reach(links=lambda: two.links, asks=two.mac_asks, changes_path=two.reach._changes_path)
+    linked, two.links[:] = list(two.links), []
+    assert again.commands_away() == {}  # (while Oracle starts, before its machines are linked ...)
+    two.links[:] = linked
+    assert again.commands_away() == {"Gaming PC": link.helper.id}  # (... and after)
+    link.online, link.reach = True, {**link.reach, "commands": False}  # it says no now: forgotten
+    assert again.machines()[0]["commandsAway"] is False
+    link.online = False
+    assert again.commands_away() == {}
+
+
+async def test_a_chat_uses_another_machine_while_nothing_may_run_here(commands) -> None:
+    calls = []
+
+    async def remote(machine, tool, args, ctx):
+        calls.append((machine, tool, args))
+        return shell.ToolResult("ok")
+
+    kit = kit_of(commands, machines={"Gaming PC": "b" * 32}, remote=remote, here=False, shells={"Gaming PC": "PowerShell"})
+    tool, programs = make_shell_tools(kit)
+    assert tool.spec.parameters["properties"]["machine"]["enum"] == ["Gaming PC"]
+    assert "Gaming PC, PowerShell," in tool.spec.description.replace("(", "").replace(")", "")
+    assert "my-pc" not in tool.spec.description
+    me = Person(kit.asks, "allow")
+    await tool.run({"command": "echo"}, me.ctx)  # the only computer there is
+    assert calls == [("b" * 32, "run_command", {"command": "echo"})]
+    assert tool.describe({"command": "echo"}, True)[0] == "Ran a command on Gaming PC"
+    assert programs.describe({}, True)[0] == "Looked at running programs on Gaming PC"
+    here = await tool.run({"command": "echo", "machine": "my-pc"}, me.ctx)
+    assert not here.ok and "switched off on my-pc" in here.text and len(calls) == 1 and not commands.folder.exists()
+    kit.machines = {"Gaming PC": "b" * 32, "Laptop": "c" * 32}
+    assert "Gaming PC, Laptop" in (await tool.run({"command": "echo"}, me.ctx)).text and len(calls) == 1
+    kit.here, kit.machines, kit.away = True, {}, {"Gaming PC": "b" * 32}
+    off = await RunCommandTool(kit).run({"command": "echo", "machine": "gaming pc"}, me.ctx)
+    assert not off.ok and "is off, asleep or not connected" in off.text and len(calls) == 1
 
 
 async def test_the_gate_takes_only_the_two_tools_from_a_machine_it_knows(two) -> None:

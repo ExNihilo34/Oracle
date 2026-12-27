@@ -166,6 +166,12 @@ home), and it decides for itself what it shares:
 * **Different from a machine's own screen:** there, only a key on the computer itself allows an
   action. For another machine's screen, any of your paired devices can allow it from the chat,
   and the screenshots are kept with the chat on the home machine.
+* **Commands (Oracle 3.12).** "Run commands here" lists your paired machines, and only those you switch on
+  may run commands on this one: none until you choose. "Run programs and commands" (Settings → Tools) must be on
+  here too, but not on the machine that keeps the chats. The chat's Permissions (Ask, Auto or Bypass) decide
+  whether it asks. Trading, money and what is on either machine's "Always ask about" list are always asked about.
+  Every step names the computer it ran on. When that computer is off, the chat and its **+** menu say so. Any of
+  your devices that can write in a chat on the machine you chose can have commands run this way.
 * The phone apps don't have these switches or the Allow button for screens yet; use the browser.
 
 How it works inside: [dev/REACH.md](dev/REACH.md).

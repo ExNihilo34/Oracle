@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  T, SCREEN_ANSWERS, PAUSE_ANSWERS, hasReach, reachMachines, remoteScreen, screenBlocked, isRemoteStep, remoteAnswers,
+  T, SCREEN_ANSWERS, PAUSE_ANSWERS, hasReach, reachMachines, remoteScreen, screenBlocked, isRemoteStep, remoteAnswers, commandMachines, noCommands,
 } from '../../oracle/web/assets/ui/reachstate.js';
 import { shotUrl } from '../../oracle/web/assets/ui/screenstate.js';
 import { activeLabel, FOLDER_WAITING, SCREEN_WAITING } from '../../oracle/web/assets/ui/steps.js';
@@ -86,4 +86,13 @@ test('the pictures of a run on another machine are shown on every device', () =>
   assert.equal(shotUrl('c0ffee01', { ...step, remote: '' }), null);
   state.auth = { authenticated: true, local: true };
   assert.equal(shotUrl('c0ffee01', step), '/api/chats/c0ffee01/shots/1e96dcd06a9d/3.jpg');
+});
+
+test('which computer runs the commands of a chat, and why none does (3.12)', () => {
+  const st = status([machine({ commands: true }), machine({ id: AIR, name: 'MacBook Air', commands: false, commandsAway: true, online: false }), machine({ id: 'x', commands: false })]);
+  assert.deepEqual(commandMachines(st).map((m) => [m.name, m.away]), [['Gaming PC', false], ['MacBook Air', true]]);
+  assert.match(T.commandsAway('Gaming PC'), /^Gaming PC is off, asleep or not connected/);
+  assert.equal(noCommands(st), '');
+  assert.equal(noCommands({ ...st, reach: { ...st.reach, noCommands: 'It is off on Mac mini' } }), 'It is off on Mac mini');
+  assert.equal(noCommands({ features: [], reach: { noCommands: 'x' } }), '');
 });

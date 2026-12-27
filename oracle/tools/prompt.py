@@ -276,6 +276,14 @@ NO_RUN_NOTE = (
     "had. If the user asks for that, say so. If you write a command or a program, say that the user has to run it. The "
     "user can allow it in Oracle: Settings → Tools → “Run programs and commands” (it needs a model that can use tools)."
 )
+# The same with the exact reason, on a machine that has others beside it (Oracle 3.12): ``why`` says what helps.
+NO_RUN_WHY_NOTE = (
+    "# Running things\n"
+    "In this reply you can't run programs or commands, start servers or work on other computers. The reason, and what "
+    "changes it: {why}. If the user asks for something that needs a command, say that at once, in your first sentence, "
+    "with this reason. Never write that you will run or try it, or that you tried: you have no tool to try with. If you "
+    "write a command or a program, say that the user has to run it."
+)
 # The same when it is allowed, and only the room is missing (Oracle 3.8.1): ``why`` names what helps.
 NO_ROOM_NOTE = (
     "# Running things\n"

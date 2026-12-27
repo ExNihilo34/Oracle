@@ -187,6 +187,28 @@ async def test_an_unknown_context_size_is_taken_as_8192_for_tools() -> None:
 
 
 @pytest.mark.oracle26
+async def test_a_reply_that_can_run_nothing_is_told_why_and_so_is_the_person() -> None:
+    why = "“Run programs and commands” is off on Mac mini, where this chat runs. Switch it on there: Settings → Tools"
+    kit = make_toolkit(ModelCaps(tools=True, n_ctx=32_768))
+    kit.no_commands = lambda: why
+    chat = _chat(web=False)
+    chat["messages"] = [{"role": "user", "content": "Is the server on my PC running? Do this for me."}]
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert why in plan.house_text and "Never write that you will run or try it" in plan.house_text
+    line = f"Nothing was run for this reply. {why}."
+    for said in ("I'll run it for you now. I just tried it.", "I don't have a tool to run commands here.",
+                 "I tried to run the check, and it timed out."):
+        assert line in plan.check(said, []), said
+    for fine in ("Paris is the capital of France.", "You can start it with the button on the left."):
+        assert line not in plan.check(fine, []), fine
+    kit.no_commands = lambda: ""
+    kit.own = lambda chat: [FakeTool("run_command")]
+    plan = await kit.plan(chat, from_pc=True, model_id=MODEL)
+    assert names(plan) == ["run_command"]
+    assert "# Running things" not in plan.house_text and line not in plan.check("I just tried it.", [])
+
+
+@pytest.mark.oracle26
 async def test_a_model_without_room_for_oracles_tools_is_told_why() -> None:
     kit = make_toolkit(ModelCaps(tools=True, n_ctx=8_192), settings={"codeRun": True})
     kit.own = lambda chat: [FakeTool("run_python")]
@@ -202,7 +224,8 @@ async def test_a_model_without_room_for_oracles_tools_is_told_why() -> None:
     for caps, on in ((ModelCaps(tools=True, n_ctx=8_192), False), (ModelCaps(tools=False, n_ctx=8_192), True)):
         kit = make_toolkit(caps, settings={"codeRun": on})
         plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
-        assert plan.notices == [] and texts.NO_RUN_NOTE in plan.house_text
+        note = texts.NO_RUN_NOTE if caps.tools else texts.NO_RUN_WHY_NOTE.format(why=toolkit_mod.NO_RUN_MODEL)
+        assert plan.notices == [] and note in plan.house_text
     # With room, the tool is there and nothing is said.
     kit = make_toolkit(ModelCaps(tools=True, n_ctx=16_384), settings={"codeRun": True})
     kit.own = lambda chat: [FakeTool("run_python")]

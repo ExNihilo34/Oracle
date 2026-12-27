@@ -156,6 +156,7 @@ PC_ONLY_SETTINGS = {
     "shareFolders": "Letting your other machines use this machine's folders",
     "shareScreen": "Letting your other machines use this machine's screen",
     "shareCommands": "Letting your other machines run commands on this machine",
+    "shareCommandsWith": "Which of your machines may run commands on this machine",
     # Oracle 3.5: which machine writes a reply when this one is busy, and the shared folder here.
     "shareWork": "Sharing the work between your machines",
     "sharedFolder": "The shared folder",
