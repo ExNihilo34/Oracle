@@ -68,6 +68,9 @@ WAIT = 25.0  # seconds a long poll stays open
 CALL_TIMEOUT = 20.0  # an ordinary request to the other machine
 JOB_KEEP = 120.0  # a finished job is forgotten after this long
 MAX_JOBS = 64
+# A machine that is being switched off says for a moment that it shares nothing, before it is gone. Only a "no"
+# that lasts this long means that its commands were switched off there (Oracle 3.12).
+COMMANDS_NO_SECONDS = 30.0
 HEARTBEAT = 75.0  # a screen run nobody asked about for this long ends (the other machine went away)
 REMOTE_ARM_SECONDS = screen_mod.ARM_SECONDS
 CHANGE_KEEP_DAYS = wf.KEEP_DAYS
@@ -720,6 +723,7 @@ class Reach:
         # them is off, a chat can say so instead of having no tool for it. Kept beside the changes.
         self._ran_path = self._changes_path.with_name("remote-commands.json")
         self._ran: Optional[set[str]] = None
+        self._no_since: dict[str, float] = {}  # (machine id) -> since when it says no
         self.shots_dir = Path(shots_dir) if shots_dir is not None else None
         self._on_change = on_change
         self.clock = clock
@@ -771,7 +775,13 @@ class Reach:
         for link in self._links():
             if link.online:
                 may = bool(link.reaches()) and isinstance(link.reach, dict) and link.reach.get("commands") is True
-                (now.add if may else now.discard)(link.helper.id)
+                if may:
+                    now.add(link.helper.id)
+                    self._no_since.pop(link.helper.id, None)
+                elif self.clock() - self._no_since.setdefault(link.helper.id, self.clock()) >= COMMANDS_NO_SECONDS:
+                    now.discard(link.helper.id)
+            else:
+                self._no_since.pop(link.helper.id, None)
         if now != self._ran:
             self._ran = now
             try:

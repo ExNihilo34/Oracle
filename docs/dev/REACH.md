@@ -46,7 +46,8 @@ B's *own* tools:
   chat it is, decides by its own mode whether the person is asked. A question from an older B, without
   `risk`, is read on A; what that command starts can't be seen from A, so A asks unless it only shows
   something. Whoever may write in a chat on A uses A's right, so also a phone or another machine that shows A's
-  chats. A remembers which machines let it (`remote-commands.json`), to say that one is off. "Allow all" never answers it, and A sees only the programs it started itself.
+  chats. A remembers which machines let it (`remote-commands.json`), to say that one is off; a "no" counts
+  only after 30 seconds (`COMMANDS_NO_SECONDS`), because a machine that is shutting down says no for a moment. "Allow all" never answers it, and A sees only the programs it started itself.
 * `POST /changes/{change}/undo`: B's own Undo.
 * `POST /screen/open`, `/screen/step`, `GET /screen/wait`, `POST /screen/close`: one
   `ScreenSession` of B's own `ScreenController` (`remote=<A's name>`), with B's blocked programs,

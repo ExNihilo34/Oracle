@@ -380,8 +380,19 @@ async def test_a_machine_that_is_off_is_still_known_as_the_one_that_runs_command
     assert again.commands_away() == {}  # (while Oracle starts, before its machines are linked ...)
     two.links[:] = linked
     assert again.commands_away() == {"Gaming PC": link.helper.id}  # (... and after)
-    link.online, link.reach = True, {**link.reach, "commands": False}  # it says no now: forgotten
-    assert again.machines()[0]["commandsAway"] is False
+    now = [1000.0]
+    again.clock = lambda: now[0]
+    # It is being switched off: its last answer says that it shares nothing, and then it is gone.
+    for last in ({**link.reach, "commands": False}, None):
+        link.online, link.reach = True, last
+        assert again.machines()[0]["commandsAway"] is False and again.command_machines()[0] == {}
+        now[0] += 5
+        link.online = False
+        assert again.commands_away() == {"Gaming PC": link.helper.id}
+    link.online = True  # its commands were switched off there: it keeps saying no, and is forgotten
+    again.machines()
+    now[0] += reach_mod.COMMANDS_NO_SECONDS
+    again.machines()
     link.online = False
     assert again.commands_away() == {}
 
