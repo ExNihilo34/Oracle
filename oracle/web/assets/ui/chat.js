@@ -14,7 +14,7 @@ import { openMenu, openPopover, confirmDialog } from './overlay.js';
 import { toast } from './toasts.js';
 import { createComposer, modelInfo } from './composer.js';
 import { thinkingLine } from './thinkingline.js';
-import { stepsOf, sourcesOf, noticesOf, mergeStep, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
+import { stepsOf, sourcesOf, noticesOf, mergeStep, keepEarlier, mergeSources, timeline, workLabel, summaryParts, stepLine, sourceList,
   sourcesRow, fitSourcesRow, noticeList as noticeLines, decorate, allowedAddresses, guardsLinks, stepIcon, asksOnStep } from './steps.js';
 import { webState, newChatTools, resetDraftTools } from './toolsmenu.js';
 import { newChatFolders } from './workfolders.js';
@@ -1567,7 +1567,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     const i = chat.messages.findIndex((m) => m.id === msg.id);
     if (i >= 0) {
       const prev = chat.messages[i];
-      chat.messages[i] = { ...msg, _thinkStart: prev._thinkStart, _thinkEnd: prev._thinkEnd };
+      chat.messages[i] = { ...keepEarlier(prev, msg), _thinkStart: prev._thinkStart, _thinkEnd: prev._thinkEnd };
       return;
     }
     // Replace the local placeholder (pending assistant without a server id).
@@ -1779,7 +1779,7 @@ export function createMain({ openModelPicker, toggleSidebar, openDrawer, pairTip
     try {
       const chat = await api.get(`/api/chats/${encodeURIComponent(chatId)}`);
       if (state.chat?.id !== chatId || sending) return;
-      chat.messages = chat.messages || [];
+      chat.messages = (chat.messages || []).map((m) => keepEarlier(findMsg(m.id), m));
       const started = newTurn(state.chat, chat, turn);
       set({ chat });
       if (started) {

@@ -1014,6 +1014,7 @@ chat's system message.
 * `riskcheck.py` (3.11.1): `await program(code, folder, listed=)` → what `risks.program` says, for a program of any
   length. A long one is looked at in a child (`Oracle.exe --check-program`), because some texts take the patterns
   minutes and Oracle would stand still. No answer in 30 seconds, or a child that fails, is `"hidden"`: the person is asked.
+  `sweep()` (3.12) removes, at Oracle's start, the folders of looks that a killed Oracle left behind.
 * `coderun.py`: `run_code(code, workdir=, temp_dir=, timeout=)` → `CodeResult(output, error,
   timed_out, failed, files, truncated)`. The parent writes the program to a temp file and starts
   `child_command()` (`Oracle.exe --run-code`, or `python -m oracle --run-code` from source);

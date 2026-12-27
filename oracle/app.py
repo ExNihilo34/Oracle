@@ -55,6 +55,7 @@ from oracle import procutil
 from oracle import projects as projects_mod
 from oracle import reminders as reminders_mod
 from oracle import remote as remote_mod
+from oracle import riskcheck
 from oracle import reach as reach_mod
 from oracle import screen as screen_mod
 from oracle import selfupdate
@@ -724,6 +725,7 @@ class App:
         self._sync_start_at_login()
         self._refresh_engine_status()
         self._spawn(self._detect_hardware())
+        self._spawn(asyncio.to_thread(riskcheck.sweep))  # what a killed Oracle left in the temporary folder
         self._booting = self._engine_present
         self._spawn(self._boot_server())
         self._spawn(self._rescan_loop_once())

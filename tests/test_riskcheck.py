@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -113,3 +114,33 @@ def test_a_check_whose_oracle_was_killed_ends_by_itself(tmp_path: Path) -> None:
     done = subprocess.run([sys.executable, "-c", code, str(question), str(tmp_path / "r.json")], timeout=30,
                           env=riskcheck._child_env())
     assert done.returncode == -signal.SIGALRM and not (tmp_path / "r.json").exists()
+
+
+def test_what_a_killed_oracle_left_behind_is_removed(tmp_path: Path) -> None:
+    def folder(name: str, age: float) -> Path:
+        made = tmp_path / name
+        made.mkdir()
+        (made / "question.json").write_text("{}", encoding="utf-8")
+        os.utime(made, (time.time() - age,) * 2)
+        return made
+
+    old, new, other = folder("oracle-check-a1", 3_600), folder("oracle-check-b2", 5), folder("somebody-elses", 3_600)
+    file = tmp_path / "oracle-check-notes.txt"
+    file.write_text("x", encoding="utf-8")
+    os.utime(file, (time.time() - 3_600,) * 2)
+    assert riskcheck.sweep(tmp_path) == 1
+    assert not old.exists() and new.exists() and other.exists() and file.exists()
+    assert riskcheck.sweep(tmp_path / "missing") == 0
+
+
+def test_the_folder_of_a_look_has_the_name_the_sweep_knows(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(riskcheck.tempfile, "tempdir", str(tmp_path))
+    seen: list[str] = []
+
+    async def look(place: Path, *_args) -> str:
+        seen.append(place.name)
+        return ""
+
+    monkeypatch.setattr(riskcheck, "_in_child", look)
+    assert asyncio.run(riskcheck.program(FILLER)) == ""
+    assert seen[0].startswith(riskcheck.PLACE) and not list(tmp_path.iterdir())

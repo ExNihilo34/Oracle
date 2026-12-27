@@ -82,7 +82,50 @@ final class StepMergeTests: XCTestCase {
     func testTimelineCutsTheThinkingWhereEachStepBegan() {
         let items = StepMerge.timeline(reasoning: "abc def", steps: [step("s1", at: 3), step("s2", at: 3), step("s3")])
         XCTAssertEqual(describe(items), ["t:abc", "s:s1", "s:s2", "s:s3", "t: def"])
-        XCTAssertEqual(items.map(\.id), ["t0", "s0-s1", "s1-s2", "s2-s3", "t3"])
+        XCTAssertEqual(items.map(\.id), ["t0", "s-s1", "s-s2", "s-s3", "t3"])
+        // Two steps with one id (never from the PC) are still two rows.
+        XCTAssertEqual(StepMerge.timeline(reasoning: "", steps: [step("a"), step("a")]).map(\.id), ["s-a", "s1-a"])
+        // A step that says an earlier place than the one before it changes nothing.
+        let back = StepMerge.timeline(reasoning: "abc def", steps: [step("s1", at: 5), step("s2", at: 2), step("s3", at: 6)])
+        XCTAssertEqual(describe(back), ["t:abc d", "s:s1", "s:s2", "t:e", "s:s3", "t:f"])
+        XCTAssertEqual(back.map(\.id), ["t0", "s-s1", "s-s2", "t5", "s-s3", "t6"])
+    }
+
+    /// The newest entries of the opened work row are always laid out; the row before them is lazy.
+    func testOnlyTheOlderEntriesOfALongReplyAreLazy() {
+        XCTAssertEqual([0, 1, 59, 60, 79, 80, 1_000].map(StepMerge.lazyCount), [0, 0, 0, 40, 40, 60, 980])
+        for total in 60...400 {
+            XCTAssertTrue((20...39).contains(total - StepMerge.lazyCount(total)), "\(total)")
+        }
+    }
+
+    /// The PC keeps the newest 300 steps of a reply; the phone keeps those it has shown (Oracle 3.12).
+    func testAFinishedLongReplyKeepsTheStepsOnScreen() {
+        let have = (1...1_000).map { step("s\($0)", status: $0 == 1_000 ? "running" : "done", at: $0) }
+        let fresh = (702...1_001).map { step("s\($0)", at: $0) }
+        let kept = StepMerge.keepingEarlier(have, with: fresh)
+        XCTAssertEqual(kept.map(\.id), (1...1_001).map { "s\($0)" })
+        XCTAssertEqual(kept[999].status, "done")
+        // A step the PC kept although it is old (the time asked for) stays in its place, once.
+        let clock = [step("w0")] + (1...400).map { step("s\($0)") }
+        let newest = [step("w0")] + (102...400).map { step("s\($0)") }
+        XCTAssertEqual(StepMerge.keepingEarlier(clock, with: newest).map(\.id), clock.map(\.id))
+        // A short list is all there is: the PC's copy counts.
+        XCTAssertEqual(StepMerge.keepingEarlier([step("a"), step("b")], with: [step("b")]).map(\.id), ["b"])
+        XCTAssertEqual(StepMerge.keepingEarlier([], with: fresh).count, 300)
+
+        var shown = ChatMessage()
+        shown.id = "m1"
+        shown.steps = have
+        var saved = ChatMessage()
+        saved.id = "m1"
+        saved.content = "Done."
+        saved.steps = fresh
+        XCTAssertEqual(StepMerge.keepingEarlier(shown, with: saved).steps.count, 1_001)
+        XCTAssertEqual(StepMerge.keepingEarlier(shown, with: saved).content, "Done.")
+        saved.id = "m2"
+        XCTAssertEqual(StepMerge.keepingEarlier(shown, with: saved).steps.count, 300)
+        XCTAssertEqual(StepMerge.keepingEarlier(nil, with: saved).steps.count, 300)
     }
 
     func testTimelineLeavesOutWhiteSpaceAndClampsPositions() {

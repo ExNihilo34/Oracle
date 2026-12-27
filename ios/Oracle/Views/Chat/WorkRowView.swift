@@ -97,24 +97,19 @@ struct WorkRowView: View {
 private struct WorkTimeline: View {
     let message: ChatMessage
     let controller: ChatController?
+    /// The folds that are open. Kept here, because a step out of view may be drawn anew.
+    @State private var openFolds: Set<String> = []
 
     var body: some View {
         let items = StepMerge.timeline(reasoning: message.reasoning, steps: message.steps)
+        let lazy = StepMerge.lazyCount(items.count)
         let sources = StepMerge.ordered(message.sources)
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            ForEach(items) { item in
-                switch item.kind {
-                case .thinking(let text):
-                    Text(verbatim: text)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineSpacing(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 2)
-                case .step(let step):
-                    StepLine(step: step, live: message.pending, controller: controller)
-                }
+            // Of a long reply only what is on screen is drawn, and the newest entries.
+            if lazy > 0 {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.xs) { drawn(items[..<lazy]) }
             }
+            drawn(items[lazy...])
             if !sources.isEmpty {
                 SourceList(sources: sources)
                     .padding(.top, Theme.Space.xxs)
@@ -127,6 +122,22 @@ private struct WorkTimeline: View {
                 .frame(width: 2)
         }
     }
+
+    private func drawn(_ items: ArraySlice<StepMerge.TimelineItem>) -> some View {
+        ForEach(items) { item in
+            switch item.kind {
+            case .thinking(let text):
+                Text(verbatim: text)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 2)
+            case .step(let step):
+                StepLine(step: step, live: message.pending, controller: controller, openFolds: $openFolds)
+            }
+        }
+    }
 }
 
 /// One step: icon, title, detail (the query, the site, the file name, the screen action), then the
@@ -137,6 +148,8 @@ private struct StepLine: View {
     /// The reply is still being written (a waiting step can be answered).
     var live = false
     var controller: ChatController? = nil
+    /// The open folds of the whole work row, each as "step id/title".
+    @Binding var openFolds: Set<String>
     @State private var answering = false
     @State private var confirmingUndo = false
 
@@ -240,7 +253,7 @@ private struct StepLine: View {
                 folderParts
             }
             if hasNote {
-                codeFold("The notes", step.note)
+                codeFold("The notes", step.note, height: 44)
             }
         }
         .padding(.vertical, 4)
@@ -289,13 +302,25 @@ private struct StepLine: View {
         }
     }
 
-    private func codeFold(_ title: String, _ text: String) -> some View {
-        DisclosureGroup {
+    private func isOpen(_ title: String) -> Binding<Bool> {
+        let key = "\(step.id)/\(title)"
+        return Binding {
+            openFolds.contains(key)
+        } set: { open in
+            openFolds.remove(key)
+            if open { openFolds.insert(key) }
+        }
+    }
+
+    private func codeFold(_ title: String, _ text: String, height: CGFloat? = nil) -> some View {
+        DisclosureGroup(isExpanded: isOpen(title)) {
             CodeTextView(text: text, label: title)
         } label: {
             Text(verbatim: title)
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
+                .frame(minHeight: height)
+                .contentShape(Rectangle())
         }
         .tint(Theme.textTertiary)
         .padding(.leading, 26)
@@ -327,7 +352,7 @@ private struct StepLine: View {
                     .padding(.leading, 26)
             }
         } else if !diff.isEmpty && status == "done" {
-            DisclosureGroup {
+            DisclosureGroup(isExpanded: isOpen("What changed")) {
                 DiffView(diff: step.diff)
             } label: {
                 Text("What changed")
@@ -401,6 +426,8 @@ private struct CodeTextView: View {
                 Label(copied ? "Copied" : "Copy all", systemImage: copied ? "checkmark" : "doc.on.doc")
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -411,13 +438,14 @@ private struct CodeTextView: View {
         ScrollView(.vertical, showsIndicators: true) {
             // (in pieces: iOS leaves a single very tall text blank, and a program may be of any length)
             let pieces = CodePieces.of(text)
-            if pieces.count <= CodePieces.maxAtOnce {
-                VStack(alignment: .leading, spacing: 0) { drawn(pieces) }
-                    .padding(Theme.Space.xs)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) { drawn(pieces) }
-                    .padding(Theme.Space.xs)
+            let lazy = pieces.count <= CodePieces.maxAtOnce ? 0 : pieces.count - CodePieces.lastAtOnce
+            VStack(alignment: .leading, spacing: 0) {
+                if lazy > 0 {
+                    LazyVStack(alignment: .leading, spacing: 0) { drawn(pieces, 0..<lazy) }
+                }
+                drawn(pieces, lazy..<pieces.count)
             }
+            .padding(Theme.Space.xs)
         }
         .frame(maxHeight: 280)
         .background(Theme.codeBg, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
@@ -426,8 +454,8 @@ private struct CodeTextView: View {
         .accessibilityValue(text)
     }
 
-    private func drawn(_ pieces: [String]) -> some View {
-        ForEach(pieces.indices, id: \.self) { index in
+    private func drawn(_ pieces: [String], _ range: Range<Int>) -> some View {
+        ForEach(range, id: \.self) { index in
             Text(verbatim: pieces[index])
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(Theme.textSecondary)

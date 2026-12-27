@@ -88,6 +88,22 @@ export function mergeStep(steps, step) {
   return list;
 }
 
+const KEPT_ON_PC = 300; // the PC keeps this many steps of a reply (oracle/schema.py, MAX_STEPS)
+
+/**
+ * The PC's copy of a message, with the earlier steps this page still has. The PC keeps only the newest
+ * steps of a very long reply; what is being read must not go when that copy arrives.
+ */
+export function keepEarlier(have, fresh) {
+  const old = stepsOf(have);
+  const steps = stepsOf(fresh);
+  if (steps.length < KEPT_ON_PC || !have || have.id !== fresh.id) return fresh;
+  const news = new Map(steps.map((s) => [s.id, s]));
+  if (old.every((s) => news.has(s.id))) return fresh;
+  const known = new Set(old.map((s) => s.id));
+  return { ...fresh, steps: [...old.map((s) => news.get(s.id) || s), ...steps.filter((s) => !known.has(s.id))] };
+}
+
 /** A `step` event's sources put into a reply's: one whose number is there replaces it, others are added. */
 export function mergeSources(have, incoming) {
   const list = Array.isArray(have) ? have.slice() : [];

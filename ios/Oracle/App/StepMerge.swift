@@ -65,6 +65,27 @@ enum StepMerge {
         return list
     }
 
+    /// The PC keeps this many steps of a reply (oracle/schema.py, MAX_STEPS).
+    static let keptOnPC = 300
+
+    /// The PC's copy of a reply's steps, with the earlier ones this screen still has. The PC keeps only
+    /// the newest of a very long reply; what is being read must not go when that copy arrives.
+    static func keepingEarlier(_ have: [ToolStep], with fresh: [ToolStep]) -> [ToolStep] {
+        guard fresh.count >= keptOnPC else { return fresh }
+        let news = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let known = Set(have.map(\.id))
+        guard have.contains(where: { news[$0.id] == nil }) else { return fresh }
+        return have.map { news[$0.id] ?? $0 } + fresh.filter { !known.contains($0.id) }
+    }
+
+    /// The same for a whole message (nil: this screen doesn't have it).
+    static func keepingEarlier(_ have: ChatMessage?, with fresh: ChatMessage) -> ChatMessage {
+        guard let have, have.id == fresh.id else { return fresh }
+        var message = fresh
+        message.steps = keepingEarlier(have.steps, with: fresh.steps)
+        return message
+    }
+
     /// A `step` event's sources put into a reply's: one whose number is there already replaces it,
     /// any other is added.
     static func merge(sources incoming: [Source], into have: [Source]) -> [Source] {
@@ -117,30 +138,45 @@ enum StepMerge {
     /// counts), with the steps in between: one timeline in the order things happened. Passages
     /// that are only white space are left out.
     static func timeline(reasoning: String, steps: [ToolStep]) -> [TimelineItem] {
-        let scalars = Array(reasoning.unicodeScalars)
+        let scalars = reasoning.unicodeScalars
         var items: [TimelineItem] = []
-        var from = 0
+        var used: Set<String> = []
+        var from = scalars.startIndex
+        var passed = 0  // (the scalars before `from`)
 
-        func think(upTo end: Int) {
-            let stop = max(from, min(scalars.count, end))
+        /// The thinking up to `end` (nil: all that is left). It walks on from where it stood, so a
+        /// long reply's thinking is gone through once, not copied, at every letter that arrives.
+        func think(upTo end: Int?) {
+            var stop = scalars.endIndex
+            if let end {
+                guard end > passed else { return }
+                stop = scalars.index(from, offsetBy: end - passed, limitedBy: scalars.endIndex) ?? scalars.endIndex
+            }
             if stop > from {
-                var view = String.UnicodeScalarView()
-                view.append(contentsOf: scalars[from..<stop])
-                let text = String(view)
+                let text = String(scalars[from..<stop])
                 if text.contains(where: { !$0.isWhitespace }) {
-                    items.append(TimelineItem(id: "t\(from)", kind: .thinking(text)))
+                    items.append(TimelineItem(id: "t\(passed)", kind: .thinking(text)))
                 }
             }
-            from = max(from, stop)
+            from = stop
+            passed = max(passed, end ?? passed)
         }
 
         for (index, step) in steps.enumerated() {
-            let at = step.at.map { max(from, min(scalars.count, $0)) } ?? from
-            think(upTo: at)
-            items.append(TimelineItem(id: "s\(index)-\(step.id)", kind: .step(step)))
+            if let at = step.at { think(upTo: at) }
+            // (the step's own id, not its place: what is open under it stays open when the list changes)
+            let id = used.insert(step.id).inserted ? "s-\(step.id)" : "s\(index)-\(step.id)"
+            items.append(TimelineItem(id: id, kind: .step(step)))
         }
-        think(upTo: scalars.count)
+        think(upTo: nil)
         return items
+    }
+
+    /// How many entries of the opened work row, from its start, are drawn only when they come into
+    /// view. The newest 20 to 39 are always laid out: a lazy stack guesses its height, and at the
+    /// very end that could show an empty area. It moves on 20 at a time, not with every step.
+    static func lazyCount(_ total: Int) -> Int {
+        total < 60 ? 0 : (total - 20) / 20 * 20
     }
 
     // MARK: Labels
@@ -348,8 +384,9 @@ enum CodePieces {
     static let maxLines = 80
     static let maxCharacters = 4_000
     /// Up to here every piece is laid out at once. A lazy stack guesses its height, and a jump to the end
-    /// then shows an empty box; only an enormous text is worth that.
+    /// then shows an empty box; so of an enormous text the last pieces are always laid out.
     static let maxAtOnce = 100
+    static let lastAtOnce = 10
 
     static func of(_ text: String) -> [String] {
         var pieces: [String] = []

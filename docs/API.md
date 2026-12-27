@@ -276,7 +276,7 @@ New keys of a `Message`:
 | Key | On | Type | Meaning |
 |---|---|---|---|
 | `via` | user | string | Where the message was sent from: `"pc"` or a device id. |
-| `steps` | assistant | `[]Step`, at most 300 (80 before 3.12) | What the tools did in this reply, in order. A reply that took more keeps the newest. Oracle adds two kinds of step itself (3.12): `tool: "work_time"` (id `w0`), how long the person asked it to work, and `tool: "progress_note"`, the notes that took the place of older steps in the model's context, whole in `note`. |
+| `steps` | assistant | `[]Step`, at most 300 (80 before 3.12) | What the tools did in this reply, in order. A reply that took more keeps the newest; the web page and the iPhone app go on showing the earlier ones they already have until the chat is opened again. Oracle adds two kinds of step itself (3.12): `tool: "work_time"` (id `w0`), how long the person asked it to work, and `tool: "progress_note"`, the notes that took the place of older steps in the model's context, whole in `note`. |
 | `sources` | assistant | `[]Source`, at most 40 | What the reply could cite. Numbers start at 1 in every reply. |
 | `notices` | assistant | list of at most 5 strings of at most 300 characters | Quiet lines under the reply (`Web search was skipped: this model can't use tools.`). |
 | `stepsSummary` | assistant | string, at most 200 characters | The one-line summary of the work, written by the PC: `Thought for 9 s · Searched the web · Read a page`. |
