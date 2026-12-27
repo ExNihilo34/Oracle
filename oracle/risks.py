@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
-from oracle import starts
+from oracle import startnames, starts
 from oracle.shortcuts import read_shortcut
 
 # The risk -> how the question explains itself ("Oracle is asking because ..."). The word travels
@@ -505,12 +505,33 @@ def _inline(text: str) -> list[str]:
         [code for pattern in (_HEREDOC, _HERE_STRING) for _mark, code in pattern.findall(text)]
 
 
+_SPLIT_UP = re.compile(r"[\"'^`+\\]")
+
+
+def _starts_listed(found: starts.Found, before: Sequence[str], listed: Sequence[str]) -> bool:
+    """Does this script start something on the person's list by a name alone (``start example``)? The word in a
+    comment, a printed text or the path of a file that is only read is no start. ``before``: the lines and
+    scripts that lead here, which say what they run of a package.json or a Makefile."""
+    text, name, ending = found.text, found.path.name.lower(), found.path.suffix.lower()
+    if not is_listed([text, _SPLIT_UP.sub("", text)], listed):
+        return False
+    if name == "package.json":
+        return any(is_listed(startnames.of_package(text, line), listed) for line in before)
+    if name in ("makefile", "gnumakefile"):
+        return any(is_listed(startnames.of_makefile(text, line), listed) for line in before)
+    if ending in starts.SETTINGS | starts.OPAQUE | starts.LINKS:
+        return False
+    kind = ending if ending in starts.SCRIPTS else starts._kind(found.path)
+    return is_listed(startnames.names(text, kind or ".sh"), listed)
+
+
 def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False, signs: _Signs | None = None) -> str:
     """The risk of what ``text`` starts (``oracle.starts``). A script it names counts in full; what
     that one imports, settings, and what lies with a program that can't be read, only for money and
     the person's list (nearly every program deletes a file). ``signs``: what the text itself says."""
     risk, hidden, here = "", False, os.path.abspath(folder_ or ".")
     signs = signs or _Signs()
+    before = [text]
     for found in starts.walk(text, folder_, python=python, names=_BROKERS):
         if found.hidden:
             hidden = True
@@ -525,6 +546,14 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
         where = os.path.relpath(found.path, here) if found.path.is_relative_to(here) else str(found.path)
         if is_listed([where, found.text] if found.path.suffix.lower() in starts.LINKS else [where], listed):
             return "listed"
+        if listed:
+            try:
+                if _starts_listed(found, before, listed):
+                    return "listed"
+            except TimeoutError:  # (the word is in it, and it can't be read in time)
+                hidden = True
+            if found.path.suffix.lower() in starts.SHELL or found.path.name == "package.json":
+                before.append(found.text)
         one = _signs(found.text)
         # (Of a file that is only imported or lies beside, "trader.py" is a subject. What is started is named after what it does.)
         if one.sure or any(is_money(words) if found.full else _signs(words).sure for words in (where, where.replace("_", " "))):

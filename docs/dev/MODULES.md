@@ -985,6 +985,14 @@ the person knows. `tests/test_risks.py` has the cases, for both sides; the long 
 `tests/fixtures/commands`: `start_a_bot.txt` (every line must be asked about in every mode) and `everyday.txt` (none
 may be, in a project without trading). A new way to write a command belongs in one of them first.
 
+### oracle/startnames.py
+The person's "Always ask about" list for programs that a script starts by a name alone (`start example`, `open -a Example`,
+`subprocess.run([APP])`): `names(text, kind)` -> what the script starts, without the words in comments, printed texts and the
+paths of files that are only read. `of_package` and `of_makefile` read only the scripts and targets that the line runs.
+`risks._starts_listed` calls it, and only when a word of the list is somewhere in the script. Not found: a name from an
+argument, a file or another program, one put together from letters, the arguments of an unknown launcher. When it takes over
+two seconds, Oracle asks (`hidden`).
+
 ## oracle/tools/own.py, oracle/chatsearch.py, oracle/reminders.py, oracle/coderun.py  (2.6)
 Oracle's own tools: what a model can do in an ordinary chat with no switch in the chat.
 `tools/own.py` holds the seven tools and `OwnKit`, the bundle of callables one reply's tools use
