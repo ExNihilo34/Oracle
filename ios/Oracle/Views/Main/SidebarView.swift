@@ -7,6 +7,8 @@ struct SidebarView: View {
     /// iPhone: the list is a drawer that closes when a chat is chosen, so the search ends with it
     /// (on iPad the list stays next to the chat and keeps its search).
     var endsSearchOnNavigate = false
+    /// iPhone: false while the drawer is closed, so nothing moves off screen.
+    var isVisible = true
     @State private var query = ""
     @State private var isSearching = false
 
@@ -400,7 +402,7 @@ private struct SidebarFooter: View {
     private var statusRow: some View {
         let summary = app.statusSummary
         return HStack(spacing: Theme.Space.sm) {
-            StatusDot(color: summary.color, size: 6)
+            StatusMark(look: summary.look, isVisible: isVisible)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(summary.text)

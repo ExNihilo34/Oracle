@@ -506,6 +506,13 @@ async function desktopApp(browser, base) {
     await line.filter({ hasText: 'Model unloaded while idle · loads when you send' }).waitFor({ timeout: 3000 });
     assert(await line.locator('.link-btn').count() === 0, 'no "Load now" for a model llama.cpp reloads by itself');
     await shot(page, P, 'model-unloaded-idle');
+    // The logo in the sidebar's status row: Oracle is connected all the same, and the logo turns.
+    const logo = page.locator('.status-row .status-mark');
+    assert(await logo.getAttribute('data-look') === 'ready', 'an unloaded model makes Oracle look disconnected');
+    const angle = () => logo.locator('.sm-logo').evaluate((el) => el.style.transform);
+    const before = await angle();
+    await page.waitForTimeout(400);
+    assert(await angle() !== before, 'the logo in the status row stands still');
     // llama.cpp stopped: the line says so (not "unloaded"), and Settings → Models says why models are missing.
     await postJSON(base, '/__preview/server-problem?message=' + encodeURIComponent('llama.cpp stopped while starting (exit code 1).'));
     await line.filter({ hasText: 'llama.cpp stopped, so no model can load' }).waitFor({ timeout: 3000 });
@@ -823,7 +830,9 @@ async function desktopApp(browser, base) {
     await fetch(`${base}/__preview/drop-events?seconds=5`, { method: 'POST' });
     await page.locator('.banner:not([hidden])').waitFor({ timeout: 6000 });
     await shot(page, P, 'reconnecting');
+    assert(['retrying', 'offline'].includes(await page.locator('.status-row .status-mark').getAttribute('data-look')), 'the logo does not show the lost connection');
     await page.locator('.banner').waitFor({ state: 'hidden', timeout: 20000 });
+    assert(await page.locator('.status-row .status-mark').getAttribute('data-look') === 'ready', 'the logo does not show that Oracle is back');
     con.allow.pop();
   });
 
