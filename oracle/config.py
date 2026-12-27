@@ -353,8 +353,10 @@ def clean_always_ask(value: object) -> str | None:
 
 
 def clean_machine_ids(value: object) -> list[str] | None:
-    """The setting shareCommandsWith as it is stored (each id once), or None when it can't be one."""
-    if not isinstance(value, list) or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{32}", v) for v in value):
+    """The setting shareCommandsWith as it is stored (each once), or None when it can't be one: "<machine id>@<when
+    it was paired>", so that a machine that is paired again starts without the permission it had."""
+    if not isinstance(value, list) or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{32}@[0-9TZ:-]{0,20}", v)
+                                              for v in value):
         return None
     return list(dict.fromkeys(value))
 

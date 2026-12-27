@@ -230,6 +230,13 @@ NO_COMMANDS_OFF = "“Run programs and commands” is off on {name}, where this 
 NO_COMMANDS_OTHER = (", or let {name} use another computer: on that one, Settings → Machines → “Run commands here”")
 NO_COMMANDS_AWAY = ("The commands of this chat run on {name}, which is off, asleep or not connected. "
                     "They work again when it is on and Oracle is open there")
+
+
+def _pairing_key(user: cluster_mod.User) -> str:
+    """A machine in the setting shareCommandsWith: it holds for this pairing, not for a later one."""
+    return f"{user.id}@{user.paired_at}"
+
+
 _SETTING_LABELS = {
     "openAs": "Open chats in", "remoteMode": "Remote access", "engineBackend": "The llama.cpp version",
     "startAtLogin": "Open at login" if sys.platform == "darwin" else "Start with Windows",
@@ -4599,16 +4606,16 @@ class App:
 
     def _commands_shared(self, machine: str) -> bool:
         """That machine (its id) may run commands here: both switches are on, and the person chose it."""
-        settings = self.config.get()["settings"]
-        return self._commands_allowed() and settings.get("shareCommands") is True \
-            and machine in settings.get("shareCommandsWith", [])
+        settings, user = self.config.get()["settings"], self.cluster.store.users.get(machine)
+        return self._commands_allowed() and settings.get("shareCommands") is True and user is not None \
+            and _pairing_key(user) in settings.get("shareCommandsWith", [])
 
     def _reach_forget(self, user: cluster_mod.User) -> None:
         """A machine was removed here: its way in goes, and it isn't one that may run commands any more."""
         self._reach_gate.forget(user)
-        if user.id in self.config.get()["settings"]["shareCommandsWith"]:
+        if any(m.startswith(user.id) for m in self.config.get()["settings"]["shareCommandsWith"]):
             self.config.update(lambda c: c["settings"].__setitem__(
-                "shareCommandsWith", [m for m in c["settings"]["shareCommandsWith"] if m != user.id]))
+                "shareCommandsWith", [m for m in c["settings"]["shareCommandsWith"] if not m.startswith(user.id)]))
 
     def _shell_kit(self, owner: str = "") -> ShellKit:
         """This computer's kit for the terminal tools; ``owner``: the paired machine it is for."""
@@ -4951,7 +4958,8 @@ class App:
                 "lending": settings.get("lendMachine") is True,
                 "folders": await self.own_folders(),
                 "users": [u.name for u in self.cluster.store.users.values()],
-                "commandMachines": [{"id": u.id, "name": u.name, "on": u.id in settings.get("shareCommandsWith", [])}
+                "commandMachines": [{"id": u.id, "name": u.name, "key": _pairing_key(u),
+                                     "on": _pairing_key(u) in settings.get("shareCommandsWith", [])}
                                     for u in sorted(self.cluster.store.users.values(), key=lambda u: u.name.lower())],
                 "usedBy": self._reach_gate.used_by(),
                 "screen": {"has": screen is not None and screen.backend is not None,
@@ -5745,6 +5753,8 @@ class App:
             self._reshare()
         if old.get("shareScreen") is True and new.get("shareScreen") is not True:
             self._reach_gate.forget_runs()  # (a run another machine has on this screen ends now)
+        if any(new.get(k) != old.get(k) for k in ("codeRun", "shareCommands", "shareCommandsWith")):
+            self._reach_gate.end_commands()  # (what a machine runs here that may not any more)
         if any(new.get(k) != old.get(k) for k in ("sharedFolder", "sharedFolderPath", "chatsHome")):
             await asyncio.to_thread(self._shared_setup)
             self.mirror.poke()
@@ -5804,8 +5814,10 @@ class App:
                 v = cleaned
             elif key == "shareCommandsWith":
                 v = clean_machine_ids(v)
-                if v is None or not set(v) <= {*self.cluster.store.users, *old.get(key, [])}:
+                users = self.cluster.store.users
+                if v is None or not {m[:32] for m in v} <= set(users):
                     raise UserError("Which machines may run commands here must be a list of machines paired with this one.")
+                v = [m for m in v if m == _pairing_key(users[m[:32]])]  # (not one that was paired again since)
             elif key == "locationPlace":
                 v = clean_location_place(v)
                 if v is None:

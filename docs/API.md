@@ -614,8 +614,10 @@ doesn't follow it (`loop`).
 How it works: [docs/dev/REACH.md](dev/REACH.md). `features` has `"reach"`. Settings:
 `shareFolders` and `shareScreen` (bool, default false, PC-only): the machines paired with this one
 may work in its folders / use its screen. `shareCommands` (3.7, the same) lets them run commands here,
-while `codeRun` is on too. Since 3.12 only the machines in `shareCommandsWith` may (a list of the ids of
-paired machines, default `[]`, PC-only; 400 for any other id): none may until one is chosen.
+while `codeRun` is on too. Since 3.12 only the machines in `shareCommandsWith` may (a list of the
+`key`s in `GET /api/reach`, default `[]`, PC-only; 400 for a machine that isn't paired): none may until one is chosen. A
+key holds for one pairing, so a machine that is paired again starts without it. Taking it away, or removing the machine,
+stops what it is running here.
 
 `Status.reach` (from the home while this machine shows another one's chats):
 
@@ -641,7 +643,7 @@ their own machine. `Status.workFolders.version` changes when they do.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "shareCommands", "codeRun", "lending", "folders": [WorkFolder], "users": [names], "commandMachines": [{"id", "name", "on"}] (3.12: the paired machines, and which may run commands here), "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
+| GET | `/api/reach` | What *this* machine lets its other machines use (always this machine, also while it shows another one's chats): `{"shareFolders", "shareScreen", "shareCommands", "codeRun", "lending", "folders": [WorkFolder], "users": [names], "commandMachines": [{"id", "name", "key", "on"}] (3.12: the paired machines, and which may run commands here), "usedBy": [names of machines using its screen now], "screen": {"has", "enabled", "checked", "available", "checkMessage"}}`. |
 | POST / PATCH / DELETE | `/api/reach/folders`, `/api/reach/folders/{id}` | The same as `/api/workfolders…`, for this machine's own list (always this machine). |
 | POST | `/api/chats/{id}/screen-machine` | `{"machine": "<machine id>"}` switches the chat on for that machine's screen, `{"machine": ""}` off → `{"machine"}`. Any paired device may. `409` with the reason when that machine isn't paired, doesn't answer, doesn't share its screen, or the loaded model can't run a screen. |
 
