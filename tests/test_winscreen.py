@@ -399,6 +399,9 @@ def test_the_empty_frames_of_edge_and_chrome_are_passed_over():
         return Node(50033, uia._PAGE_CLASS, "", "716", [Node(uia._DOCUMENT, cls, address, "RootWebArea")])
 
     find = uia.find_address
+    two = Node(50033, uia._PAGE_CLASS, kids=[*page("https://example.org/").kids, *page("https://robinhood.com/").kids])
+    assert find(Node(kids=[two])) == "https://example.org/\nhttps://robinhood.com/"
+    assert find(Node(kids=[Node(50033, uia._PAGE_CLASS, kids=[*page("https://example.org/").kids, *page("").kids])])) is None
     around = [view("WebView"), view("ContentsWebView"), view("NewTabFooterWebView"), view("HubWebView")]
     assert find(Node(kids=[*around, page("https://example.org/")])) == "https://example.org/"
     assert find(Node(kids=[page("https://example.org/"), view("WebView", page("https://robinhood.com/"))])) == \
@@ -414,7 +417,11 @@ def test_the_frame_that_is_used():
     button = Node(uia._BUTTON)
     around = {button: frame, frame: page, page: None}
     assert uia.pages_around(button, around.get) == {"https://robinhood.com/", "https://example.org/"}
-    assert uia.pages_around(None, around.get) == set()
+    assert uia.pages_around(None, around.get) is None
+    deep = [Node(1) for _ in range(120)]
+    chain = {**dict(zip(deep, [*deep[1:], frame], strict=True)), **around}
+    assert uia.pages_around(deep[0], chain.get) == {"https://robinhood.com/", "https://example.org/"}
+    assert uia.pages_around(button, lambda e: e) is None  # (no end to it)
     silent, view = Node(uia._DOCUMENT, value=""), Node(uia._DOCUMENT, "WebView", "")
     around = {button: silent, silent: page, page: view, view: None}
     assert uia.pages_around(button, around.get) is None  # (the frame that would get the click doesn't tell)

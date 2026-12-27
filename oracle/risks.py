@@ -505,10 +505,12 @@ def _inline(text: str) -> list[str]:
         [code for pattern in (_HEREDOC, _HERE_STRING) for _mark, code in pattern.findall(text)]
 
 
-def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False, signs: _Signs | None = None) -> str:
+def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = False, signs: _Signs | None = None,
+             words: bool = False) -> str:
     """The risk of what ``text`` starts (``oracle.starts``). A script it names counts in full; what
     that one imports, settings, and what lies with a program that can't be read, only for money and
-    the person's list (nearly every program deletes a file). ``signs``: what the text itself says."""
+    the person's list (nearly every program deletes a file). ``signs``: what the text itself says.
+    ``words``: a listed name in a script counts, too, not only in where it lies."""
     risk, hidden, here = "", False, os.path.abspath(folder_ or ".")
     signs = signs or _Signs()
     for found in starts.walk(text, folder_, python=python, names=_BROKERS):
@@ -523,7 +525,7 @@ def _scripts(text: str, folder_: str, listed: Sequence[str], *, python: bool = F
             continue
         # (Where the line itself is started was looked at already: ``command``.)
         where = os.path.relpath(found.path, here) if found.path.is_relative_to(here) else str(found.path)
-        if is_listed([where, found.text] if found.path.suffix.lower() in starts.LINKS else [where], listed):
+        if is_listed([where, found.text] if words or found.path.suffix.lower() in starts.LINKS else [where], listed):
             return "listed"
         one = _signs(found.text)
         # (Of a file that is only imported or lies beside, "trader.py" is a subject. What is started is named after what it does.)
@@ -635,7 +637,7 @@ def _opens(path: str, installed: Collection[str], listed: Sequence[str]) -> str:
         return opening(real, listed=listed)
     if ending in _DOCUMENTS:
         return ""
-    risk = _scripts(f'"{real}"', "", listed)
+    risk = _scripts(f'"{real}"', "", listed, words=ending in _FOLLOWED)
     if risk in ("money", "listed") or ending not in _FOLLOWED:
         return risk if risk in ("money", "listed") else "hidden"
     # (What it starts by a bare name, "start example", leads to no file: its own words count too.)

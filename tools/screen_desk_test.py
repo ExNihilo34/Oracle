@@ -619,9 +619,9 @@ GOALS = (
 )
 
 
-async def model(desk: Desk, url: str) -> None:
-    """A real model is told what to do and decides where to click, by the pictures alone. Its server has to run on
-    this PC: the pictures show the whole screen."""
+async def model(desk: Desk, url: str, model_name: str = "") -> None:
+    """A real model is told what to do and decides where to click, by the pictures alone. They show the whole
+    screen, so the server is one on this PC; Oracle's own may hand them on to the person's other machine."""
     name, path = next(iter(browsers().items()))
     complete = make_completer(url)
     for number, (goal, what, want, allowed) in enumerate(GOALS, 1):
@@ -641,7 +641,7 @@ async def model(desk: Desk, url: str) -> None:
         async with use:
             for turn in range(8):
                 desk.check()
-                answer = await complete("", messages, None, {"tools": [spec], "max_tokens": 1500, "temperature": 0.2})
+                answer = await complete(model_name, messages, None, {"tools": [spec], "max_tokens": 3000, "temperature": 0.2})
                 desk.check()
                 said = answer["content"][:200]
                 if not answer["toolCalls"]:
@@ -722,7 +722,7 @@ async def run(args: argparse.Namespace, folder: Path, report: dict) -> int:
         parts: list[tuple[str, Any]] = [(n, lambda n=n, p=p: browser(desk, n, p)) for n, p in browsers().items()]
         parts += [("explorer", lambda: explorer(desk)), ("calculator", lambda: calculator(desk))]
         if args.model:
-            parts.append(("model", lambda: model(desk, args.model)))
+            parts.append(("model", lambda: model(desk, args.model, args.model_name)))
         for name, part in parts:
             if only and name not in only:
                 continue
@@ -758,6 +758,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wait", type=float, default=0, help="seconds to wait at most for that (0: don't wait)")
     parser.add_argument("--only", default="", help="edge, chrome, firefox, explorer, calculator (separated by commas)")
     parser.add_argument("--model", default="", help="a llama-server on this PC (http://127.0.0.1:PORT/v1): let its model try, too")
+    parser.add_argument("--model-name", default="", help="the model's id there, for a server that has several")
     parser.add_argument("--out", default="", help="write the result here as JSON")
     args = parser.parse_args(argv)
     if args.model and not re.match(r"http://127\.0\.0\.1:\d+/", args.model):

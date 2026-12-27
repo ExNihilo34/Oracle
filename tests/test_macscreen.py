@@ -73,6 +73,8 @@ def test_what_a_mac_browser_shows():
     assert find({"AXChildren": [page("https://a.org/"), *[{}] * 2_000]}, get) is None
     frame = {"AXParent": {**page("https://c.org/"), "AXParent": page("https://a.org/")}}
     assert macscreen.mac_pages_around(frame, get) == {"https://a.org/", "https://c.org/"}
+    assert macscreen.mac_pages_around(None, get) is None
+    assert macscreen.mac_pages_around({"AXParent": {**page(""), "AXParent": page("https://a.org/")}}, get) is None
 
 
 def test_which_window_of_a_mac_program():

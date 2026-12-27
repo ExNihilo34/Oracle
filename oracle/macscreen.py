@@ -243,16 +243,22 @@ def the_window(win: WindowInfo, windows: Sequence[tuple[Any, str, Rect]]) -> Any
     return here[0][0] if len(here) == 1 else None
 
 
-def mac_pages_around(element: Any, get: Callable[[Any, str], Any]) -> set[str]:
-    """The addresses of the pages this element lies in."""
-    out = set()
-    for _ in range(100):
+def mac_pages_around(element: Any, get: Callable[[Any, str], Any]) -> set[str] | None:
+    """The addresses of the pages this element lies in. None: that can't be told (no element, too deep, or the
+    innermost page doesn't tell its address)."""
+    out: set[str] = set()
+    if element is None:
+        return None
+    for _ in range(400):
         if element is None:
-            break
-        if str(get(element, "AXRole") or "") == "AXWebArea" and get(element, "AXURL"):
-            out.add(str(get(element, "AXURL")))
+            return out
+        if str(get(element, "AXRole") or "") == "AXWebArea":
+            if get(element, "AXURL"):
+                out.add(str(get(element, "AXURL")))
+            elif not out:
+                return None
         element = get(element, "AXParent")
-    return out
+    return None
 
 
 class MacScreen:
@@ -855,7 +861,8 @@ class MacScreen:
                 element = element if err == 0 else None
             else:
                 element = get(app, "AXFocusedUIElement")
-            return "\n".join(sorted({*found.split("\n"), *mac_pages_around(element, get)}))
+            inner = mac_pages_around(element, get)
+            return None if inner is None else "\n".join(sorted({*found.split("\n"), *inner}))
         except Exception:  # noqa: BLE001 - it can't be told: the person is asked
             log.debug("Reading a browser's address failed", exc_info=True)
             return None

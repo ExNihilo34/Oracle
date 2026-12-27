@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 MAX_ELEMENTS = 1_500
 MAX_SECONDS = 1.5
+MAX_DEPTH = 400
 # UI Automation's own numbers (UIAutomationClient.h): properties, control types, slots in the interfaces.
 _P_TYPE, _P_AUTOMATION_ID, _P_CLASS, _P_VALUE = 30003, 30011, 30012, 30045
 _P_NAME = 30005
@@ -213,11 +214,11 @@ def files_called(name: str, folders: Any) -> tuple[str, ...]:
 
 
 def _page(host: Any) -> str | None:
-    """The address of the page in this element (a Document says it as its value), None when it doesn't."""
-    if host.prop(_P_TYPE) != _DOCUMENT:
-        host = next((child for child in host.children() if child.prop(_P_TYPE) == _DOCUMENT), host)
-    value = host.prop(_P_VALUE)
-    return value.strip() or None if isinstance(value, str) else None
+    """The address of the page in this element (a Document says it as its value; a line for each when there are
+    several), None when one of them doesn't."""
+    hosts = [host] if host.prop(_P_TYPE) == _DOCUMENT else [c for c in host.children() if c.prop(_P_TYPE) == _DOCUMENT] or [host]
+    values = [h.prop(_P_VALUE) for h in hosts]
+    return "\n".join(v.strip() for v in values) if all(isinstance(v, str) and v.strip() for v in values) else None
 
 
 def find_address(window: Any, clock: Any = time.monotonic) -> str | None:
@@ -241,7 +242,7 @@ def find_address(window: Any, clock: Any = time.monotonic) -> str | None:
                     todo.extend((child, in_toolbar) for child in element.children())
                     continue
                 return None
-            pages.add(page)
+            pages.update(page.split("\n"))
             continue
         if kind in (_EDIT, _COMBO) and (in_toolbar or cls == _BAR_CLASS or element.prop(_P_AUTOMATION_ID) == _BAR_ID):
             value = element.prop(_P_VALUE)  # (it may be a field to search the page: it can only make it stricter)
@@ -252,12 +253,14 @@ def find_address(window: Any, clock: Any = time.monotonic) -> str | None:
 
 
 def pages_around(element: Any, parent: Any) -> set[str] | None:
-    """The addresses of the pages this element lies in: a frame of another site, too. None: the innermost one
-    doesn't tell its address."""
-    out = set()
-    for _ in range(100):
+    """The addresses of the pages this element lies in: a frame of another site, too. None: that can't be told
+    (no element, too deep, or the innermost page doesn't tell its address)."""
+    out: set[str] = set()
+    if element is None:
+        return None
+    for _ in range(MAX_DEPTH):
         if element is None:
-            break
+            return out
         if element.prop(_P_TYPE) == _DOCUMENT:
             value = element.prop(_P_VALUE)
             if isinstance(value, str) and value.strip():
@@ -265,7 +268,7 @@ def pages_around(element: Any, parent: Any) -> set[str] | None:
             elif not out:
                 return None
         element = parent(element)
-    return out
+    return None
 
 
 _automation: _Automation | None = None

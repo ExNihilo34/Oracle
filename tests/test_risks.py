@@ -1237,3 +1237,14 @@ def test_a_script_that_starts_a_listed_program_by_its_bare_name_asks(tmp_path, n
     file.write_bytes(text.encode("utf-16") if name == "wide.ps1" else text.encode())
     assert r.under_pointer(name, [str(file)], listed=("larkbot",)) == "listed"
     assert r.under_pointer(name, [str(file)]) == ""
+
+
+@pytest.mark.parametrize("first, second, text", [
+    ("a.bat", "b.bat", "call b.bat"), ("a.sh", "b.sh", "sh ./b.sh"), ("a.py", "b.py", "import b"),
+    ("a.py", "b.py", "import subprocess\nsubprocess.run(['python', 'b.py'])")])
+def test_a_script_that_starts_another_that_names_a_listed_program_asks(tmp_path, first, second, text):
+    (tmp_path / first).write_text(text)
+    (tmp_path / second).write_text("import os\nos.system('start larkbot')" if second.endswith("py") else "start larkbot")
+    assert r.under_pointer(first, [str(tmp_path / first)], listed=("larkbot",)) == "listed"
+    (tmp_path / second).write_text("print(1)" if second.endswith("py") else "echo hello")
+    assert r.under_pointer(first, [str(tmp_path / first)], listed=("larkbot",)) == ""
