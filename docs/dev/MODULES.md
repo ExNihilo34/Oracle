@@ -2006,6 +2006,11 @@ oldest turns when the text exceeds ~400k characters. Regenerate drops the last a
 and generates again. On startup, any message left `pending` from a crash is marked
 `error: "Interrupted"`.
 
+A long job (`RunPlan.total_seconds`) doesn't end that way: `loop._Run._after_cut` makes room, tells the model what was cut off,
+that it was not carried out and how long a call may be, and goes on. After `MAX_CUTS` such turns without new work in between
+the model writes one short answer. `_make_room(turn=True)` makes room before a turn, going by the length of the last ones:
+first it shortens older steps, then the model writes notes. The stand-in for this is `mock:coder` in `tools/mockllama.py`.
+
 **2.0: tools, projects, context budget** (additive; a `ChatManager` built without `tools=` writes
 replies exactly as before):
 ```python
