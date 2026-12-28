@@ -9,6 +9,9 @@ import importlib.util
 import inspect
 import json
 import logging
+import os
+import random
+import re
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -1166,6 +1169,203 @@ async def test_a_running_program_may_be_looked_at_again_and_again() -> None:
     script = Script(*[said(calls=[call("run_command", {"query": "p1"})]) for _ in range(6)], said("It is ready."))
     result, sink = await run(script, plan)
     assert len(tool.calls) == 6 and result["content"] == "It is ready." and set(sink.statuses()) == {"done"}
+
+
+# -- turns that the context cuts off: a model like the one of the trial of Dec 27, 2026 (Muse Glimmer 30B at 16K)
+
+
+class Coder:
+    """A model that writes files in commands: 3,600 to 4,300 tokens in a turn, at 10.8 tokens a second. Like
+    llama-server it stops at ``max_tokens`` in the middle of whatever it writes. ``heeds``: it writes smaller
+    parts when it is told to. ``size``: tokens of a turn (None: as above)."""
+
+    def __init__(self, clock: Clock, n_ctx: int = 16_384, *, seed: int = 1, heeds: bool = True, looks: bool = True,
+                 size: Callable[[int], int] | None = None, ends: Callable[[int], bool] = lambda turn: False,
+                 speed: float = 10.8) -> None:
+        self.speed = speed
+        self.clock, self.n_ctx, self.heeds, self.looks, self.ends = clock, n_ctx, heeds, looks, ends
+        self.random = random.Random(seed)
+        self.size = size or (lambda _turn: self.random.randint(3_600, 4_300))
+        self.turn = self.noted = self.cut = self.most = self.read = 0
+        self.requests: list[dict[str, Any]] = []
+        self.before = ""
+
+    @staticmethod
+    def tokens(value: Any) -> int:
+        return int(len(value if isinstance(value, str) else json.dumps(value)) / 3.7)
+
+    async def __call__(self, model_id: str, messages: list[dict], on_delta: Callable[[str, str], None],
+                       extra: dict | None = None) -> dict[str, Any]:
+        await asyncio.sleep(0)
+        extra = extra or {}
+        self.requests.append({"model": model_id, "messages": copy.deepcopy(messages), "extra": copy.deepcopy(extra)})
+        text = json.dumps(messages)
+        prompt = 2_500 + self.tokens(text)
+        self.most = max(self.most, prompt)
+        if prompt > self.n_ctx:
+            raise UserError(MSG_CONTEXT_FULL, 400)
+        same = len(os.path.commonprefix([text, self.before]))  # (what llama.cpp still has in its cache)
+        self.before = text
+        self.read += self.tokens(text[same:])
+        room = min(extra["max_tokens"], self.n_ctx - prompt)
+
+        def done(content: str, wrote: int, **more: Any) -> dict:
+            self.clock.now += wrote / self.speed + self.tokens(text[same:]) / 330
+            return said(content, prompt=prompt, completion=wrote, **more)
+
+        last = messages[-1]["content"]
+        if "about to be replaced by notes" in last:
+            self.noted += 1
+            on_delta("NOTES: world.py and items.py are written.", "")
+            return done("NOTES: world.py and items.py are written.", min(room, 600))
+        self.turn += 1
+        if extra["tool_choice"] == "none" or texts.TIME_OVER in text or self.ends(self.turn):
+            on_delta(f"Answer {self.turn}.", "")
+            return done(f"Answer {self.turn}.", 60)
+        said_so = re.findall(r"about ([0-9]+) characters", text)
+        told = said_so[-1:]
+        if self.looks and self.turn % 4 == 0 and texts.CUT_CALL[:60] not in last:
+            args, wrote = {"query": f"python3 -m unittest discover # {self.turn}"}, 184
+        else:
+            want = self.size(self.turn)
+            thinking = min(want // 4, extra.get("thinking_budget_tokens", 10 ** 6))
+            chars = int((want - thinking) * 3.7)
+            if told and self.heeds:
+                chars = min(chars, int(told[0]))
+            line = f"    room_{self.turn} = 1  # a line of the game\n"
+            args = {"query": f"cat > part_{self.turn}.py <<'PY'\n" + (line * (chars // len(line) + 1))[:chars]}
+            wrote = thinking + self.tokens(args)
+            on_delta("", ("Let me think. " * thinking)[:int(thinking * 3.7)])
+        if self.turn % 2:
+            on_delta("Now the next part.", "")
+        if wrote > room:
+            self.cut += 1
+            raw = json.dumps(args)[:max(0, int((room - (wrote - self.tokens(args))) * 3.7))]
+            return done("Now the next part." if self.turn % 2 else "", room, calls=[call("run_command", raw)], finish="length")
+        return done("Now the next part." if self.turn % 2 else "", wrote, calls=[call("run_command", args)])
+
+    def messages(self, index: int = -1) -> list[dict]:
+        return self.requests[index]["messages"]
+
+
+def _coding(n_ctx: int = 16_384, **fields: Any) -> tuple[Tool, RunPlan]:
+    """The plan such a chat really gets at this context size."""
+    share = texts.budgets(n_ctx, fixed=2_400, user=250, tools_on=True, plain=False, tool_cap=min(8_000, n_ctx // 5))
+    tool = Tool("run_command", lambda args, ctx: ToolResult(
+        "Ran 12 tests in 0.004s\n\nOK\n" * (30 if "unittest" in args["query"] else 1), summary="Exit code 0"), kind="code")
+    fields = {"max_seconds": 3_600.0, "total_seconds": 8 * 3_600.0, "step_max_tokens": 32_768, **fields}
+    return tool, make_plan(tool, max_rounds=24, shares=100_000, n_ctx=n_ctx, budget_ctx=share.budget_ctx, reserve=share.reserve,
+                           tool_tokens=share.tool_tokens, **fields)
+
+
+def _whole(tool: Tool) -> bool:
+    """No command that ran was a cut one."""
+    return all(c["query"].startswith(("cat >", "python3")) for c in tool.calls)
+
+
+@pytest.mark.parametrize("seed", range(6))
+async def test_a_model_that_writes_long_files_works_two_hours_with_a_small_context(seed: int) -> None:
+    clock = Clock()
+    coder = Coder(clock, seed=seed)
+    tool, plan = _coding(work_seconds=7_200.0, total_seconds=8_100.0)
+    result, sink = await run(coder, plan, clock=clock)
+    assert 7_200 - loop_mod.WORK_LEFT_MIN <= clock.now - 1_000.0 <= 8_100 and sink.notices == []
+    assert result["finishReason"] == "stop" and result["content"].endswith(f"Answer {coder.turn}.")
+    assert len(tool.calls) > 20 and _whole(tool) and coder.cut == 0 and coder.most <= 16_384
+    # (room is made by shortening first: notes take minutes to write, and lose more)
+    assert coder.noted <= 3
+
+
+@pytest.mark.parametrize("n_ctx", [12_288, 32_768])
+@pytest.mark.parametrize("size", [lambda n: 6_000, lambda n: [400, 5_500, 900, 7_500, 300][n % 5], lambda n: 20_000])
+async def test_turns_of_any_length_end_neither_the_work_nor_the_loop(n_ctx: int, size: Callable[[int], int]) -> None:
+    clock = Clock()
+    coder = Coder(clock, n_ctx, size=size)
+    tool, plan = _coding(n_ctx, work_seconds=7_200.0, total_seconds=8_100.0)
+    result, _ = await run(coder, plan, clock=clock)
+    assert 7_000 <= clock.now - 1_000.0 <= 8_100 + 120 and result["finishReason"] == "stop"
+    assert _whole(tool) and tool.calls and coder.most <= n_ctx
+
+
+async def test_a_call_the_context_cut_off_is_not_run_and_the_work_goes_on() -> None:
+    """What ended the real trial after 20 of 30 minutes: a sentence, then a file that didn't fit any more."""
+    clock = Clock()
+    tool, plan = _coding(work_seconds=1_800.0, total_seconds=2_700.0)
+    big = json.dumps({"query": "cat > main.py <<'PY'\n" + "x = 1\n" * 2_000})[:9_000]
+    script = Script(said(calls=[call("run_command", {"query": "ls"})], prompt=11_300, completion=184),
+                    said("Now the main program.", calls=[call("run_command", big)], finish="length", prompt=11_891, completion=4_347),
+                    said("NOTES: looked around.", completion=20),
+                    said(calls=[call("run_command", {"query": "cat > main.py small"})], prompt=6_000, completion=900),
+                    said("Done.", prompt=7_000, completion=10))
+    result, sink = await run(script, plan, clock=clock)
+    assert [c["query"] for c in tool.calls] == ["ls", "cat > main.py small"]
+    assert result["finishReason"] == "stop" and result["content"].startswith("Now the main program.") and sink.notices == []
+    told = script.messages(3)[-1]["content"]
+    assert "was NOT carried out: run_command" in told and "cat > main.py" in told and "are left" in told
+    most = int(re.search(r"about ([0-9]+) characters", told)[1])
+    assert 1_000 <= most <= 3 * script.extras()[3]["max_tokens"]
+
+
+async def test_text_or_thinking_that_was_cut_off_goes_on_too() -> None:
+    for cut, words in ((said("The game has a", finish="length", completion=4_000), "Your last turn was cut off"),
+                       (said(reasoning="Hm. " * 500, finish="length", completion=4_000), "You thought until")):
+        _, plan = _coding()
+        script = Script(said(calls=[call("run_command", {"query": "ls"})]), cut, said("Done."))
+        result, sink = await run(script, plan)
+        assert words in script.messages()[-1]["content"] and result["content"].endswith("Done.") and sink.notices == []
+
+
+async def test_a_plain_long_text_without_any_step_still_ends_as_cut_off() -> None:
+    _, plan = _coding()
+    script = Script(said("Once upon a time", finish="length", completion=8_000))
+    result, _ = await run(script, plan)
+    assert len(script.requests) == 1 and result["finishReason"] == "length"
+
+
+@pytest.mark.parametrize("looks", [False, True])
+async def test_a_file_that_never_fits_does_not_go_round_for_ever(looks: bool) -> None:
+    clock = Clock()
+    # (a fast model that doesn't heed what it is told; with ``looks`` something small works in between)
+    coder = Coder(clock, heeds=False, looks=looks, size=lambda _n: 30_000, speed=5_000.0)
+    tool, plan = _coding(work_seconds=7_200.0, total_seconds=8_100.0)
+    result, sink = await run(coder, plan, clock=clock)
+    assert coder.cut <= (2 * loop_mod.MAX_CUTS if looks else loop_mod.MAX_CUTS + 1) and coder.turn < 20
+    assert result["content"].endswith(f"Answer {coder.turn}.") and sink.notices == [texts.NOTICE_TROUBLE]
+    assert _whole(tool) and script_ends_without_tools(coder)
+
+
+def script_ends_without_tools(coder: Coder) -> bool:
+    return coder.requests[-1]["extra"]["tool_choice"] == "none"
+
+
+async def test_what_was_said_about_the_time_outlives_the_older_steps() -> None:
+    clock = Clock()
+    seen: list[str] = []
+
+    class Late(Coder):
+        async def __call__(self, model_id: str, messages: list[dict], on_delta: Any, extra: dict | None = None) -> dict:
+            seen.append(json.dumps(messages))
+            return await super().__call__(model_id, messages, on_delta, extra)
+
+    coder = Late(clock, 12_288, size=lambda _n: 4_800, looks=False)
+    _, plan = _coding(12_288, work_seconds=3_600.0, total_seconds=4_500.0)
+    result, sink = await run(coder, plan, clock=clock)
+    assert coder.noted > 2 and sink.notices == [] and result["finishReason"] == "stop"
+    assert any("Of the time the user gave you" in text for text in seen)
+    assert texts.TIME_OVER in seen[-1]
+
+
+async def test_the_model_writes_its_notes_although_its_last_call_filled_the_context() -> None:
+    clock = Clock()
+    tool, plan = _coding(work_seconds=1_800.0, total_seconds=2_700.0)
+    text = "y = 2\n" * 2_000
+    script = Script(*[said(calls=[call("run_command", {"query": f"cat > {n}.py {text}"})], prompt=p, completion=4_000)
+                      for n, p in enumerate((2_700, 6_900, 12_000))], said("NOTES: three files.", completion=20), said("Done."))
+    # (nothing that was written can be shortened enough: a result too long for that)
+    tool.results = [ToolResult("z" * 9_000)]
+    result, sink = await run(script, plan, clock=clock)
+    notes = [s["note"] for s in sink.steps.values() if s["tool"] == texts.NOTE_TOOL]
+    assert result["content"].endswith("Done.") and len(tool.calls) == 3 and all(notes)
 
 
 # ---------------------------------------------------------------------------

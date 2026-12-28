@@ -98,6 +98,9 @@ counts the tool results after it):
 * ``mock:toolempty ...``: the call, and after its result one completion with no text and no call
   (once per script text; the next try answers).
 * ``mock:toolthinkforever``: only thinking, until ``max_tokens`` (``finish_reason: "length"``).
+* ``mock:coder``: a model that builds a small Python game with ``run_command`` for as long as it is asked to: turns
+  of 3,600 to 4,300 tokens, files written with ``cat``, tests in between (see ``Coder``). ``mock:coder 60000``: files of
+  about that many characters.
 * ``mock:toolraw ...``: the call written as plain text in ``content``.
 * A ``tool_choice`` that names a function (or "required") always gets that call: with the
   script's arguments when the script names the same tool, else with the user's text in every
@@ -132,6 +135,7 @@ Test hooks (mock only):
   one after it until the model is loaded again; so it goes ``n`` times.
 * ``MOCKLLAMA_ENFORCE_CONTEXT=1``: a chat request whose prompt is larger than the model's context
   size is refused with llama.cpp's ``exceed_context_size_error``.
+* ``MOCKLLAMA_PRESET_CONTEXT=1``: a model has the context size its preset asks for, as in llama.cpp (else 32,768).
 * ``MockModel.template`` ("gemma", "qwen", "qwen-new", "plain", "qwen-levels" or a whole template
   text), ``MockModel.thinking`` ("none", "budget", "levels") and
   ``MockModel.special_tokens`` (more control strings for ``/tokenize``) can be set by a test.
@@ -147,6 +151,7 @@ import copy
 import json
 import math
 import os
+import random
 import re
 import secrets
 import signal
@@ -554,6 +559,8 @@ class MockRouter:
             "count_calls", "wakes", "prefills", "budget_cuts", "council_turns", "compute_errors")}
         self.last_request: dict[str, Any] | None = None  # the body of the newest chat request
         self.no_count = False  # POST /mock/no-count: the input_tokens route answers 404
+        self.preset_context = _truthy(os.environ.get("MOCKLLAMA_PRESET_CONTEXT", ""))
+        self.coders: dict[str, Coder] = {}  # by the text that asked for one
         self.enforce_context = os.environ.get("MOCKLLAMA_ENFORCE_CONTEXT", "").strip().lower() in ("1", "true", "yes")
         self._empty_done: set[str] = set()  # "mock:toolempty" scripts that had their empty completion
         self.tasks: set[asyncio.Task] = set()
@@ -563,6 +570,10 @@ class MockRouter:
         self._apply_presets(self._read_presets(), startup=self._cache_models())
 
     # -- helpers ------------------------------------------------------------
+
+    def context_of(self, m: MockModel) -> int:
+        size = (m.options.get("ctx-size") or m.options.get("c") or "") if self.preset_context else ""
+        return int(size) if size.isdigit() and int(size) > 0 else m.context_length
 
     def d(self, seconds: float) -> float:
         """A delay scaled by the speed factor."""
@@ -1108,7 +1119,7 @@ class MockRouter:
         tools = m.tools
         levels = m.thinking_profile == "levels"
         return web.json_response({
-            "default_generation_settings": {"n_ctx": m.context_length, "params": {"temperature": 0.8}},
+            "default_generation_settings": {"n_ctx": self.context_of(m), "params": {"temperature": 0.8}},
             "total_slots": 1, "model_alias": m.id, "model_path": m.path or m.id,
             "modalities": {"vision": m.vision, "video": False, "audio": False},
             "chat_template": m.template_text(),
@@ -1196,9 +1207,9 @@ class MockRouter:
         self.last_request = copy.deepcopy(body)
         check_chat_request(body, m, has_image)
         prompt_n = prompt_tokens(body, m)
-        if self.enforce_context and prompt_n > m.context_length > 0:
+        if self.enforce_context and prompt_n > self.context_of(m) > 0:
             raise ApiError(400, f"request ({prompt_n} tokens) exceeds the available context size "
-                                f"({m.context_length} tokens), try increasing it", "exceed_context_size_error")
+                                f"({self.context_of(m)} tokens), try increasing it", "exceed_context_size_error")
         await self.ensure_loaded(m)
         if m.out_of_memory and not m.broken:
             m.out_of_memory, m.broken = m.out_of_memory - 1, True
@@ -1215,6 +1226,9 @@ class MockRouter:
         """What the model "writes" for this request."""
         messages = body["messages"]
         tools = body.get("tools") if isinstance(body.get("tools"), list) else []
+        found = next((t for t in (_content_text(x.get("content")) for x in messages if x.get("role") == "user") if "mock:coder" in t), "")
+        if found and tools:
+            return self.coders.setdefault(found, Coder(found)).reply(messages, body)
         decided = thinking_decision(m, body)  # True / False, or None: the prompt decides
         thinking = decided is not False
         if tools:
@@ -1610,6 +1624,7 @@ class Reply:
     cut: int = 0  # end with "length" this many pieces before the end of the last call's arguments
     error: str = ""  # an error event takes the place of the end
     endless: bool = False  # ends only at max_tokens
+    small: bool = False  # the arguments in pieces of the size of real tokens
 
     def events(self) -> list[tuple[str, Any]]:
         """The pieces of the stream: ("reasoning_content" | "content", text) and
@@ -1618,7 +1633,7 @@ class Reply:
         out += [("content", t) for t in _tokens(self.content)]
         for index, call in enumerate(self.calls):
             call_id = "call_" + secrets.token_hex(6)
-            pieces = re.findall(r".{1,12}", call["arguments"], re.DOTALL) or [""]
+            pieces = re.findall(r".{1,4}" if self.small else r".{1,12}", call["arguments"], re.DOTALL) or [""]
             name = call["name"]
             if call.get("growing") and len(name) > 1:
                 # llama.cpp sends the name again, in full, whenever its parser has read more of it.
@@ -1633,6 +1648,62 @@ class Reply:
         if self.cut:
             out = out[:max(1, len(out) - self.cut)]
         return out
+
+
+class Coder:
+    """What a 30B model did in the trial of Dec 27, 2026: it thinks, then writes a whole file in one command. It
+    heeds a length it is told, and goes on where it was after its older steps were replaced by notes."""
+
+    def __init__(self, asked: str = "") -> None:
+        size = re.search(r"mock:coder (\d+)", asked)
+        self.sizes = (int(size[1]), int(size[1])) if size else (9_500, 11_800)
+        self.turn = self.made = 0
+        self.random = random.Random(7)
+        self.parts: list[tuple[str, str]] = []  # what is still to write: a command's head, the text
+
+    def _next(self) -> tuple[str, str]:
+        self.made += 1
+        n, size, body = self.made, self.random.randint(*self.sizes), []
+        while len("".join(body)) < size:
+            i = len(body)
+            body.append(f"def room_{n}_{i}(bag):\n    \"\"\"Room {i} of part {n}: a door, a key and a lamp.\"\"\"\n    return sorted([*bag, 'key {i}'])\n\n\n")
+        test = (f"import unittest\n\nimport part_{n}\n\n\nclass Part{n}(unittest.TestCase):\n    def test_all(self):\n"
+                f"        self.assertEqual(part_{n}.room_{n}_{len(body) - 1}([]), ['key {len(body) - 1}'])\n")
+        self.parts.append((f"cat > test_part_{n}.py", test))
+        # (now and then it deletes the file first, as the real model did)
+        return ("rm -f part_{0}.py && cat > part_{0}.py" if n % 3 == 0 else "cat > part_{0}.py").format(n), "".join(body)
+
+    def reply(self, messages: list[Any], body: dict[str, Any]) -> Reply:
+        last = _content_text(messages[-1].get("content"))
+        if "about to be replaced by notes" in last:
+            return Reply(content=f"NOTES: a text adventure in this folder. part_1.py to part_{self.made}.py are written, each with a test.")
+        if body.get("tool_choice") == "none" or "Start nothing new. Answer now" in last or "The time the user asked you to work is over" in last:
+            return Reply(content=f"The game has {self.made} parts, and every part has a test.")
+        self.turn += 1
+        if self.turn % 7 == 0:  # (it thinks that it is done)
+            return Reply(content="The game is finished.")
+        if self.turn == 1 or self.turn % 4 == 0:
+            command, small = f"ls -la | tail -n 5; python3 -m unittest discover 2>&1 | tail -n 4; echo look {self.turn}", True
+        else:
+            head, text = self.parts.pop(0) if self.parts else self._next()
+            said = re.findall(r"about ([0-9]+) characters", " ".join(_content_text(m.get("content")) for m in messages))
+            most = max(500, int(said[-1]) - 200) if said else len(text)
+            at = text.rfind("\n", 0, most) + 1 if len(text) > most else len(text)
+            self.waiting = (head, text)
+            if text[at:]:
+                self.parts.insert(0, (head.split(" && ")[-1].replace("cat > ", "cat >> "), text[at:]))
+            command, small = f"{head} <<'PY'\n{text[:at]}PY", len(text) < 1_000
+        limit = _max_tokens(body)
+        thinking = "What the next part of the game needs is this. " * (4 if small else 110)
+        budget = thinking_budget(body)
+        if budget is not None:
+            thinking = "".join(_tokens(thinking)[:budget])
+        named = re.search(r'"folder": "([^"]+)"', _content_text(messages[0].get("content")))  # (what Oracle says about shared folders)
+        call = {"name": "run_command", "arguments": _dumps({**({"folder": named[1]} if named else {}), "command": command})}
+        reply = Reply(reasoning=thinking, content="Now the next part." if self.turn % 2 else "", calls=[call], small=True)
+        if not small and limit is not None and len(reply.events()) > limit:  # (cut off: the same again, in parts)
+            self.parts = [self.waiting, *[p for p in self.parts if p[0].split()[-1] != self.waiting[0].split()[-1]]]
+        return reply
 
 
 def _assemble_calls(deltas: list[dict[str, Any]]) -> list[dict[str, Any]]:

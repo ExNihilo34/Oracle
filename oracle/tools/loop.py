@@ -84,6 +84,11 @@ NOTES_TOKENS = (300, 1_500)  # the least and the most room for the notes that ta
 NOTES_MARGIN = 400  # tokens the question for them and the template add
 NOTES_LAST = 12  # the last steps that Oracle itself names beside them ...
 NOTES_REFUSED = 10  # ... and what the person said no to
+CUT_SHOWN = 300  # characters of a call that was cut off which the model is told
+MAX_CUTS = 3  # turns in a row that the context cut off are sent back to work; so many new steps forgive one:
+CUT_FORGIVEN = 4
+TURN_MARGIN = 1.25  # room for the next turn: the longest of the last turns, and a little more ...
+CUT_MARGIN = 1.5  # ... and after a turn that was cut off, which would have been longer
 IDLE_ENDS = 2  # with an asked-for time: how often in a row a turn without a step is sent back to work
 LIMIT_SPARE = (0.2, 300.0)  # of a time that is a limit: the share, and the most seconds, kept for the answer
 MIN_GRACE = 120.0  # "until 6 PM", and the answer to a question came later: time to finish
@@ -356,6 +361,10 @@ class _Run:
         self.noted_at = -1  # the step they were taken after
         self.recovered = False  # a stumble was answered with fresh notes, and nothing new has worked since
         self.fresh = False  # do that before the next turn
+        self.long_turn = 0  # tokens of the longest of the last turns: the next one may need as much
+        self.told_chars = 0  # how long a call may be, as the model was told after one was cut off
+        self.cuts = 0  # turns that the context cut off, less those that new work made up for
+        self.since_cut = 0  # new steps that worked, towards the next one forgiven
         self.idle_ends = 0  # turns in a row without a step that were sent back to work
         self.wrapped = False  # the model was told that the asked-for time is over
         self.time_step: dict | None = None  # the step that says how long Oracle works
@@ -386,7 +395,7 @@ class _Run:
             if self.fresh:
                 self.fresh = False
                 await self._recover(texts.NOTES_CIRCLES)
-            await self._make_room()
+            await self._make_room(turn=True)
             if self.plan.compact:
                 self._compact()
             self._check_room()
@@ -444,6 +453,14 @@ class _Run:
                     return self._result("stop")
                 self._chase(following)
                 continue
+            if finish == "length" and self._unfinished(cut):
+                if await self._after_cut(calls[0] if calls else None):
+                    continue
+                if cut or not wrote:  # (a text without a call ends below, shown as cut off)
+                    self.problem = "cut-in-call" if cut else self.problem
+                    if self._stumbled(futile=True):
+                        return self._result(finish)
+                    continue
             if not wrote and (not calls or cut):
                 # Nothing a reader can use: no text and no call (reported for small models right
                 # after a tool result), only thinking, only call markup that was held back, or
@@ -513,16 +530,16 @@ class _Run:
         self.used_tokens = self.new_done = 0
         return True
 
-    def _shorten_results(self) -> None:
+    def _shorten_results(self, keep: int = KEEP_RESULTS) -> None:
         """Keep the beginning and the end of the older tool results, and drop the thinking of their
-        steps: the newest KEEP_RESULTS stay as they are."""
+        steps: the newest ``keep`` stay as they are."""
         results = [i for i, m in enumerate(self.run) if m.get("role") == "tool" and isinstance(m.get("content"), str)]
-        old = results[:-KEEP_RESULTS]
+        old = results[:max(0, len(results) - keep)]
         for index in old:
             short = texts.shortened(self.run[index]["content"])
             if short:
                 self._replace(index, {**self.run[index], "content": short})
-        for index in range(old[-1] if old else 0):
+        for index in range(old[-1] if old else 0):  # (the calls stand before their results)
             message = self.run[index]
             if message.get("role") == "assistant" and "reasoning_content" in message:
                 self._replace(index, {k: v for k, v in message.items() if k != "reasoning_content"})
@@ -541,19 +558,83 @@ class _Run:
         """The least that must be free for the next steps."""
         return max(2 * texts.TOOL_RUN_MIN_TOKENS, self.plan.tool_tokens // 3)
 
-    async def _make_room(self, carry: int = 0) -> None:
+    def _turn_room(self) -> int:
+        """What the next turn needs to be written in full, going by the last ones. At most half of what the
+        context holds beside the conversation: more can't be had."""
+        if not self.long_turn:
+            return 0
+        space = self.plan.n_ctx - int(self.history_estimate * self.scale)
+        return min(int(self.long_turn * TURN_MARGIN) + STEP_HEADROOM, max(0, space // 2))
+
+    async def _make_room(self, carry: int = 0, *, turn: bool = False) -> None:
         """The context is nearly full: shorten the older results, and when that doesn't bring much, let
-        notes take the place of the older steps. ``carry``: tokens of a call that isn't in the run yet."""
+        notes take the place of the older steps. ``carry``: tokens of a call that isn't in the run yet.
+        ``turn``: the model is about to write, which takes room too."""
         if not self.long or self.choice != "auto" or self.chasing is not None or not self.run:
             return
-        wanted = self._room_wanted()
-        if self._free() >= wanted:
+        wanted, turn_room = self._room_wanted(), self._turn_room() if turn else 0
+
+        def enough(times: int) -> bool:
+            return self._free() >= times * wanted and self.plan.n_ctx - self._prompt() >= turn_room
+
+        if enough(1):
             return
-        self._shorten_results()
         # (Twice as much, or it would shorten something before every step, and the model would have to read
         # the whole request again each time.)
-        if self._free() < 2 * wanted:
-            await self._take_notes(carry=carry)
+        before = self._prompt()
+        for keep in (KEEP_RESULTS, 1, 0) if carry else (KEEP_RESULTS, 1):  # (with one under way, that is the newest)
+            self._shorten_results(keep)
+            if enough(2):
+                log.info("A long reply made room: about %d tokens instead of %d (older steps shortened)", self._prompt(), before)
+                return
+        if await self._take_notes(carry=carry):
+            log.info("A long reply made room: about %d tokens instead of %d (with notes)", self._prompt(), before)
+
+    # -- a turn that the context cut off ---------------------------------------------------
+
+    def _unfinished(self, cut: bool) -> bool:
+        """A turn ended because there was no room for more. True: it isn't the reply's end, because the
+        reply is at work (a plain long text without any step ends as it always did)."""
+        return self.long and self.choice == "auto" and self.chasing is None \
+            and (cut or bool(self.run) or self._work_left() >= WORK_LEFT_MIN)
+
+    async def _after_cut(self, call: dict | None) -> bool:
+        """Make room and send the model back to work. The call that was cut off is not carried out.
+        False: this happened too often without new work in between, so the same would happen again."""
+        self.cuts += 1
+        self.since_cut = 0
+        wrote = self.turn_tokens or texts.est_tokens(self.turn_content + self.turn_reasoning + str((call or {}).get("arguments") or ""))
+        self.long_turn = max(self.long_turn, int(wrote * CUT_MARGIN))
+        log.info("A turn of a long reply was cut off after %d tokens (%d in a row)", wrote, self.cuts)
+        if self.cuts > MAX_CUTS:
+            return False
+        await self._make_room(turn=True)
+        # A length that fits at any later turn too (_turn_room), not only now: half of that room for thinking, about
+        # three characters a token. After another cut it is less.
+        space = self.plan.n_ctx - int(self.history_estimate * self.scale)
+        room = min(self.plan.step_max_tokens or STEP_MAX_TOKENS, space // 2, self.plan.n_ctx - self._prompt() - STEP_HEADROOM)
+        chars = min(room // 2 * 3, self.told_chars * 2 // 3 if self.told_chars else room * 3)
+        self.told_chars = chars = max(1_000, chars // 500 * 500)
+        self.long_turn = min(self.long_turn, chars // 3 * 2)  # (what it writes when it heeds that)
+        if call is not None:
+            name = str(call.get("name") or "")
+            began = " ".join(str(call.get("arguments") or "")[:CUT_SHOWN].split())
+            words = texts.CUT_CALL.format(name=name if texts.TOOL_NAME_RE.fullmatch(name) else texts.UNKNOWN_TOOL_NAME,
+                                          began=await self._verify(defang(began)), chars=chars)
+            self.log.append((texts.CUT_LINE.format(began=began[:100]), False))
+        else:
+            words = (texts.CUT_TEXT if self.turn_content.strip() else texts.CUT_THINKING).format(chars=chars)
+        self._send_back(" ".join([words, *self._reminders()[1:]]))
+        return True
+
+    def _reminders(self) -> list[str]:
+        """What was told to the model before and must not be lost with the older steps: first the length of a
+        call ("": nothing was said), then the time."""
+        size = texts.CALL_SIZE.format(chars=self.told_chars) if self.told_chars else ""
+        if self.wrapped:
+            return [size, texts.TIME_NEARLY_OVER if self.plan.work_limit else texts.TIME_OVER]
+        left = self._work_left()
+        return [size, texts.TIME_LEFT.format(left=span_text(left))] if left >= WORK_LEFT_MIN else [size]
 
     async def _recover(self, why: str = "", *, full: bool = False) -> bool:
         """The model stumbled or went in circles in a long job: go on with fresh notes instead of ending
@@ -589,12 +670,14 @@ class _Run:
         self.sink.step(dict(step))
         space = max(0, self.plan.n_ctx - self.plan.reserve - int(self.history_estimate * self.scale))
         most = max(NOTES_TOKENS[0], min(NOTES_TOKENS[1], space // 4))
-        written = await self._ask_for_notes(most) if ask else ""
+        written = await self._ask_for_notes(most, carry) if ask else ""
         self.notes = written or self.notes
-        # The newest steps stay as they are, as far as they fit in a third of the space.
+        # The newest steps stay as they are, as far as they fit in a third of the space and leave room for a turn.
+        fits = min(space // 3, self.plan.n_ctx - int(self.history_estimate * self.scale) - most - 2 * NOTES_MARGIN - carry
+                   - max(self._turn_room(), self.plan.reserve + self._room_wanted()))
         start = len(self.run)
         for index in reversed(calls[-KEEP_RESULTS:]):
-            if texts.est_messages_tokens(self.run[index:]) * self.scale > space // 3:
+            if texts.est_messages_tokens(self.run[index:]) * self.scale > fits:
                 break
             start = index
         lines = [line for line, _ in self.log]
@@ -603,7 +686,8 @@ class _Run:
         if refused:
             facts.append(texts.NOTES_REFUSED.format(lines="\n".join(f"- {line}" for line in refused)))
         notes = await self._verify(defang(self.notes or texts.NOTES_NONE))
-        told = await self._verify(defang("\n".join([texts.NOTES_GO_ON, *([why] if why else []), *facts])))
+        told = await self._verify(defang("\n".join([texts.NOTES_GO_ON, *([why] if why else []), *facts,
+                                                     *filter(None, self._reminders())])))
         self.run = [{"role": "assistant", "content": notes}, {"role": "user", "content": told}, *self.run[start:]]
         self.shots = []
         self.real_prompt = int((self.history_estimate + texts.est_messages_tokens(self.run)) * self.scale)
@@ -614,9 +698,9 @@ class _Run:
         self.sink.step(dict(step))
         return True
 
-    async def _ask_for_notes(self, most: int) -> str:
-        """The model's own notes ("": it wrote none)."""
-        if self._prompt() + most + NOTES_MARGIN > self.plan.n_ctx:
+    async def _ask_for_notes(self, most: int, carry: int = 0) -> str:
+        """The model's own notes ("": it wrote none). ``carry``: see ``_make_room``; the question goes without it."""
+        if self._prompt() - carry + most + NOTES_MARGIN > self.plan.n_ctx:
             return ""
         question = {"role": "user", "content": texts.NOTES_ASK.format(words=most // 2)}
         choice, quiet = self.choice, self.no_think
@@ -678,7 +762,8 @@ class _Run:
 
     def _send_back(self, words: str) -> None:
         """The model's turn without a call goes into the run, and ``words`` after it."""
-        added = [{"role": "assistant", "content": self.turn_content}, {"role": "user", "content": words}]
+        added = [{"role": "assistant", "content": self.turn_content.strip() and self.turn_content or texts.NO_TEXT},
+                 {"role": "user", "content": words}]
         self.run += added
         self.pending += texts.est_messages_tokens(added)
         self.turn_tokens = None
@@ -804,6 +889,9 @@ class _Run:
             if budget is not None:
                 cap = max(cap, budget + ANSWER_ROOM)
             max_tokens = min(cap, free)
+            if self.long and thinks and self.choice == "auto" and free < min(cap, 2 * STEP_MAX_TOKENS) and (budget is None or budget > free // 2):
+                budget = max(MIN_MAX_TOKENS, free // 2)  # (or the thinking leaves no room for the call)
+                _set_budget(extra, budget)
             in_time = self._time_think() if thinks else None
             if in_time is not None and in_time + ANSWER_ROOM < max_tokens and (budget is None or in_time < budget):
                 _set_budget(extra, in_time)  # (a slow model: thinking that fits in the time left)
@@ -941,6 +1029,7 @@ class _Run:
         else:
             self.real_prompt = None
         self.turn_tokens = completion
+        self.long_turn = max(completion or 0, int(self.long_turn * 0.9))
         if completion is not None and completion >= 0:
             self.completion_tokens += completion
             self.have_completion = True
@@ -1069,6 +1158,9 @@ class _Run:
                 if self.long:  # (it gets somewhere: more time, and earlier trouble is forgotten)
                     self.failures = self.insisted = self.idle_ends = 0
                     self.recovered = False
+                    self.since_cut += 1
+                    if self.cuts and self.since_cut >= CUT_FORGIVEN:
+                        self.cuts, self.since_cut = self.cuts - 1, 0
                     self.timer.more(self.plan.max_seconds)
         if self.chasing is not None:
             self.chased += 1

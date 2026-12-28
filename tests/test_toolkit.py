@@ -1085,3 +1085,11 @@ async def test_a_project_chat_gets_the_promise_and_the_check_of_its_threads() ->
     kit.threads = _Threads()
     plan = await kit.plan(_chat(web=False), from_pc=True, model_id=MODEL)
     assert plan.promises == [] and plan.check("Hello.", []) == []
+
+
+def test_the_model_is_told_how_a_command_gets_into_a_shared_folder() -> None:
+    folders = [{"name": "Notes", "access": "read"}, {"name": "Far", "access": "edit", "remote": "x"}, {"name": "program", "access": "edit"}]
+    line = '"folder": "program"'
+    assert line in texts.tools_section(today=TODAY, web=False, screen=False, folders=folders, own=["run_command"])
+    assert line not in texts.tools_section(today=TODAY, web=False, screen=False, folders=folders, own=["run_python"])
+    assert '"folder": "' not in texts.tools_section(today=TODAY, web=False, screen=False, folders=folders[:2], own=["run_command"])
