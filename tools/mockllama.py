@@ -1688,8 +1688,8 @@ class Coder:
         if over and self.deaf:
             look = {"command": f"cat part_{self.turn % 5 + 1}.py  # {self.turn}"}
             return Reply(content="Let me read everything first", calls=[{"name": "run_command", "arguments": _dumps(look)}])
-        if self.turn % 7 == 0 and not over:  # (it thinks that it is done)
-            return Reply(content="The game is finished.")
+        if self.turn % 7 == 0 and not over and not self.deaf:  # (it thinks that it is done)
+            return Reply(content="The game is finished. Every part is in this folder, and the last test run was fine.")
         if self.turn == 1 or self.turn % 4 == 0:
             command, small = f"ls -la | tail -n 5; python3 -m unittest discover 2>&1 | tail -n 4; echo look {self.turn}", True
         else:
