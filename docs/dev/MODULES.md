@@ -2010,6 +2010,9 @@ A long job (`RunPlan.total_seconds`) doesn't end that way: `loop._Run._after_cut
 that it was not carried out and how long a call may be, and goes on. After `MAX_CUTS` such turns without new work in between
 the model writes one short answer. `_make_room(turn=True)` makes room before a turn, going by the length of the last ones:
 first it shortens older steps, then the model writes notes. The stand-in for this is `mock:coder` in `tools/mockllama.py`.
+Shortened steps and notes keep the names that programs define (`prompt.outline`), taken from the files, so the model needn't guess
+them. A model that reads the same files again and again without a change is told so (`_going_round`). Shortly before the end of the
+whole time it gets no more tools and writes closing words (`_closing`), also when the time runs out in the middle of a step.
 
 **2.0: tools, projects, context budget** (additive; a `ChatManager` built without `tools=` writes
 replies exactly as before):

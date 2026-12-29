@@ -100,7 +100,8 @@ counts the tool results after it):
 * ``mock:toolthinkforever``: only thinking, until ``max_tokens`` (``finish_reason: "length"``).
 * ``mock:coder``: a model that builds a small Python game with ``run_command`` for as long as it is asked to: turns
   of 3,600 to 4,300 tokens, files written with ``cat``, tests in between (see ``Coder``). ``mock:coder 60000``: files of
-  about that many characters.
+  about that many characters. It tests what it wrote only some parts later, by names it still sees in the request (else it
+  makes some up, and the test fails). ``mock:coder deaf``: when its time is over it goes on reading files.
 * ``mock:toolraw ...``: the call written as plain text in ``content``.
 * A ``tool_choice`` that names a function (or "required") always gets that call: with the
   script's arguments when the script names the same tool, else with the user's text in every
@@ -1656,6 +1657,8 @@ class Coder:
 
     def __init__(self, asked: str = "") -> None:
         size = re.search(r"mock:coder (\d+)", asked)
+        self.deaf = "mock:coder deaf" in asked
+        self.later: list[tuple[int, int]] = []  # parts whose tests are still to write: number, functions
         self.sizes = (int(size[1]), int(size[1])) if size else (9_500, 11_800)
         self.turn = self.made = 0
         self.random = random.Random(7)
@@ -1665,11 +1668,12 @@ class Coder:
         self.made += 1
         n, size, body = self.made, self.random.randint(*self.sizes), []
         while len("".join(body)) < size:
-            i = len(body)
-            body.append(f"def room_{n}_{i}(bag):\n    \"\"\"Room {i} of part {n}: a door, a key and a lamp.\"\"\"\n    return sorted([*bag, 'key {i}'])\n\n\n")
-        test = (f"import unittest\n\nimport part_{n}\n\n\nclass Part{n}(unittest.TestCase):\n    def test_all(self):\n"
-                f"        self.assertEqual(part_{n}.room_{n}_{len(body) - 1}([]), ['key {len(body) - 1}'])\n")
-        self.parts.append((f"cat > test_part_{n}.py", test))
+            i, told = len(body), "    # What the player sees, hears and may take along here.\n" * 7
+            body.append(f"def room_{n}_{i}(bag):\n    \"\"\"Room {i} of part {n}: a door, a key and a lamp.\"\"\"\n{told}    return sorted([*bag, 'key {i}'])\n\n\n")
+        self.later.append((n, len(body) - 1))
+        if len(self.later) >= 4:
+            for part, _ in self.later:
+                self.parts.append((f"cat > test_part_{part}.py", ""))
         # (now and then it deletes the file first, as the real model did)
         return ("rm -f part_{0}.py && cat > part_{0}.py" if n % 3 == 0 else "cat > part_{0}.py").format(n), "".join(body)
 
@@ -1677,15 +1681,24 @@ class Coder:
         last = _content_text(messages[-1].get("content"))
         if "about to be replaced by notes" in last:
             return Reply(content=f"NOTES: a text adventure in this folder. part_1.py to part_{self.made}.py are written, each with a test.")
-        if body.get("tool_choice") == "none" or "Start nothing new. Answer now" in last or "The time the user asked you to work is over" in last:
-            return Reply(content=f"The game has {self.made} parts, and every part has a test.")
+        over = "The time the user asked you to work is over" in _dumps(messages)
+        if body.get("tool_choice") == "none" or "Start nothing new. Answer now" in last or over and not self.deaf and not self.parts:
+            return Reply(content=f"The game has {self.made} parts. {self.made - len(self.later)} of them have a test, and the last run was fine.")
         self.turn += 1
-        if self.turn % 7 == 0:  # (it thinks that it is done)
+        if over and self.deaf:
+            look = {"command": f"cat part_{self.turn % 5 + 1}.py  # {self.turn}"}
+            return Reply(content="Let me read everything first", calls=[{"name": "run_command", "arguments": _dumps(look)}])
+        if self.turn % 7 == 0 and not over:  # (it thinks that it is done)
             return Reply(content="The game is finished.")
         if self.turn == 1 or self.turn % 4 == 0:
             command, small = f"ls -la | tail -n 5; python3 -m unittest discover 2>&1 | tail -n 4; echo look {self.turn}", True
         else:
             head, text = self.parts.pop(0) if self.parts else self._next()
+            if "test_part_" in head and not text:
+                n, i = self.later.pop(0)
+                name = f"room_{n}_{i}" if f"def room_{n}_{i}(" in _dumps(messages) else f"chamber_{n}_{i}"
+                text = (f"import unittest\n\nimport part_{n}\n\n\nclass Part{n}(unittest.TestCase):\n    def test_all(self):\n"
+                        f"        self.assertEqual(part_{n}.{name}([]), ['key {i}'])\n")
             said = re.findall(r"about ([0-9]+) characters", " ".join(_content_text(m.get("content")) for m in messages))
             most = max(500, int(said[-1]) - 200) if said else len(text)
             at = text.rfind("\n", 0, most) + 1 if len(text) > most else len(text)

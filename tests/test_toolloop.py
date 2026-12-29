@@ -1368,6 +1368,151 @@ async def test_the_model_writes_its_notes_although_its_last_call_filled_the_cont
     assert result["content"].endswith("Done.") and len(tool.calls) == 3 and all(notes)
 
 
+# -- what a real model got wrong at 16K in the trial of Dec 29, 2026
+
+
+def _module(n: int) -> str:
+    """A module of about 4,000 characters whose names nobody could guess."""
+    body = "".join(f"    def step_{n}_{i}(self, item_{i}: str, *, lamp_{i}: bool = False) -> bool:\n"
+                   + f"        self.log.append(item_{i})  # a line of the game\n" * 8 + "        return True\n\n" for i in range(7))
+    return f"class Part{n}:\n    place_{n}: str = \"cellar\"\n\n{body}def build_{n}(seed_{n}: int = 7) -> Part{n}:\n    return Part{n}()\n"
+
+
+class Files:
+    """Tools like those for a shared folder: the texts are kept, so that they can be read again."""
+
+    def __init__(self) -> None:
+        self.texts: dict[str, str] = {}
+        self.write = Tool("write_file", self._write, kind="folder")
+        self.open = Tool("open_file", self._open, kind="folder")
+        self.shell = Tool("run_command", lambda args, ctx: ToolResult("Ran 45 tests\nFAILED", summary="Exit code 1"), kind="code")
+
+    def _write(self, args: dict, _ctx: ToolContext) -> ToolResult:
+        self.texts[args["path"]] = args["content"]
+        return ToolResult("Done.", step={"detail": args["path"], "change": f"c{len(self.write.calls)}"})
+
+    def _open(self, args: dict, _ctx: ToolContext) -> ToolResult:
+        return ToolResult(self.texts[args["path"]], step={"detail": args["path"]})
+
+    def plan(self, **fields: Any) -> RunPlan:
+        share = texts.budgets(16_384, fixed=3_400, user=250, tools_on=True, plain=False)
+        fields = {"max_seconds": 3_600.0, "total_seconds": 2_700.0, "work_seconds": 1_800.0, "step_max_tokens": 32_768, **fields}
+        return make_plan(self.write, self.open, self.shell, max_rounds=24, shares=100_000, n_ctx=16_384, budget_ctx=share.budget_ctx,
+                         reserve=share.reserve, tool_tokens=share.tool_tokens, **fields)
+
+
+class Scripted(Coder):
+    """The figures of ``Coder`` with calls from a list, each (tool, arguments); then it answers."""
+
+    def __init__(self, clock: Clock, calls: Sequence[tuple[str, dict]], **more: Any) -> None:
+        super().__init__(clock, **more)
+        self.calls = list(calls)
+        self.fixed = 3_400
+
+    async def __call__(self, model_id: str, messages: list[dict], on_delta: Callable[[str, str], None],
+                       extra: dict | None = None) -> dict[str, Any]:
+        await asyncio.sleep(0)
+        self.requests.append({"model": model_id, "messages": copy.deepcopy(messages), "extra": copy.deepcopy(extra or {})})
+        prompt = self.fixed + self.tokens(messages)
+        assert prompt <= self.n_ctx
+        if "about to be replaced by notes" in messages[-1]["content"]:
+            self.noted += 1
+            self.clock.now += 140
+            on_delta("NOTES: the modules are written.", "")
+            return said("NOTES: the modules are written.", prompt=prompt, completion=1_500)
+        if extra["tool_choice"] == "none" or not self.calls:
+            self.clock.now += 20
+            on_delta("Closing words.", "")
+            return said("Closing words.", prompt=prompt, completion=200)
+        name, args = self.calls.pop(0)
+        wrote = self.tokens(args) + 60
+        self.clock.now += wrote / self.speed
+        on_delta("Next.", "")
+        return said("Next.", calls=[call(name, args)], prompt=prompt, completion=wrote)
+
+
+async def test_the_names_of_written_files_stay_exact_when_older_steps_go() -> None:
+    """The real model wrote tests for Player(current_room_id=...) after its Player(location=...) was shortened away."""
+    clock, files = Clock(), Files()
+    coder = Scripted(clock, [("write_file", {"path": f"program/part_{n}.py", "content": _module(n)}) for n in range(9)], speed=60.0)
+    result, sink = await run(coder, files.plan(work_seconds=0.0), clock=clock)
+    assert len(files.texts) == 9 and sink.notices == []
+    seen = json.dumps(coder.messages())
+    assert _module(0) not in seen and texts.CALL_SHORTENED in seen or coder.noted
+    for n in range(9):
+        assert f"def build_{n}(seed_{n}: int = 7)" in seen and f"def step_{n}_3(self, item_3: str, *, lamp_3: bool = False)" in seen
+
+
+async def test_notes_carry_the_names_and_a_changed_name_replaces_the_old_one() -> None:
+    clock, files = Clock(), Files()
+    files.edit = Tool("edit_file", lambda args, ctx: ToolResult("Done.", step={"detail": args["path"], "change": "e"}), kind="folder")
+    plan = files.plan(work_seconds=0.0)
+    plan.tools.append(files.edit)
+    calls = [("write_file", {"path": f"program/part_{n}.py", "content": _module(n)}) for n in range(3)]
+    calls.append(("edit_file", {"path": "program/part_2.py", "old_text": "def build_2(seed_2: int = 7) -> Part2:",
+                                "new_text": "def make_2(seed_2: int = 7) -> Part2:"}))
+    calls += [("run_command", {"query": f"look {n} " + "y" * 9_000}) for n in range(14)]
+    coder = Scripted(clock, calls, speed=60.0)
+    result, sink = await run(coder, plan, clock=clock)
+    notes = [m["content"] for m in coder.messages() if "Names in the files" in str(m.get("content"))]
+    assert coder.noted and notes and "def make_2(seed_2" in notes[0] and "def build_2(" not in notes[0]
+    assert "program/part_0.py:\nclass Part0:" in notes[0] and "place_0: str" in notes[0]
+
+
+async def test_reading_the_same_files_round_and_round_is_pointed_out() -> None:
+    clock, files = Clock(), Files()
+    paths = [f"program/part_{n}.py" for n in range(4)]
+    files.texts = {path: _module(n) for n, path in enumerate(paths)}
+    read = [("open_file", {"path": path}) for path in paths]
+    coder = Scripted(clock, [*read, *read, ("write_file", {"path": paths[0], "content": "x = 1"}), *read[:2]])
+    await run(coder, files.plan(), clock=clock)
+    turns = [r for r in coder.requests if "about to be replaced by notes" not in str(r["messages"][-1]["content"])]
+    told = [i for i, r in enumerate(turns) if "you read this before" in str(r["messages"][-1]["content"])]
+    assert told == [7]  # (after the third file that was read again; a change begins the count anew)
+    assert re.search(r"about ([0-9]{4,5}) characters", turns[7]["messages"][-1]["content"])
+
+
+async def test_a_long_job_gets_a_warning_and_then_writes_its_closing_words() -> None:
+    clock, files = Clock(), Files()
+    coder = Scripted(clock, [("run_command", {"query": f"look {n} " + "z" * 1_500}) for n in range(200)])
+    result, sink = await run(coder, files.plan(), clock=clock)
+    assert result["content"].endswith("Closing words.") and sink.notices == [] and result["finishReason"] == "stop"
+    assert 2_700 - loop_mod.CLOSING_SECONDS <= clock.now - 1_000.0 <= 2_700
+    assert coder.messages()[-1]["content"] == texts.CLOSING and coder.requests[-1]["extra"]["tool_choice"] == "none"
+    assert any("are left before Oracle ends this reply" in json.dumps(r["messages"]) for r in coder.requests)
+
+
+async def test_a_long_job_whose_time_runs_out_in_the_middle_of_a_step_still_gets_closing_words(fast_poll: None) -> None:
+    clock = Clock()
+
+    async def slow(_messages: list[dict], _extra: dict) -> Any:
+        clock.now += 3_000
+        await asyncio.sleep(5)
+
+    class Talking(Script):
+        async def __call__(self, model_id: str, messages: list[dict], on_delta: Any, extra: dict | None = None) -> dict:
+            if len(self.requests) == 1:
+                on_delta("Tests expect another API. I'll align them, first", "")
+            return await super().__call__(model_id, messages, on_delta, extra)
+
+    _, plan = _coding(work_seconds=1_800.0, total_seconds=2_700.0)
+    script = Talking(said(calls=[call("run_command", {"query": "ls"})]), slow, said("Closing words."))
+    result, sink = await run(script, plan, clock=clock)
+    assert result["content"].endswith("first\n\nClosing words.") and script.messages()[-1]["content"] == texts.CLOSING
+    assert sink.notices == [texts.NOTICE_TIME_LIMIT.format(minutes=45)]
+
+
+def test_the_outline_of_a_program() -> None:
+    found = texts.outline("import os\nLIMIT = 3\n\n@dataclass\nclass Command:\n    verb: str\n    noun: str | None = None\n\n"
+                          "    def join(\n        self,\n        other: str,\n    ) -> str:\n        x: int = 1\n        return x\n"
+                          "class TestIt:\n    def test_x(self):\n        pass\n")
+    assert found[:4] == ["LIMIT = 3", "class Command:", "    verb: str", "    noun: str | None = None"]
+    assert found[4] == "    def join( self, other: str, ) -> str:" and len(found) == 5
+    assert texts.outline("export async function load(url) {\n}\nconst SIZE = 4\nfn main() {") == [
+        "export async function load(url) {", "const SIZE = 4", "fn main() {"]
+    assert texts.outline("Dear all,\nthe class of 1999 meets.\nNote: bring food.") == []
+
+
 # ---------------------------------------------------------------------------
 # The model is loaded again, or changed
 # ---------------------------------------------------------------------------
@@ -1792,10 +1937,10 @@ async def test_a_limit_is_kept_and_not_filled() -> None:
     worker = Worker(clock, 32_768, pace=20.0)
     tool, plan = _long(work_seconds=600.0, total_seconds=600.0, work_limit=True)
     result, sink = await run(worker, plan, clock=clock)
-    assert 600 <= clock.now - 1_000.0 <= 700 and result["content"]
+    assert 520 <= clock.now - 1_000.0 <= 700 and result["content"]
     assert sink.step_events[0]["title"] == "Working for at most 10 minutes"
     told = [m["content"] for r in worker.requests for m in r["messages"] if texts.TIME_NEARLY_OVER in str(m["content"])]
-    assert told and sink.notices == [texts.NOTICE_TIME_LIMIT.format(minutes=10)]
+    assert told and sink.notices == [] and worker.messages()[-1]["content"] == texts.CLOSING
     # One that is done early isn't sent back to work.
     clock = Clock()
     worker = Worker(clock, 32_768, pace=20.0, ends=lambda turn: turn == 4)

@@ -83,7 +83,17 @@ KEEP_WORKING = (
 TIME_NEARLY_OVER = ("The user wants this to end soon, and little time is left. Start nothing new. Answer now: what you did, "
                     "what a test showed, and what is left.")
 TIME_OVER = ("The time the user asked you to work is over. Bring what you are doing to a state that works, in a few steps, "
+             "then answer: what you did, what a test showed, and what is left. If tests fail, take one file at a time: read "
+             "only that file and what it uses, change it, run its test, then the next. Don't read everything first.")
+TIME_LAST = ("Only about {left} are left before Oracle ends this reply. Read nothing more. Make the one change that helps most, "
              "then answer: what you did, what a test showed, and what is left.")
+CLOSING = ("(This is Oracle, not the user. The time is used up, so there are no more tool calls. Write the closing words to the user "
+           "now, in at most 150 words: what you made and where it is, what the last test really showed, and what is left or "
+           "doesn't work yet.)")
+READ_AGAIN = ("[Oracle: you read this before and changed no file since. The context holds only about {chars} characters of files at a "
+              "time, and older ones are shortened, so reading everything first doesn't work. Change what is needed here now, "
+              "test it, and only then go to the next file.]")
+NOTES_NAMES = "Names in the files you wrote or read, taken from the files themselves (use exactly these):\n{names}"
 STEP_WORK_TIME = "Working for {time}"
 STEP_WORK_LIMIT = "Working for at most {time}"
 STEP_WORKED = "Worked for {time}"
@@ -211,6 +221,7 @@ _TOOLS_OWN = (
      "never ask in the chat whether you may go ahead: call the tool. When the user presses No, they were asked and have "
      "answered: say that it wasn't run because they said no, not that you still need permission. Check the result before you say that something works. If an earlier reply in this chat says that you "
      "can't run anything, it was wrong. Put a long script in a file first when you have write_file.\n"
+     "- Build a program in small rounds: write one part and its test, run them, fix what fails, then the next part.\n"
      "- One reply can work for hours, also while the user is away: there is no session limit, and Oracle makes room when "
      "the context fills up. So finish the task before you answer, and never say that you can't work for long or "
      "unattended. Oracle still asks the user where that is needed, and the work waits for the answer.\n"
@@ -469,6 +480,7 @@ def tools_section(*, today: date, web: bool, screen: bool, coords: str = "grid",
 BUDGET_CTX = 32_768  # replies with tools or project text budget against at most this many tokens
 WEB_BUDGET_CTX = 65_536  # ... and replies that may search the web: several searches and pages have to fit
 TOOLS_MIN_TOKENS = 1_500  # web and file tools are not offered when their results would get less
+SHORT_NAMES_CHARS = 900  # ... and the names a program defines in the part that was left out
 SHORT_RESULT_CHARS = (320, 240)  # what is left of an old tool result once a reply needs its room (beginning, end)
 TOOL_RUN_MIN_TOKENS = 500  # inside a reply: under this much room no tool runs any more
 PICTURE_TOKENS = 1_100  # what one picture is counted as until the model's real figure is known
@@ -541,12 +553,62 @@ def budgets(n_ctx: int, *, fixed: int, user: int, tools_on: bool, plain: bool,
     return Budgets(b, reserve, tool_tokens, history, part_chars(b), fit)
 
 
-def shortened(text: str, mark: str = RESULT_SHORTENED) -> str:
-    """An old tool result with its beginning and end only ("" when that would save nothing)."""
+# Lines of a program that say how the rest of it is used: functions, classes, their fields, constants.
+_DEFINES = re.compile(
+    r"\s*(?:(?:export|default|public|private|protected|internal|static|final|abstract|async|pub|open|override)\s+)*"
+    r"(?:def|class|function|func|fn|struct|enum|interface|trait|protocol|extension|type|record|namespace)\s+[\w$.<-]")
+_CONSTANT = re.compile(r"(?:(?:export\s+)?const\s+\w+|[A-Z][A-Z0-9_]{2,}(?:\s*:[^=]+)?)\s*=")
+_FIELD = re.compile(r"\s+[a-z_]\w*\s*:\s*[A-Za-z\"'][^:]*$")
+_TEST = re.compile(r"\s*(?:async\s+)?def\s+(?:test_|setUp|tearDown)|\s*class\s+\w*Test")
+OUTLINE_LINE = 120  # characters of one such line
+
+
+def outline(text: str, least: int = 2) -> list[str]:
+    """The lines of a program that others need to use it, in order (fewer than ``least``: it isn't one, or it is a
+    test, so none)."""
+    lines, out, in_class = text.split("\n"), [], False
+    for at, line in enumerate(lines):
+        if _TEST.match(line):
+            in_class = False
+            continue
+        if _DEFINES.match(line):
+            whole = line.rstrip()
+            for more in lines[at + 1:at + 6]:  # (a definition over several lines)
+                if whole.count("(") <= whole.count(")"):
+                    break
+                whole = f"{whole} {more.strip()}"
+            in_class = re.search(r"\b(?:class|struct|interface|record)\s", whole) is not None
+            out.append(whole[:OUTLINE_LINE])
+        elif _CONSTANT.match(line) or in_class and _FIELD.match(line):
+            out.append(line.rstrip()[:OUTLINE_LINE])
+    return out if len(out) >= least else []
+
+
+def shortened(text: str, mark: str = RESULT_SHORTENED, names: list[str] | None = None) -> str:
+    """An old tool result with its beginning and end only ("" when that would save nothing). ``names``: with
+    the names a program defines in the part that is left out, unless this list has them already (it gets them)."""
     head, tail = SHORT_RESULT_CHARS
     if len(text) <= head + tail + len(mark) + 40 or mark in text:
         return ""
-    return f"{text[:head].rstrip()}\n{mark}\n{text[-tail:].lstrip()}"
+    kept = cut_lines(outline(text[head:-tail]), SHORT_NAMES_CHARS) if names is not None else ""
+    if kept and any(kept in known for known in names or ()):
+        kept = ""
+    elif kept and names is not None:
+        names.append(kept)
+    short = f"{text[:head].rstrip()}\n{mark}\n{kept + chr(10) if kept else ''}{text[-tail:].lstrip()}"
+    return short if len(short) < len(text) else ""
+
+
+def cut_lines(lines: Sequence[str], most: int) -> str:
+    """As many whole lines as fit in ``most`` characters."""
+    out, size = [], 0
+    for line in lines:
+        size += len(line) + 1
+        if size > most:
+            out.append("…")
+            break
+        out.append(line)
+    return "\n".join(out)
 
 
 def est_content_tokens(content: Any, picture_tokens: int = PICTURE_TOKENS) -> int:

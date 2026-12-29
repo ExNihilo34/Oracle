@@ -32,6 +32,7 @@ import copy
 import json
 import logging
 import math
+import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -63,6 +64,7 @@ STEP_HEADROOM = 256  # tokens left free beside max_tokens
 FORCED_MAX_TOKENS = 512  # a forced first call: Qwen's grammar allows text before it ...
 CHASE_MAX_TOKENS = 1024  # the call a reply promised but did not make (RunPlan.promises): room for its task
 MAX_INSISTS = 2  # times a reply is sent back for a look or a deed it only wrote about (RunPlan.insist)
+KEEP_MORE = (8, 5)  # a long job tries first whether it is enough to shorten what is older than so many results
 KEEP_RESULTS = 3  # the newest tool results stay whole when a reply gets a new share of steps (RunPlan.shares)
 MAX_CHASED = 8  # such calls per reply, whatever the promises allow
 FORCED_THINK_BUDGET = 256  # ... and thinking: a model that thinks gets this budget, and the room
@@ -91,6 +93,11 @@ TURN_MARGIN = 1.25  # room for the next turn: the longest of the last turns, and
 CUT_MARGIN = 1.5  # ... and after a turn that was cut off, which would have been longer
 IDLE_ENDS = 2  # with an asked-for time: how often in a row a turn without a step is sent back to work
 LIMIT_SPARE = (0.2, 300.0)  # of a time that is a limit: the share, and the most seconds, kept for the answer
+LAST_SECONDS = 300.0  # so long before the end of a long reply the model is told to finish its last change ...
+CLOSING_SECONDS = 150.0  # ... and so long before it, it gets no more tools and writes the closing words
+CLOSING_CHARS = 400  # when the time runs out in the middle of a text: from this length on it counts as those words
+READ_AGAIN = 3  # files read again without a change in between, before the model is told that this leads nowhere
+NAMES_SHARE = 10  # the names in the files that were written get at most one part in this many of the space
 MIN_GRACE = 120.0  # "until 6 PM", and the answer to a question came later: time to finish
 WORK_LEFT_MIN = 60.0  # ... while at least this many seconds are left
 # Oracle 2.7.1: a slow model (one that writes a few tokens a second because it doesn't fit in the
@@ -103,6 +110,9 @@ MIN_SPEED_TOKENS = 32  # a turn that wrote fewer tokens than this says little ab
 # llama-server accepts a per-request thinking budget. None: nothing is sent (not every build
 # honours it); a number is sent as "reasoning_budget_tokens" with every step that offers tools.
 TOOL_REASONING_BUDGET: int | None = None
+
+# A command that may well change a file ("2>&1" doesn't): then reading it again is no going round.
+WRITES = re.compile(r"(?<![0-9&=-])>(?!&)|\b(?:sed -i|mv|cp|tee|patch|git|Set-Content|Out-File|Add-Content)\b")
 
 _POLL = 0.25  # seconds between two looks at the reply's clock while a step is awaited
 _CANCEL_GRACE = 5.0  # how long a cancelled step gets to end before the loop moves on without it
@@ -164,6 +174,10 @@ class _Timer:
         """At least ``seconds`` from now, within the total."""
         now = self._paused if self._paused is not None else self._clock()
         self._deadline = min(self._end, max(self._deadline, now + seconds))
+
+    def whole(self) -> float:
+        """What is left of the total, whatever ``more`` does."""
+        return math.inf if self._paused is not None else self._end - self._clock()
 
     def at_end(self) -> bool:
         """The total is used up (not only the time since the last ``more``)."""
@@ -362,6 +376,10 @@ class _Run:
         self.recovered = False  # a stumble was answered with fresh notes, and nothing new has worked since
         self.fresh = False  # do that before the next turn
         self.long_turn = 0  # tokens of the longest of the last turns: the next one may need as much
+        self.names: dict[str, list[str]] = {}  # the names the files of this job define, by the step's detail, newest last
+        self.looked: set[tuple[str, str]] = set()  # the files that were read ...
+        self.read_again = 0  # ... and how many of them again since the last change
+        self.hurried = False  # the model was told that the end is near
         self.told_chars = 0  # how long a call may be, as the model was told after one was cut off
         self.cuts = 0  # turns that the context cut off, less those that new work made up for
         self.since_cut = 0  # new steps that worked, towards the next one forgiven
@@ -399,13 +417,19 @@ class _Run:
             if self.plan.compact:
                 self._compact()
             self._check_room()
+            if self._closing():
+                self._say(texts.CLOSING)
+                self.choice, self.no_think = "none", True
             self._begin_turn()
             try:
                 raw = await _within(self.timer, self.complete(self.model_id, self.history + self.run,
                                                               self._on_delta, extra=self._extra()))
             except _TimeUp:
                 self._end_turn()
-                return await self._time_up(self.chasing is not None or bool(self.turn_content.strip()))
+                text = self.turn_content.strip()
+                # (at work, a sentence is what the model was about to do, not an answer)
+                return await self._time_up(self.chasing is not None or len(text) >= (
+                    CLOSING_CHARS if self.long and self.step_n and self.choice != "none" else 1))
             except ModelOutputError:
                 self._end_turn()
                 if self.chasing is not None:
@@ -535,16 +559,17 @@ class _Run:
         steps: the newest ``keep`` stay as they are."""
         results = [i for i, m in enumerate(self.run) if m.get("role") == "tool" and isinstance(m.get("content"), str)]
         old = results[:max(0, len(results) - keep)]
-        for index in old:
-            short = texts.shortened(self.run[index]["content"])
+        names: list[str] | None = [] if self.long else None  # (the newest of two looks at a file keeps its names)
+        for index in reversed(old):
+            short = texts.shortened(self.run[index]["content"], names=names)
             if short:
                 self._replace(index, {**self.run[index], "content": short})
-        for index in range(old[-1] if old else 0):  # (the calls stand before their results)
+        for index in reversed(range(old[-1] if old else 0)):  # (the calls stand before their results)
             message = self.run[index]
             if message.get("role") == "assistant" and "reasoning_content" in message:
                 self._replace(index, {k: v for k, v in message.items() if k != "reasoning_content"})
             if self.long and message.get("tool_calls"):  # (a program or a file that was written)
-                short_call = _short_call(self.run[index])
+                short_call = _short_call(self.run[index], names)
                 if short_call is not None:
                     self._replace(index, short_call)
 
@@ -582,7 +607,7 @@ class _Run:
         # (Twice as much, or it would shorten something before every step, and the model would have to read
         # the whole request again each time.)
         before = self._prompt()
-        for keep in (KEEP_RESULTS, 1, 0) if carry else (KEEP_RESULTS, 1):  # (with one under way, that is the newest)
+        for keep in (*KEEP_MORE, KEEP_RESULTS, 1, 0) if carry else (*KEEP_MORE, KEEP_RESULTS, 1):  # (with one under way, that is the newest)
             self._shorten_results(keep)
             if enough(2):
                 log.info("A long reply made room: about %d tokens instead of %d (older steps shortened)", self._prompt(), before)
@@ -674,6 +699,7 @@ class _Run:
         self.notes = written or self.notes
         # The newest steps stay as they are, as far as they fit in a third of the space and leave room for a turn.
         fits = min(space // 3, self.plan.n_ctx - int(self.history_estimate * self.scale) - most - 2 * NOTES_MARGIN - carry
+                   - texts.est_tokens(self._names_text(space // NAMES_SHARE * 3))
                    - max(self._turn_room(), self.plan.reserve + self._room_wanted()))
         start = len(self.run)
         for index in reversed(calls[-KEEP_RESULTS:]):
@@ -685,6 +711,9 @@ class _Run:
         refused = list(dict.fromkeys(line for line, no in self.log if no))[-NOTES_REFUSED:]
         if refused:
             facts.append(texts.NOTES_REFUSED.format(lines="\n".join(f"- {line}" for line in refused)))
+        names = self._names_text(space // NAMES_SHARE * 3)
+        if names:
+            facts.append(texts.NOTES_NAMES.format(names=names))
         notes = await self._verify(defang(self.notes or texts.NOTES_NONE))
         told = await self._verify(defang("\n".join([texts.NOTES_GO_ON, *([why] if why else []), *facts,
                                                      *filter(None, self._reminders())])))
@@ -759,6 +788,17 @@ class _Run:
         self._send_back(texts.KEEP_WORKING.format(asked=span_text(self.plan.work_seconds), done=span_text(done),
                                                   left=span_text(left)))
         return True
+
+    def _closing(self) -> bool:
+        """The whole time of a long job is nearly over: from now on it only writes its closing words."""
+        return self.long and self.choice == "auto" and self.chasing is None and self.step_n > 0 \
+            and self.timer.whole() <= min(CLOSING_SECONDS, self.plan.total_seconds / 10)
+
+    def _say(self, words: str) -> None:
+        """Words of Oracle's at the end of the run."""
+        added = {"role": "user", "content": words}
+        self.run.append(added)
+        self.pending += texts.est_message_tokens(added)
 
     def _send_back(self, words: str) -> None:
         """The model's turn without a call goes into the run, and ``words`` after it."""
@@ -946,6 +986,8 @@ class _Run:
             self.choice = "none"
         if has_answer:
             return self._result("stop")
+        if self.long and self.step_n:
+            self._say(texts.CLOSING)
         self.problem = "time-up"  # (what the reply ends with when even the last request writes no answer)
         self.timer.restart(FINAL_SECONDS)
         await self._check_model()
@@ -1178,6 +1220,9 @@ class _Run:
             if self.choice == "auto" and self.plan.work_seconds > 0 and self.long and not self.wrapped \
                     and self._work_left() <= self._spare():
                 self.wrapped, told = True, texts.TIME_NEARLY_OVER if self.plan.work_limit else texts.TIME_OVER
+            elif self.wrapped and not self.hurried and not self.plan.work_limit and self.timer.whole() <= LAST_SECONDS:
+                self.hurried, told = True, texts.TIME_LAST.format(left=span_text(max(60.0, self.timer.whole() - CLOSING_SECONDS)))
+            told = " ".join(filter(None, (self._going_round(tool, key, result), told)))
 
         text = await self._verify(result.text if isinstance(result.text, str) else str(result.text or ""))
         images = [u for u in result.images or () if isinstance(u, str) and u]
@@ -1208,10 +1253,55 @@ class _Run:
         self.sink.step(dict(step), list(result.sources or ()))
         if self.long:
             self.log.append((_step_line(step), result.refused))
+            if result.ok:
+                self._keep_names(step, args or {}, text)
 
         self._append(call_id, stored_name, stored_args, text, images, note, result.short_note or "")
         self.used_tokens += texts.est_tokens(text)
         return time_up
+
+    def _keep_names(self, step: dict, args: dict, text: str) -> None:
+        """What the program in this call or its result defines: it goes into the notes later on."""
+        name = str(step.get("detail") or "")
+        old, new = args.get("old_text"), args.get("new_text")
+        if name in self.names and isinstance(old, str) and isinstance(new, str):  # (a part of it was replaced)
+            gone, more = texts.outline(old, 1), texts.outline(new, 1)
+            found = list(self.names[name])
+            at = next((i for i, line in enumerate(found) if line in gone), len(found))
+            found = [line for line in found[:at] if line not in more] + more + [line for line in found[at:] if line not in gone + more]
+        else:
+            found = texts.outline(max((v for v in args.values() if isinstance(v, str)), key=len, default="")) or texts.outline(text)
+        if name and found:
+            self.names.pop(name, None)
+            self.names[name] = found
+
+    def _names_text(self, most: int) -> str:
+        """The names in the job's files, the newest first, in at most ``most`` characters."""
+        out: list[str] = []
+        each = max(200, most * 2 // 5)
+        for name, lines in reversed(self.names.items()):
+            block = f"{name}:\n{texts.cut_lines(lines, each)}"
+            most -= len(block) + 1
+            if most < 0:
+                break
+            out.append(block)
+        return "\n".join(out)
+
+    def _going_round(self, tool: Tool | None, key: tuple[str, str], result: ToolResult) -> str:
+        """The model reads the same files again and again, because older ones are shortened: tell it so."""
+        if not self.long or tool is None or not result.ok:
+            return ""
+        if tool.spec.kind != "folder" or (result.step or {}).get("change"):
+            if (result.step or {}).get("change") or WRITES.search(key[1]):
+                self.read_again = 0
+            return ""
+        self.read_again += key in self.looked
+        again = key in self.looked and self.read_again % READ_AGAIN == 0
+        self.looked.add(key)
+        if not again:
+            return ""
+        space = self.plan.n_ctx - int(self.history_estimate * self.scale) - NOTES_TOKENS[1] - self.plan.reserve - self._room_wanted()
+        return texts.READ_AGAIN.format(chars=max(2_000, space * 3 // 1_000 * 1_000))
 
     def _calls_up(self, name: str) -> bool:
         """This tool was called as often as one share of the reply allows."""
@@ -1421,14 +1511,14 @@ class _Run:
                 self._replace(index, {k: v for k, v in message.items() if k != "reasoning_content"})
 
 
-def _short_call(message: dict) -> dict | None:
+def _short_call(message: dict, names: list[str] | None = None) -> dict | None:
     """A call message with only the beginning and end of its long texts (None: it has none)."""
     calls, changed = [], False
     for call in message.get("tool_calls") or ():
         function = call.get("function") or {}
         args = _parse_args(function.get("arguments"))
         if args is not None:
-            short = {k: texts.shortened(v, texts.CALL_SHORTENED) or v if isinstance(v, str) else v for k, v in args.items()}
+            short = {k: texts.shortened(v, texts.CALL_SHORTENED, names) or v if isinstance(v, str) else v for k, v in args.items()}
             if short != args:
                 changed = True
                 call = {**call, "function": {**function, "arguments": json.dumps(short, ensure_ascii=False)}}
