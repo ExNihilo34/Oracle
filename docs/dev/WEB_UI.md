@@ -1031,6 +1031,8 @@ on them. All new files are in `sw.js`'s `SHELL`.
   when the chat is left or the page hidden. They come back when the chat is opened again, after a
   reload too; sending clears them. A new chat's draft moves to its address with its first message.
   Pictures in the box come back only while the page stays open. Signing out clears every draft.
+* **Settings → Agents** (`ui/agents.js`, words in `ui/agentstate.js`; Oracle 3.13): two switches, a choice per API key,
+  the machines now and the requests that moved. Paired devices see it; only the computer itself changes it.
 * **Settings → Appearance** (`ui/appearance.js`, a page between General and Personality): a small
   preview (a question, a reply, a long code line), then **On this device**: **Text size** (Small
   15 px / Default 16 px / Large 18 px, the token `--fs-msg` for message text and its headings),

@@ -22,9 +22,10 @@ running there. Nothing here talks to the network: ``pick`` is a pure function.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 MODES = ("off", "same", "any")
 DEFAULT_MODE = "same"
@@ -38,6 +39,7 @@ class Loaded:
     name: str = ""
     base: str = ""  # the model's id on its own machine (engines.split_id(model_id)[0])
     size: int = 0  # bytes of the model file, 0 when not known
+    context: int = 0  # tokens one request gets there now, 0 when not known
 
 
 @dataclass(frozen=True)
@@ -111,3 +113,89 @@ def notice(choice: Choice, own_name: str, chat_model_name: str) -> str:
     return (f"{own_name} was busy, so {choice.machine} wrote this reply with "
             f"{choice.name.removesuffix(f' · {choice.machine}')} "
             f"(Share the work: any free machine).")
+
+
+# ---------------------------------------------------------------------------
+# Requests from agents (Oracle 3.13): other programs on the /v1 API
+# ---------------------------------------------------------------------------
+
+AGENT_MODES = ("same", "any", "off")
+AGENT_DEFAULT = "same"
+AGENT_HERE = "pc"  # stands for programs on this computer that use no API key
+_AGENT_ID = re.compile(r"^(?:pc|[0-9a-f]{8,64})$")
+MAX_AGENTS = 200
+REPLY_TOKENS = 1024  # room kept for an answer whose length the request doesn't say
+
+
+def clean_agent_modes(value: object) -> Optional[dict[str, str]]:
+    """The setting agentModes as it is stored, or None when it can't be one: which models may answer
+    an agent (its API key's device id, or ``AGENT_HERE``) on another machine: "same", "any" or "off"
+    (it never leaves this machine). Those with the default aren't kept."""
+    if not isinstance(value, dict) or len(value) > MAX_AGENTS:
+        return None
+    if not all(isinstance(k, str) and _AGENT_ID.match(k) and v in AGENT_MODES for k, v in value.items()):
+        return None
+    return {k: v for k, v in value.items() if v != AGENT_DEFAULT}
+
+
+def request_needs(body: Mapping[str, Any]) -> tuple[int, bool]:
+    """(about how many tokens a chat request needs, whether it has pictures or other media). The
+    count is a guess on the high side: 3 characters a token, and the answer it asks for."""
+    chars, media = 0, False
+    stack: list[Any] = [body.get("messages"), body.get("tools")]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, str):
+            if x.startswith("data:"):
+                media = True  # (a file's own characters aren't text)
+            else:
+                chars += len(x)
+        elif isinstance(x, dict):
+            kind = x.get("type")
+            media = media or (isinstance(kind, str) and any(w in kind for w in ("image", "audio", "video")))
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+    asked = next((v for v in (body.get("max_completion_tokens"), body.get("max_tokens"))
+                  if isinstance(v, int) and not isinstance(v, bool) and v > 0), REPLY_TOKENS)
+    return chars // 3 + asked, media
+
+
+def pick_for_agent(model_id: str, machines: Sequence[Machine], mode: str, *, failed: bool, need: int = 0,
+                   usable: Optional[Callable[[str], bool]] = None) -> Optional[Choice]:
+    """Which other machine answers an agent's request for this machine's model ``model_id``, or None.
+
+    ``failed`` False: only when this machine is busy, and only a machine that is free. True: this
+    machine's llama.cpp doesn't answer, so a busy machine will do too (the least busy one first).
+    ``need``: tokens the request needs; a model known to give a request fewer isn't used."""
+    if mode not in ("same", "any"):
+        return None
+    own = next((m for m in machines if m.key == ""), None)
+    if not failed and (own is None or own.busy <= 0):
+        return None
+    best: Optional[tuple[tuple, Choice]] = None
+    for m in machines:
+        if m.key == "" or not m.known or (m.busy > 0 and not failed):
+            continue
+        for lm in m.loaded:
+            same = same_model(lm.base or lm.model_id, model_id)
+            if not lm.model_id or (not same and mode != "any"):
+                continue
+            if (lm.context and need > lm.context) or (usable is not None and not usable(lm.model_id)):
+                continue
+            rank = (0 if same else 1, m.busy, -max(0, lm.size), (lm.name or lm.model_id).lower(), m.name.lower())
+            if best is None or rank < best[0]:
+                best = (rank, Choice(model_id=lm.model_id, name=lm.name or lm.base or lm.model_id,
+                                     machine=m.name, key=m.key, same=same))
+    return best[1] if best is not None else None
+
+
+@dataclass
+class AgentRoute:
+    """Where the gateway sends an agent's request instead of this machine's llama-server."""
+
+    base_url: str
+    api_key: str
+    model: str  # the model's id over there
+    machine: str
+    done: Callable[[bool], None]  # call once: did that machine answer?

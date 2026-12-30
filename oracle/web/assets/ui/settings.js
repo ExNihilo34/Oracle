@@ -7,7 +7,7 @@
 // Folders (the folders Oracle may work in, ui/workfolders.js; only with "folders" there), Memory
 // (only with "memory" there; the notes open in ui/memory.js), Learning (the lessons Oracle learns from
 // how replies were rated, ui/lessons.js; only with "lessons" there), Connect iPhone (called Devices on
-// other devices), Machines (ui/machinestate.js), Remote access, llama.cpp, Logs, About.
+// other devices), Machines (ui/machinestate.js), Agents (programs on the API, ui/agents.js), Remote access, llama.cpp, Logs, About.
 //
 // On a paired device (not the PC itself) the controls only the PC may use are left out, with one
 // short line saying where to change them instead (see access.js for the list).
@@ -30,6 +30,7 @@ import { downloadSlot, downloadState } from './downloads.js';
 import { openFolderPicker } from './folderpicker.js';
 import { shareGroup } from './reach.js';
 import { clusterGroup } from './cluster.js';
+import { agentsPage } from './agents.js';
 import { screenSettings } from './screenbar.js';
 import { openMemory, loadMemory } from './memory.js';
 import { T as MEMORY_T, memoryLine, recentOf } from './memorystate.js';
@@ -69,6 +70,7 @@ export const TABS = [
   { id: 'voice', label: 'Voice', icon: 'mic', feature: 'voice' },
   { id: 'iphone', label: 'Connect iPhone', remoteLabel: 'Devices', icon: 'phone' },
   { id: 'machines', label: 'Machines', icon: 'machines' },
+  { id: 'agents', label: 'Agents', icon: 'code' },
   { id: 'remote', label: 'Remote access', icon: 'globe' },
   { id: 'engine', label: 'llama.cpp', icon: 'chip' },
   { id: 'logs', label: 'Logs', icon: 'terminal' },
@@ -2396,6 +2398,7 @@ const PAGES = {
   voice: voicePage,
   iphone: iphonePage,
   machines: machinesPage,
+  agents: (ctx) => agentsPage(ctx, { row, group, pageHead, errorBox, selectControl, settingSwitch, saveSettings }),
   remote: remotePage,
   engine: enginePage,
   logs: logsPage,

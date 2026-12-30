@@ -192,6 +192,19 @@ A reply that moved says so under it. Only models that are loaded already are use
 machine that is doing anything at all counts as busy. Council replies and screen control stay
 on the chat's model.
 
+**Agents (Oracle 3.13).** Programs that use Oracle with an API key can be answered by another machine too: a free one
+while this one is busy, or any that can when llama.cpp here stops. **Settings → Agents**, on the machine your agents
+connect to, has a switch for each, and a choice for each agent:
+
+| Choice | Who may answer |
+|---|---|
+| Same model only (the default) | Another machine's copy of the same model. |
+| Any model | Also a different model that is loaded there, perhaps a weaker one. |
+| This machine only | Its requests never leave this machine. |
+
+The model must be loaded on the other machine already, and the request must fit its context size. The page lists the
+last requests that moved, not what they said. If the computer your agents connect to is off, they can't reach Oracle.
+
 **Shared folder.** Switch on **Shared folder** in the same place, on the home machine and on
 each machine that should have a copy. Each one gets an "Oracle Shared" folder in its home
 folder (**Change…** to put it elsewhere), kept in step with the home's copy every 10 seconds,

@@ -159,6 +159,10 @@ PC_ONLY_SETTINGS = {
     "shareCommandsWith": "Which of your machines may run commands on this machine",
     # Oracle 3.5: which machine writes a reply when this one is busy, and the shared folder here.
     "shareWork": "Sharing the work between your machines",
+    # Oracle 3.13: which machine answers the programs that use this one's API.
+    "agentShare": "Sharing agents' requests between your machines",
+    "agentFailover": "What happens to agents' requests when llama.cpp stops",
+    "agentModes": "Which models may answer an agent",
     "sharedFolder": "The shared folder",
     "sharedFolderPath": "Where the shared folder is",
     "screenControl": "Screen control",
@@ -1276,6 +1280,9 @@ class _Api:
     async def jobs(self, request: web.Request) -> web.Response:
         """The replies being written now, where and with which model (the Monitor's "Jobs")."""
         return json_response(self.backend.jobs_view(), headers={"Cache-Control": "no-store"})
+
+    async def agents_view(self, _request: web.Request) -> web.Response:
+        return json_response(await self.backend.agents_view(), headers={"Cache-Control": "no-store"})
 
     async def shared_view(self, request: web.Request) -> web.Response:
         return json_response(await self.backend.shared_view(), headers={"Cache-Control": "no-store"})
@@ -2496,6 +2503,7 @@ def create_app(backend: Backend, *, port: int, devices_path: Path, web_dir: Path
     r.add_get("/api/hardware", api.hardware)
     r.add_get("/api/monitor", api.monitor)
     r.add_get("/api/jobs", api.jobs)  # (Oracle 3.5: the home answers it for linked machines)
+    r.add_get("/api/agents", api.agents_view)
     r.add_get("/api/shared", api.shared_view)
     r.add_post("/api/shared/sync", api.shared_sync)
     r.add_get("/api/shared/index", api.shared_index)

@@ -33,7 +33,7 @@ test('canManageDevice: the PC manages every device, a paired device only itself'
 
 test('PC-only settings match the gateway', () => {
   assert.deepEqual([...PC_ONLY_SETTINGS].sort(), [
-    'appUpdates', 'chatsHome', 'codeRun', 'engineAutoUpdate', 'engineBackend', 'enginePath', 'folderAsk', 'googleCalendar', 'googleDrive', 'googleMail', 'lendMachine', 'lendMemory', 'liveInfo', 'location', 'locationPlace', 'machineName', 'remoteMode', 'requireLoginOnPC', 'screenConfirm', 'screenControl', 'screenKeepDays',
+    'agentFailover', 'agentModes', 'agentShare', 'appUpdates', 'chatsHome', 'codeRun', 'engineAutoUpdate', 'engineBackend', 'enginePath', 'folderAsk', 'googleCalendar', 'googleDrive', 'googleMail', 'lendMachine', 'lendMemory', 'liveInfo', 'location', 'locationPlace', 'machineName', 'remoteMode', 'requireLoginOnPC', 'screenConfirm', 'screenControl', 'screenKeepDays',
     'screenMaxActions', 'screenMaxMinutes', 'searchServices', 'searxngUrl', 'shareChats', 'shareCommands', 'shareCommandsWith', 'shareFolders', 'shareScreen', 'shareWork', 'sharedFolder', 'sharedFolderPath', 'startAtLogin', 'voiceDevice', 'webSearch', 'webSearchDefault',
   ]);
   assert.ok(Object.isFrozen(PC_ONLY_SETTINGS));

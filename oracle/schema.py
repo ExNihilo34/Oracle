@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Literal, Optional, Protocol, TypedDict
 from collections.abc import AsyncIterator
 
+from oracle.dispatch import AgentRoute
+
 # ---------------------------------------------------------------------------
 # States
 # ---------------------------------------------------------------------------
@@ -1094,6 +1096,12 @@ class Settings(TypedDict, total=False):
     # "same": only a copy of the same model, "any": any model loaded there; oracle.dispatch), and
     # the shared folder (oracle.sharedfolder): on or off, and its place here ("" = ~/Oracle Shared).
     shareWork: str
+    # Oracle 3.13: the same for agents (programs on the /v1 API): to a free machine while this one is
+    # busy, to another one when llama.cpp here doesn't answer, and which models may answer each agent
+    # ({API key's device id or "pc": "any" | "off"}; not listed = "same").
+    agentShare: bool
+    agentFailover: bool
+    agentModes: dict[str, str]
     sharedFolder: bool
     sharedFolderPath: str
     userName: str  # used in the greeting ("Good evening, Alex") and in the personality ({name})
@@ -1553,6 +1561,14 @@ class Backend(Protocol):
 
     def resolve_model_for_api(self, requested: str) -> str:
         """Map an OpenAI request's "model" to a router model id (unknown -> current)."""
+
+    async def route_agent(self, agent: str, body: dict[str, Any], *, failed: bool) -> Optional[AgentRoute]:
+        """Another machine for a ``/v1`` chat request (its "model" already resolved), or None for this
+        machine's llama-server. ``agent``: the API key's device id, or "pc". ``failed``: llama-server
+        here doesn't answer."""
+
+    async def agents_view(self) -> dict[str, Any]:
+        """GET /api/agents: what Settings → Agents shows."""
 
     def quit(self) -> None: ...
 

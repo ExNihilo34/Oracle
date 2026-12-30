@@ -42,6 +42,23 @@ loaded is not used. A failing `route` never fails a reply (the chat's model is u
 `GET /api/jobs` (`App.jobs_view`, from `ChatManager.jobs()`) is in `linked._SHARED_PREFIXES`, so a
 machine that shows the home's chats shows the home's jobs (where the replies are written).
 
+## Agents: the `/v1` API (Oracle 3.13; `agentShare`, `agentFailover`, `agentModes`)
+
+`gateway/proxy.forward` asks `App.route_agent(agent, body, failed=...)` for `POST /v1/chat/completions` only (the one
+answer `routergate.ALLOWED` lets another machine give): before it sends the request to llama-server here
+(`failed=False`), and again when llama-server isn't there, can't be reached or answers 502/503 (`failed=True`).
+
+* `agent` is the device id of the API key, or "pc" (local trust, no key). `agentModes` keeps "any" and "off" per agent;
+  "same" is the default and isn't stored.
+* Not failed: nothing is asked of the network while this machine is free. Busy: `dispatch.pick_for_agent` takes a free
+  machine. Failed: a busy one will do, the least busy first. Only loaded models; with `need` (`request_needs`, a guess
+  on the high side) at most the model's `context` in the live reading (unknown, as from an older Oracle: allowed).
+* `_agent_out` counts what each machine answers for this one's agents, `_agent_lock` lets one request choose at a time.
+* If the other machine doesn't answer or answers 4xx/5xx, llama-server here gets the request. Nothing is tried again
+  after the first byte. An answer from another machine has the header `X-Oracle-Machine` (its name, percent-encoded).
+* `GET /api/agents` (any paired device, never an API key): the page's data. `recent` is kept in memory only and holds no
+  text of a request. Web: `ui/agents.js`, `ui/agentstate.js`. Tests: `tests/test_agents.py`, `tests/web/agents.test.mjs`.
+
 ## The shared folder (`sharedFolder`, `sharedFolderPath`)
 
 * **Where.** `sharedFolderPath` or `~/Oracle Shared` (`sharedfolder.default_path`). A path set by

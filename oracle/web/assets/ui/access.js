@@ -22,6 +22,7 @@ export const PC_ONLY_SETTINGS = Object.freeze([
   'chatsHome', 'shareChats',
   'shareFolders', 'shareScreen', 'shareCommands', 'shareCommandsWith',
   'shareWork', 'sharedFolder', 'sharedFolderPath',
+  'agentShare', 'agentFailover', 'agentModes',
 ]);
 
 /** The one line shown where a PC-only control would be. */

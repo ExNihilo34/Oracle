@@ -161,6 +161,7 @@ class FakeBackend:
     def __init__(self, *, upstream: Optional[tuple[str, str]] = None, remote_urls: Optional[list[str]] = None,
                  settings: Optional[dict[str, Any]] = None, word_delay: float = 0.005):
         self.upstream_value = upstream
+        self.agent_routes: list = []  # what route_agent answers, first one first (then None)
         self.work_folder_list: list[dict[str, Any]] = []  # Oracle 2.4
         self.program_list: list[dict[str, Any]] = []  # Oracle 3.7
         self.waiting_steps: set[tuple[str, str]] = set()
@@ -1806,6 +1807,15 @@ class FakeBackend:
             return requested
         cur = self._current()
         return cur["id"] if cur else ""
+
+    async def route_agent(self, agent: str, body: dict, *, failed: bool):
+        self._call("route_agent", agent, body.get("model"), failed)
+        return self.agent_routes.pop(0) if self.agent_routes else None
+
+    async def agents_view(self) -> dict:
+        self._call("agents_view")
+        return {"share": True, "failover": True, "modes": {}, "agents": [], "machines": [], "recent": [],
+                "here": {"name": "Gaming PC", "state": "free", "models": []}}
 
     def quit(self) -> None:
         self._call("quit")

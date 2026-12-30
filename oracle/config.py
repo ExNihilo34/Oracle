@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from oracle import APP_ID
 from oracle import council as council_mod
+from oracle import dispatch as dispatch_mod
 from oracle.risks import MAX_LIST_CHARS
 from oracle.schema import SPEAK_SPEEDS, SPEAK_VOICE_IDS, TALK_MODES, VOICE_DEVICES, VOICE_LANGUAGES, VOICE_QUALITIES
 
@@ -290,6 +291,13 @@ def default_settings() -> dict[str, Any]:
         # loaded there). And one shared folder on every machine (oracle.sharedfolder): on or off,
         # and where it is on this machine ("" = "Oracle Shared" in the home folder).
         "shareWork": "same",
+        # Oracle 3.13 (oracle.dispatch): the same for agents, the programs that use this machine
+        # through the /v1 API. Whether their requests may go to a free machine while this one is
+        # busy, whether another machine answers when llama.cpp here doesn't, and per agent (the id
+        # of its API key, or "pc") "same" (the default, not stored), "any" or "off".
+        "agentShare": True,
+        "agentFailover": True,
+        "agentModes": {},
         "sharedFolder": False,
         "sharedFolderPath": "",
     }
@@ -429,6 +437,7 @@ def normalize(cfg: dict[str, Any]) -> dict[str, Any]:
     s["locationPlace"] = clean_location_place(s["locationPlace"]) or ""
     s["alwaysAsk"] = clean_always_ask(s["alwaysAsk"]) or ""
     s["shareCommandsWith"] = clean_machine_ids(s["shareCommandsWith"]) or []
+    s["agentModes"] = dispatch_mod.clean_agent_modes(s["agentModes"]) or {}
     s["councilLineups"] = council_mod.clean_lineups(s["councilLineups"])
     s["modelFolders"] = [str(f) for f in s["modelFolders"] if isinstance(f, str) and f.strip()]
     # Per-model settings: an object of objects (an entry of any other kind is dropped).

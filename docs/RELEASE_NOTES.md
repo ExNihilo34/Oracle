@@ -1,3 +1,23 @@
+# Oracle v3.13.0
+
+**Your agents can use all your computers too. When one is busy or its AI stops, another one answers.**
+
+## Agents and your other machines
+
+* **A busy machine hands over.** Programs that use Oracle with an API key always waited for the computer they connect
+  to. Now a free machine answers when it has the same model loaded.
+* **When llama.cpp stops, another machine takes over**, even a busy one, as long as the answer hadn't begun. An answer
+  that breaks off halfway isn't started again.
+* **You choose, in Settings → Agents.** Switch either part off, and pick for each agent: same model only (the default),
+  any model, or this machine only.
+* **See what happened.** The page shows which machines could help right now, and the last requests that moved. It never
+  shows or keeps what was asked.
+* **Only your own paired machines are used**, never a paid service.
+* **Good to know:** the other machine needs a model loaded already. If the whole computer your agents connect to is off,
+  they can't reach Oracle. Install this version on every machine.
+
+---
+
 # Oracle v3.12.0
 
 **Oracle can work for hours in one reply, use your screen when you ask it to, and run programs on another of your
@@ -1116,20 +1136,20 @@ Every machine involved needs Oracle 3.3.
   is, and says when one looks like Wi-Fi.
 
 **Download**
-* `Oracle-Setup-v3.12.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
+* `Oracle-Setup-v3.13.0.exe`: the Windows installer (recommended). Oracle isn't signed with a
   paid certificate, so you may see two warnings. If your browser says the file "isn't commonly
   downloaded", open its list of downloads, click **…** next to the file and choose **Keep**
   (Microsoft Edge: then **Show more → Keep anyway**). If Windows shows "Windows protected your
   PC" when you open it, click **More info → Run anyway**.
-* `Oracle-v3.12.0-portable.zip`: Windows without an installer; unzip anywhere and run
+* `Oracle-v3.13.0-portable.zip`: Windows without an installer; unzip anywhere and run
   `Oracle.exe`. The portable copy tells you about new versions but doesn't install them:
   download the new zip when it says so.
-* `Oracle-v3.12.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
+* `Oracle-v3.13.0-macOS.dmg`: the Mac app (Apple silicon, macOS 13 or newer). Drag Oracle to
   Applications (replace the old one). It isn't notarized by Apple (that needs a paid developer
   account), so the first time macOS may say it "could not verify" Oracle: click **Done**, then
   **System Settings → Privacy & Security → Open Anyway**. Step by step: the
   [Mac guide](https://github.com/ExNihilo34/Oracle/blob/main/docs/SETUP-MAC.md).
-* `Oracle-v3.12.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
+* `Oracle-v3.13.0-macOS.zip`: the same Mac app, which Oracle on a Mac uses to update itself.
 * `SHA256SUMS.txt`: checksums, to confirm the downloads arrived intact.
 
 Already have Oracle 2.1.1 or later on your PC? It installs this update by itself (**Settings →

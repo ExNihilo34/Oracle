@@ -32,13 +32,14 @@ import logging
 import re
 from typing import Any, Optional
 from collections.abc import Callable
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import aiohttp
 from aiohttp import web
 from yarl import URL
 
 from oracle import netguard
+from oracle.dispatch import AgentRoute
 from oracle.gateway.auth import (
     AUTH_RESULT, MSG_BAD_JSON, MSG_PAIRING_REQUIRED, Auth, AuthResult, add_security_headers, error_middleware,
     for_log, is_json_request, json_error, read_body,
@@ -49,6 +50,8 @@ log = logging.getLogger(__name__)
 
 MAX_PROXY_BODY = 64 * 1024 * 1024  # vision requests carry base64 images
 LARGE_BODY = 1024 * 1024
+CHAT_PATH = "/v1/chat/completions"  # the one request another machine can take (routergate.ALLOWED)
+MACHINE_HEADER = "X-Oracle-Machine"  # on an answer another machine wrote: its name (percent-encoded)
 AUTH_RECHECK_SECONDS = 2.0  # how often a quiet stream re-checks that its client may still read it
 CLASSIC_UI_PATHS = frozenset({"/", "/index.html"})  # links from other sites may open these
 
@@ -289,6 +292,11 @@ async def rewrite_model(backend: Backend, body: bytes, *, media_rule: bool = Fal
     parsed in a worker thread; the backend is only called on the event loop.
     ``media_rule``: also refuse media addresses that are not public (``check_media``; ``links``
     as there)."""
+    return (await _rewritten(backend, body, media_rule=media_rule, links=links))[0]
+
+
+async def _rewritten(backend: Backend, body: bytes, *, media_rule: bool, links: bool) -> tuple[bytes, Any]:
+    """``rewrite_model``, and the body as Python objects."""
     big = len(body) > LARGE_BODY
 
     def loads(raw: bytes) -> Any:
@@ -296,13 +304,13 @@ async def rewrite_model(backend: Backend, body: bytes, *, media_rule: bool = Fal
 
     obj = await asyncio.to_thread(loads, body) if big else loads(body)
     if not isinstance(obj, dict):
-        return body
+        return body, obj
     requested = obj.get("model")
     resolved = backend.resolve_model_for_api(requested if isinstance(requested, str) else "")
     if not isinstance(resolved, str) or not resolved or resolved == requested:
-        return body
+        return body, obj
     obj["model"] = resolved
-    return await asyncio.to_thread(_dumps, obj) if big else _dumps(obj)
+    return (await asyncio.to_thread(_dumps, obj) if big else _dumps(obj)), obj
 
 
 def _auth_check(request: web.Request) -> Callable[[], bool]:
@@ -348,19 +356,56 @@ async def _copy_body(upstream: aiohttp.ClientResponse, resp: web.StreamResponse,
             await asyncio.wait({pending}, timeout=5)
 
 
+async def _send(request: web.Request, url: URL, api_key: str, body: bytes) -> aiohttp.ClientResponse:
+    # Large bodies (images) go out in chunks so the event loop isn't blocked.
+    data: Any = io.BytesIO(body) if len(body) > LARGE_BODY else (body or None)
+    return await request.app[UPSTREAM_KEY].session().request(
+        request.method, url, headers=upstream_headers(request, api_key), data=data, allow_redirects=False)
+
+
+async def _send_elsewhere(request: web.Request, backend: Backend, agent: str, chat: dict[str, Any], *,
+                          failed: bool) -> Optional[tuple[aiohttp.ClientResponse, AgentRoute]]:
+    """An agent's chat request on another of the person's machines (``Backend.route_agent``), or None:
+    no machine takes it, or the one that did couldn't answer. Nothing has reached the agent yet, so
+    this machine's llama-server can still have it."""
+    route = await backend.route_agent(agent, chat, failed=failed)
+    if route is None:
+        return None
+    try:
+        body = await asyncio.to_thread(_dumps, {**chat, "model": route.model})
+        upstream = await _send(request, upstream_url(route.base_url, request), route.api_key, body)
+        if upstream.status < 400:
+            return upstream, route
+        log.info("%s answered an agent's request with %s", for_log(route.machine), upstream.status)
+        upstream.close()
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        log.warning("%s didn't answer an agent's request: %s", for_log(route.machine), exc)
+    except BaseException:  # (the agent hung up)
+        route.done(False)
+        raise
+    route.done(False)
+    return None
+
+
 async def forward(request: web.Request, backend: Backend, *, rewrite: bool) -> web.StreamResponse:
-    """Forward ``request`` to llama-server and stream the answer back."""
+    """Forward ``request`` to llama-server and stream the answer back.
+
+    A chat request on ``/v1`` may go to another of the person's machines instead (Oracle 3.13): to a
+    free one while this one is busy, or when llama-server here doesn't answer. Only before the first
+    byte of an answer: one that breaks off halfway is not started again."""
+    global _in_flight
     target = backend.upstream()
-    if not target:
+    may_move = rewrite and request.method == "POST" and request.path == CHAT_PATH and is_json_request(request)
+    if not target and not may_move:
         raise UserError(MSG_UPSTREAM_DOWN, 503)
-    base_url, api_key = target
-    url = upstream_url(base_url, request)
+    url = upstream_url(target[0] if target else "http://127.0.0.1", request)  # (also checks the path)
     body = await read_body(request, MAX_PROXY_BODY)
     result: Optional[AuthResult] = request.get(AUTH_RESULT)
     links = result is None or result.from_pc  # (another device: media only as data: addresses)
+    chat: Any = None
     if rewrite and body.strip():
         if request.method == "POST" and is_json_request(request):
-            body = await rewrite_model(backend, body, media_rule=True, links=links)
+            body, chat = await _rewritten(backend, body, media_rule=True, links=links)
         elif looks_like_json(body):
             # Not sent as JSON (or not a POST), but llama-server reads what it gets: the media
             # rule holds all the same, and a body that starts like JSON but can't be checked
@@ -371,48 +416,70 @@ async def forward(request: web.Request, backend: Backend, *, rewrite: bool) -> w
                 _loads_checked(body, links)
         # Anything else (a sound file, a form) is passed on as it is: llama-server reads no
         # addresses from it.
+    may_move = may_move and isinstance(chat, dict)
+    agent = (result.device_id if result is not None else None) or "pc"
     still_allowed = _auth_check(request)
-    session = request.app[UPSTREAM_KEY].session()
     untrack = track_stream(request)
-    global _in_flight
-    _in_flight += 1
+    moved: Optional[AgentRoute] = None
+    upstream: Optional[aiohttp.ClientResponse] = None
+    here = complete = False
     try:
-        try:
-            # Large bodies (images) go out in chunks so the event loop isn't blocked.
-            data: Any = io.BytesIO(body) if len(body) > LARGE_BODY else (body or None)
-            upstream = await session.request(request.method, url, headers=upstream_headers(request, api_key),
-                                             data=data, allow_redirects=False)
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
-            log.warning("llama-server unreachable for %s %s: %s", request.method, for_log(request.path), exc)
-            raise UserError(MSG_UPSTREAM_UNREACHABLE, 502) from exc
-        complete = False
-        try:
-            resp = web.StreamResponse(status=upstream.status, reason=upstream.reason or None)
-            for k, v in response_headers(upstream):
-                resp.headers.add(k, v)
+        if may_move:
+            sent = await _send_elsewhere(request, backend, agent, chat, failed=not target)
+            if sent is not None:
+                upstream, moved = sent
+        if upstream is None:
+            if not target:
+                raise UserError(MSG_UPSTREAM_DOWN, 503)
+            _in_flight += 1
+            here = True
+            problem: Optional[Exception] = None
             try:
-                await resp.prepare(request)  # (the other side may be gone by now, too)
-                if await _copy_body(upstream, resp, still_allowed):
-                    await resp.write_eof()
-                    complete = True
-                else:
-                    log.info("Stopped sending %s %s: the device was removed or signed out",
-                             request.method, for_log(request.path))
-                    resp.force_close()
-            except ConnectionError:
-                log.debug("Client went away during %s %s", request.method, for_log(request.path))
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                log.warning("llama-server stream broke for %s %s: %s", request.method, for_log(request.path), exc)
+                upstream = await _send(request, url, target[1], body)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+                log.warning("llama-server unreachable for %s %s: %s", request.method, for_log(request.path), exc)
+                problem = exc
+            if may_move and (upstream is None or upstream.status in (502, 503)):
+                _in_flight -= 1
+                here = False
+                sent = await _send_elsewhere(request, backend, agent, chat, failed=True)
+                if sent is not None:
+                    if upstream is not None:
+                        upstream.close()
+                    upstream, moved = sent
+            if upstream is None:
+                raise UserError(MSG_UPSTREAM_UNREACHABLE, 502) from problem
+        resp = web.StreamResponse(status=upstream.status, reason=upstream.reason or None)
+        for k, v in response_headers(upstream):
+            resp.headers.add(k, v)
+        if moved is not None:
+            resp.headers[MACHINE_HEADER] = quote(moved.machine)
+        try:
+            await resp.prepare(request)  # (the other side may be gone by now, too)
+            if await _copy_body(upstream, resp, still_allowed):
+                await resp.write_eof()
+                complete = True
+            else:
+                log.info("Stopped sending %s %s: the device was removed or signed out",
+                         request.method, for_log(request.path))
                 resp.force_close()
-            return resp
-        finally:
+        except ConnectionError:
+            log.debug("Client went away during %s %s", request.method, for_log(request.path))
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            log.warning("llama-server stream broke for %s %s: %s", request.method, for_log(request.path), exc)
+            resp.force_close()
+        return resp
+    finally:
+        if upstream is not None:
             if complete:
                 upstream.release()
             else:
                 # Dropping the connection tells llama-server to stop generating.
                 upstream.close()
-    finally:
-        _in_flight -= 1
+        if moved is not None:
+            moved.done(complete)
+        if here:
+            _in_flight -= 1
         untrack()
 
 

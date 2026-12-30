@@ -19,7 +19,7 @@ import re
 import sys
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -274,6 +274,8 @@ _SETTING_LABELS = {
     "lendMemory": "Lend this computer's memory too",
     "shareWork": "Share the work", "sharedFolder": "Shared folder", "sharedFolderPath": "Where the shared folder is",
     "smartSplit": "Use my other machines sparingly",
+    "agentShare": "Share agents' requests", "agentFailover": "Use another machine when llama.cpp stops",
+    "agentModes": "Which models may answer an agent",
 }
 MSG_SCREEN_CONFIRM = "Oracle 2.0 asks before every action."
 MSG_PERSONALITY = (f"Oracle's personality must be text of at most {persona_mod.MAX_CHARS:,} characters.")
@@ -689,6 +691,11 @@ class App:
         self.cluster.live = self.live_reading
         # Oracle 2.9: the models on those machines, used from here (oracle.engines), by machine key.
         self._remotes: dict[str, engines_mod.Remote] = {}
+        # Oracle 3.13, agents (programs on /v1): requests of theirs each machine is answering for this
+        # one now, the lock that lets one at a time choose, and the last ones that moved.
+        self._agent_out: dict[str, int] = {}
+        self._agent_lock = asyncio.Lock()
+        self._agent_log: deque[dict[str, Any]] = deque(maxlen=20)
         # The models this machine loaded on the others (id -> when it asked): only those does it
         # unload there. What that machine's own user loaded is theirs (it may be answering).
         self._remote_mine: dict[str, float] = {}
@@ -3710,6 +3717,8 @@ class App:
             if j["state"] == "writing" and j["model"]:
                 key = engines_mod.split_id(j["model"])[1]
                 ours[key] = ours.get(key, 0) + 1
+        for key, n in self._agent_out.items():
+            ours[key] = ours.get(key, 0) + n
         out = [dispatch_mod.Machine(key="", name=self.cluster.name(), busy=self._own_busy(),
                                     loaded=self._own_loaded())]
 
@@ -3735,7 +3744,8 @@ class App:
                 if isinstance(x, dict) and x.get("state") == "loaded" and isinstance(x.get("id"), str) and x["id"]:
                     rid = engines_mod.remote_id(x["id"], r.machine_id)
                     loaded.append(dispatch_mod.Loaded(model_id=rid, name=self._model_name(rid), base=x["id"],
-                                                      size=self._router_size(rid)))
+                                                      size=self._router_size(rid),
+                                                      context=ctx if type(ctx := x.get("context")) is int else 0))
             return dispatch_mod.Machine(key=r.key, name=r.name, busy=mine + max(0, others - mine) + own_replies,
                                         loaded=loaded)
 
@@ -3764,6 +3774,81 @@ class App:
         own = next((m.name for m in machines if m.key == key), "") or "Your model's machine"
         log.info("a reply goes to %s (%s): %s was busy", choice.machine, choice.model_id, own)
         return choice.model_id, choice.name, dispatch_mod.notice(choice, own, self._model_name(model_id))
+
+    # -- agents: other programs on the /v1 API (Oracle 3.13, docs/dev/CLUSTER.md) ----------
+
+    def _agent_name(self, agent: str) -> str:
+        if agent == dispatch_mod.AGENT_HERE:
+            return "A program without a key"
+        return self._device_name(agent) or "A removed key"
+
+    async def route_agent(self, agent: str, body: dict[str, Any], *,
+                          failed: bool) -> Optional[dispatch_mod.AgentRoute]:
+        s = self.config.get()["settings"]
+        if not self._remotes or s["agentFailover" if failed else "agentShare"] is not True:
+            return None
+        mode = s["agentModes"].get(agent, dispatch_mod.AGENT_DEFAULT)
+        if mode == "off" or (not failed and self._own_busy() <= 0):
+            return None  # (the usual case: asked nobody, and nothing awaited)
+        model = body.get("model")
+        model = model if isinstance(model, str) else ""
+        need, media = dispatch_mod.request_needs(body)
+        async with self._agent_lock:  # (two at once don't both take the one free machine)
+            choice = dispatch_mod.pick_for_agent(model, await self._work_machines(), mode, failed=failed, need=need,
+                                                 usable=self._model_vision if media else None)
+            remote = self._remotes.get(choice.key) if choice is not None else None
+            if choice is None or remote is None or not remote.client.api_key:
+                return None
+            self._agent_out[choice.key] = self._agent_out.get(choice.key, 0) + 1
+        key = choice.key
+        entry = {"at": time.time(), "agent": self._agent_name(agent), "why": "down" if failed else "busy",
+                 "machine": choice.machine, "model": choice.name.removesuffix(f" · {choice.machine}"),
+                 "same": choice.same, "state": "running"}
+        self._agent_log.appendleft(entry)
+        log.info("an agent's request goes to %s (%s): %s", choice.machine, choice.model_id,
+                 "llama.cpp here doesn't answer" if failed else "this machine is busy")
+        finished = False
+
+        def done(ok: bool) -> None:
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            entry["state"] = "done" if ok else "failed"
+            left = self._agent_out.get(key, 1) - 1
+            if left > 0:
+                self._agent_out[key] = left
+            else:
+                self._agent_out.pop(key, None)
+
+        return dispatch_mod.AgentRoute(base_url=remote.client.base_url, api_key=remote.client.api_key,
+                                       model=engines_mod.split_id(choice.model_id)[0], machine=choice.machine, done=done)
+
+    async def agents_view(self) -> dict[str, Any]:
+        """``GET /api/agents``: the programs that have an API key here, the machines that could
+        answer them now, and the last requests that moved. Never what a request said."""
+        s = self.config.get()["settings"]
+        devices = getattr(getattr(self.gateway, "auth", None), "devices", None)
+        keys = [d for d in devices.list() if d["kind"] == "api"] if devices is not None else []
+        machines = await self._work_machines()
+        mine = {m.base.lower() for m in machines[0].loaded}
+
+        def view(m: dispatch_mod.Machine) -> dict[str, Any]:
+            state = ("away" if not m.known else "busy" if m.busy else "free")
+            return {"name": m.name, "state": state,
+                    "models": [{"name": x.name.removesuffix(f" · {m.name}"), "same": x.base.lower() in mine}
+                               for x in m.loaded]}
+
+        here = view(machines[0])
+        if self.upstream() is None:
+            here["state"] = "down"
+        seen = {m.key for m in machines}
+        others = [view(m) for m in machines[1:]]
+        others += [{"name": h.name, "state": "away", "models": []} for h in self.cluster.store.helpers.values()
+                   if engines_mod.machine_key(h.id) not in seen]
+        return {"share": s["agentShare"], "failover": s["agentFailover"], "modes": s["agentModes"],
+                "agents": [{"id": d["id"], "name": d["name"], "lastSeen": d["lastSeen"]} for d in keys],
+                "here": here, "machines": others, "recent": [dict(e) for e in self._agent_log]}
 
     def jobs_view(self) -> dict[str, Any]:
         """``GET /api/jobs`` (Oracle 3.5): the replies being written now, where, and with which
@@ -3933,6 +4018,8 @@ class App:
                 item: dict[str, Any] = {"id": mid, "name": self._model_name(mid), "state": state}
                 if state == "loading":
                     item["progress"] = round(rm.load_progress, 3)
+                elif rm.context_length:
+                    item["context"] = rm.context_length  # (Oracle 3.13: oracle.dispatch.pick_for_agent)
                 loaded.append(item)
         replies = []
         for r in self.activity.view():
@@ -5858,6 +5945,10 @@ class App:
                 if cleaned is None:
                     raise UserError(MSG_PERSONALITY)
                 v = cleaned
+            elif key == "agentModes":
+                v = dispatch_mod.clean_agent_modes(v)
+                if v is None:
+                    raise UserError("Each agent's models must be same, any or off.")
             elif key == "councilLineups":
                 # (a client may send only the styles it changes; the others keep their lineups)
                 v = council_mod.clean_lineups(v, strict=True, old=old.get("councilLineups"))

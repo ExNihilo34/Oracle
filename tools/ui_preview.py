@@ -228,8 +228,8 @@ from oracle import risks  # noqa: E402
 from oracle.autopilot import MODES, Autopilot  # noqa: E402
 WEB_DIR = ROOT / "oracle" / "web"
 GIB = 1024**3
-VERSION = "3.12.0"
-PREVIEW_NEXT_VERSION = "3.12.1"  # the newer release the preview's update check "finds"
+VERSION = "3.13.0"
+PREVIEW_NEXT_VERSION = "3.13.1"  # the newer release the preview's update check "finds"
 PREVIEW_NOTES = """## Oracle 2.8.1
 
 - **Something new:** what the next version brings.
@@ -316,6 +316,9 @@ PC_ONLY_SETTINGS = {
     "shareCommands": "Letting your other machines run commands on this machine",
     "shareCommandsWith": "Which of your machines may run commands on this machine",
     "shareWork": "Sharing the work between your machines",
+    "agentShare": "Sharing agents' requests between your machines",
+    "agentFailover": "What happens to agents' requests when llama.cpp stops",
+    "agentModes": "Which models may answer an agent",
     "sharedFolder": "The shared folder",
     "sharedFolderPath": "Where the shared folder is",
 }
@@ -3034,6 +3037,7 @@ class Fake(MachinesFake, ScreenFake, ThreadFake, CouncilFake, FolderFake, OwnFak
             "shareScreen": False,
             "shareCommands": False,  # Oracle 3.7 (oracle.commands)
             "shareCommandsWith": [],
+            "agentShare": True, "agentFailover": True, "agentModes": {},  # Oracle 3.13 (oracle.dispatch)
             "shareWork": "same",  # Oracle 3.5 (oracle.dispatch, oracle.sharedfolder)
             "sharedFolder": True,
             "sharedFolderPath": "",
@@ -4679,6 +4683,22 @@ def create_app(fake: Fake) -> web.Application:
                         "modelName": "Gemma 4 12B", "machine": "my-pc", "state": "writing", "seconds": 4,
                         "council": False, "routedFrom": "gemma-4-12b@abcdef012345", "routedFromMachine": "Mac mini"})
         return web.json_response({"jobs": out, "shareWork": fake.settings.get("shareWork", "same"), "machine": "my-pc"})
+
+    @routes.get("/api/agents")
+    async def agents(_r):
+        """Oracle 3.13: Settings → Agents, with one free machine, one that is away and two moved requests."""
+        s, now = fake.settings, time.time()
+        keys = [d for d in fake.devices if d["kind"] == "api"]
+        moved = {"machine": "Mac mini", "model": "Gemma 4 12B", "same": True, "state": "done", "why": "busy"}
+        name = keys[0]["name"] if keys else "Newsletter"
+        return web.json_response({
+            "share": s["agentShare"], "failover": s["agentFailover"], "modes": s["agentModes"],
+            "agents": [{k: d.get(k) for k in ("id", "name", "lastSeen")} for d in keys],
+            "here": {"name": "my-pc", "state": "busy", "models": [{"name": "Gemma 4 12B", "same": True}]},
+            "machines": [{"name": "Mac mini", "state": "free", "models": [{"name": "Gemma 4 12B", "same": True}]},
+                         {"name": "MacBook Air", "state": "away", "models": []}],
+            "recent": [{**moved, "at": int(now) - 90, "agent": name},
+                       {**moved, "at": int(now) - 7200, "agent": name, "why": "down", "model": "Qwen 4 8B", "same": False}]})
 
     @routes.get("/api/shared")
     async def shared(_r):
